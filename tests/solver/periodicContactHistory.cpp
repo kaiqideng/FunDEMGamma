@@ -1,0 +1,413 @@
+/// @file periodicContactHistory.cpp
+#include "geometry/types/myLevelsetGeometry.h"
+#include "solver/Solver.h"
+
+#include <cuda_runtime_api.h>
+
+#include <chrono>
+#include <cstdio>
+#include <filesystem>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <utility>
+#include <vector>
+
+namespace
+{
+    using namespace fundem;
+    namespace fs = std::filesystem;
+
+    constexpr Real k_timeStep = 0.0625;
+    constexpr std::size_t k_steps = 5;
+    constexpr std::size_t k_seamCrossingStep = 2;
+
+    /// Fails the current Solver regression with the supplied diagnostic.
+    void require(bool condition, const char* message)
+    {
+        if (!condition)
+        {
+            throw std::runtime_error(message);
+        }
+    }
+
+    /// Provides an isolated output location for one invocation of the test.
+    class TemporaryDirectory
+    {
+    public:
+        TemporaryDirectory()
+            : path(fs::temp_directory_path() /
+                  ("fundemgamma-periodic-history-" + std::to_string(
+                      std::chrono::steady_clock::now().time_since_epoch().count())))
+        {
+            require(fs::create_directory(path), "Could not create the periodic history test directory.");
+        }
+
+        ~TemporaryDirectory()
+        {
+            std::error_code error;
+            fs::remove_all(path, error);
+        }
+
+        const fs::path path;
+    };
+
+    /// Clears the loads after observing the spring so both particles keep their prescribed initial velocities.
+    /// @tparam t_particle Particle type present in the host callback.
+    template <class t_particle>
+    void clearLoads(const HostParticleStates<t_particle>& states)
+    {
+        for (std::size_t row = 0; row < states.size; ++row)
+        {
+            const auto state = states[row];
+            state.force = {};
+            state.torque = {};
+        }
+    }
+
+    /// Clears the GPU loads without touching the stored contact or motion fields.
+    /// @tparam t_particleStorage Particle storage type present in the device callback.
+    template <class t_particleStorage>
+    void clearLoads(const DeviceParticleStates<t_particleStorage>& states, cudaStream_t stream)
+    {
+        if (states.size != 0)
+        {
+            throwOnCudaError(cudaMemsetAsync(
+                states.template fieldData<PointMass::ForceField>(), 0, states.size * sizeof(Vec3), stream));
+            throwOnCudaError(cudaMemsetAsync(
+                states.template fieldData<RigidBody::TorqueField>(), 0, states.size * sizeof(Vec3), stream));
+        }
+    }
+
+    /// Reads the first and exclusive end row for one active master on the supplied stream.
+    std::pair<int, int> readContactRange(
+        const NeighborRangeStorage& ranges, std::size_t masterIndex, cudaStream_t stream)
+    {
+        const auto view = ranges.device<NeighborRange::CountField, NeighborRange::EndOffsetField>();
+        int count = 0;
+        int end = 0;
+        throwOnCudaError(cudaMemcpyAsync(
+            &count, view.fieldData<NeighborRange::CountField>() + masterIndex, sizeof(count),
+            cudaMemcpyDeviceToHost, stream));
+        throwOnCudaError(cudaMemcpyAsync(
+            &end, view.fieldData<NeighborRange::EndOffsetField>() + masterIndex, sizeof(end),
+            cudaMemcpyDeviceToHost, stream));
+        throwOnCudaError(cudaStreamSynchronize(stream));
+        return {end - count, end};
+    }
+
+    /// Reads only the particle indices and spring for the selected device contact.
+    /// @tparam t_springField Stored sliding or tangential spring field.
+    /// @tparam t_contactStorage Backing device contact table.
+    template <class t_springField, class t_contactStorage>
+    Vec3 readDeviceSpring(const t_contactStorage& contacts, int row, cudaStream_t stream)
+    {
+        const auto view = contacts.template device<
+            Contact::MasterParticleIndexField, Contact::SlaveParticleIndexField, t_springField>();
+        int master = -1;
+        int slave = -1;
+        Vec3 spring;
+        throwOnCudaError(cudaMemcpyAsync(
+            &master, view.template fieldData<Contact::MasterParticleIndexField>() + row, sizeof(master),
+            cudaMemcpyDeviceToHost, stream));
+        throwOnCudaError(cudaMemcpyAsync(
+            &slave, view.template fieldData<Contact::SlaveParticleIndexField>() + row, sizeof(slave),
+            cudaMemcpyDeviceToHost, stream));
+        throwOnCudaError(cudaMemcpyAsync(
+            &spring, view.template fieldData<t_springField>() + row, sizeof(spring), cudaMemcpyDeviceToHost, stream));
+        throwOnCudaError(cudaStreamSynchronize(stream));
+        require(master == 0 && slave == 1, "Periodic contact changed its original particle indices.");
+        return spring;
+    }
+
+    /// Runs an overlapping pair with constant slip while the periodic master crosses an x face.
+    class HistorySolver final : public Solver
+    {
+    public:
+        HistorySolver(fs::path outputDirectory, ExecutionMode mode, bool periodic, bool useLevelSets)
+            : outputDirectory_(std::move(outputDirectory)), mode_(mode), periodic_(periodic),
+              useLevelSets_(useLevelSets)
+        {
+        }
+
+        /// Creates identical pairs in the periodic and ordinary domains, up to whole-box translations.
+        void configure() override
+        {
+            switch (mode_)
+            {
+            case ExecutionMode::Cpu:
+                setExecutionCpu(2);
+                break;
+            case ExecutionMode::Gpu:
+                setExecutionGpu(0);
+                break;
+            case ExecutionMode::Hybrid:
+                setExecutionHybrid(2, 0);
+                break;
+            }
+            setDomain({}, {8, 8, 8});
+            setPeriodicAxes(periodic_, false, false);
+            setOutputDirectory(outputDirectory_.string());
+            setGravity({});
+            setTimeStep(k_timeStep);
+            addSteps(k_steps);
+
+            ParticleMaterial material;
+            material.setDensity(1000);
+            material.setYoungModulus(20000);
+            material.setPoissonRatio(0.25);
+            add(material);
+
+            const Vec3 masterPosition{periodic_ ? 7.75 : 2.0, 4, 4};
+            const Vec3 slavePosition{periodic_ ? -7.625 : 2.625, 4, 4};
+            const Vec3 masterVelocity{2, 0, 0};
+            const Vec3 slaveVelocity{2, 0.125, 0};
+            if (useLevelSets_)
+            {
+                LevelSetContactMaterial law;
+                law.setParticleMaterialIndices(particleMaterials(), 0, 0);
+                law.setNormalStiffnessPerUnitArea(256);
+                law.setTangentialStiffnessPerUnitArea(64);
+                law.setTangentialFrictionCoefficient(1);
+                add(law);
+
+                levelset::BoxParticle cube({0.75, 0.75, 0.75});
+                cube.setTargetSurfaceSpacing(0.375);
+                cube.buildLevelsetGrid(Real{0.125});
+                const int geometryIndex = static_cast<int>(add(cube));
+                const auto nodeCount = geometries().surfaceNodeCount(geometryIndex);
+                for (std::size_t node = 0; node < nodeCount; ++node)
+                {
+                    const Vec3 position = geometries().surfaceNode(geometryIndex, node).localPosition();
+                    if (norm(position - Vec3{0.375, 0, 0}) < 1e-12)
+                    {
+                        masterSurfaceNode_ = node;
+                        break;
+                    }
+                }
+                require(masterSurfaceNode_ < nodeCount, "Could not find the master face center.");
+                LevelSetParticle master;
+                master.setGeometryAndParticleMaterialIndices(geometries(), particleMaterials(), geometryIndex, 0);
+                master.setPosition(masterPosition);
+                master.setVelocity(masterVelocity);
+                add(master);
+                LevelSetParticle slave;
+                slave.setGeometryAndParticleMaterialIndices(geometries(), particleMaterials(), geometryIndex, 0);
+                slave.setPosition(slavePosition);
+                slave.setVelocity(slaveVelocity);
+                add(slave);
+            }
+            else
+            {
+                LinearContactMaterial law;
+                law.setParticleMaterialIndices(particleMaterials(), 0, 0);
+                law.setNormalStiffness(256);
+                law.setSlidingStiffness(64);
+                law.setSlidingFrictionCoefficient(1);
+                law.setStiffnessEnabled(true);
+                add(law);
+
+                Sphere master;
+                master.setRadiusAndParticleMaterialIndex(particleMaterials(), 0.375, 0);
+                master.setPosition(masterPosition);
+                master.setVelocity(masterVelocity);
+                add(master);
+                Sphere slave;
+                slave.setRadiusAndParticleMaterialIndex(particleMaterials(), 0.375, 0);
+                slave.setPosition(slavePosition);
+                slave.setVelocity(slaveVelocity);
+                add(slave);
+            }
+        }
+
+        /// Returns the spring recorded after force assembly at each evaluation step.
+        const std::vector<Vec3>& springs() const noexcept
+        {
+            return springs_;
+        }
+
+        /// Returns the master's continuous x position after the completed run.
+        Real finalMasterX() const
+        {
+            return useLevelSets_ ? levelSetParticles().host(0).position().x : spheres().host(0).position().x;
+        }
+
+    protected:
+        /// Records host springs after force assembly and before their history is captured.
+        void applyExternalLoadsCpu(
+            const HostParticleStates<Sphere>& sphereStates,
+            const HostParticleStates<LevelSetParticle>& levelSetParticleStates,
+            const SphereRelatedInteractionStorage& sphereSphereInteractions,
+            const SphereRelatedInteractionStorage&,
+            const LevelSetInteractionStorage& levelSetLevelSetInteractions,
+            std::size_t evaluationStep) override
+        {
+            if (useLevelSets_)
+            {
+                recordHostNodeSpring(levelSetLevelSetInteractions.hostView(), evaluationStep);
+            }
+            else
+            {
+                require(sphereSphereInteractions.contactCount() == 1, "Expected exactly one host sphere contact.");
+                const auto& contact = sphereSphereInteractions.contacts().host(0);
+                require(contact.masterParticleIndex() == 0 && contact.slaveParticleIndex() == 1,
+                        "Periodic contact changed its original particle indices.");
+                record(contact.slidingSpringDeformation(), evaluationStep);
+            }
+            clearLoads(sphereStates);
+            clearLoads(levelSetParticleStates);
+        }
+
+        /// Records the relevant device spring on the stream that assembled its force.
+        void applyExternalLoadsGpu(
+            const DeviceParticleStates<SphereStorage>& sphereStates,
+            const DeviceParticleStates<LevelSetParticleStorage>& levelSetParticleStates,
+            const SphereRelatedInteractionStorage& sphereSphereInteractions,
+            const SphereRelatedInteractionStorage&,
+            const LevelSetInteractionStorage& levelSetLevelSetInteractions,
+            std::size_t evaluationStep,
+            cudaStream_t stream) override
+        {
+            if (useLevelSets_)
+            {
+                const auto [first, end] =
+                    readContactRange(levelSetLevelSetInteractions.nodeContactRanges(), masterSurfaceNode_, stream);
+                require(end - first == 1, "Expected exactly one device contact at the master face center.");
+                record(readDeviceSpring<LevelSetContact::TangentialSpringDeformationField>(
+                           levelSetLevelSetInteractions.contacts(), first, stream),
+                       evaluationStep);
+            }
+            else
+            {
+                recordDeviceSphereSpring(sphereSphereInteractions, evaluationStep, stream);
+            }
+            clearLoads(sphereStates, stream);
+            clearLoads(levelSetParticleStates, stream);
+        }
+
+        /// Reads device sphere contacts and host level-set contacts from the Hybrid backend.
+        void applyExternalLoadsHybrid(
+            const DeviceParticleStates<SphereStorage>& sphereStates,
+            const HostParticleStates<LevelSetParticle>& levelSetParticleStates,
+            const SphereRelatedInteractionStorage& sphereSphereInteractions,
+            const SphereRelatedInteractionStorage&,
+            const LevelSetInteractionStorage::ConstHostView& levelSetLevelSetInteractions,
+            std::size_t evaluationStep,
+            cudaStream_t stream) override
+        {
+            if (useLevelSets_)
+            {
+                recordHostNodeSpring(levelSetLevelSetInteractions, evaluationStep);
+            }
+            else
+            {
+                recordDeviceSphereSpring(sphereSphereInteractions, evaluationStep, stream);
+            }
+            clearLoads(sphereStates, stream);
+            clearLoads(levelSetParticleStates);
+        }
+
+    private:
+        /// Records exactly one spring for each accepted evaluation.
+        void record(const Vec3& spring, std::size_t evaluationStep)
+        {
+            require(evaluationStep == springs_.size(), "Unexpected contact evaluation step.");
+            springs_.push_back(spring);
+        }
+
+        /// Observes the level-set node at the center of the facing master surface.
+        void recordHostNodeSpring(
+            const LevelSetInteractionStorage::ConstHostView& interactions, std::size_t evaluationStep)
+        {
+            const auto& range = interactions.nodeContactRanges().host(masterSurfaceNode_);
+            require(range.count() == 1, "Expected exactly one host contact at the master face center.");
+            const auto& contact = interactions.contacts().host(range.endOffset() - 1);
+            require(contact.masterParticleIndex() == 0 && contact.slaveParticleIndex() == 1 &&
+                        contact.globalSurfaceNodeIndex() == static_cast<int>(masterSurfaceNode_),
+                    "Periodic node contact changed its original particle or surface-node indices.");
+            record(contact.tangentialSpringDeformation(), evaluationStep);
+        }
+
+        /// Verifies that the device search produced one contact from master 0 to slave 1.
+        void recordDeviceSphereSpring(
+            const SphereRelatedInteractionStorage& interactions, std::size_t evaluationStep, cudaStream_t stream)
+        {
+            const auto [first, end] = readContactRange(interactions.contactRanges(), 1, stream);
+            require(first == 1 && end == 1, "Expected one device sphere contact owned by the first particle.");
+            record(readDeviceSpring<SphereRelatedContact::SlidingSpringDeformationField>(
+                       interactions.contacts(), 0, stream),
+                   evaluationStep);
+        }
+
+        fs::path outputDirectory_;
+        ExecutionMode mode_;
+        bool periodic_;
+        bool useLevelSets_;
+        std::size_t masterSurfaceNode_{static_cast<std::size_t>(-1)};
+        std::vector<Vec3> springs_;
+    };
+
+    /// Compares a cross-seam history with the same motion translated entirely into the ordinary domain.
+    void compareHistories(const fs::path& directory, ExecutionMode mode, bool useLevelSets)
+    {
+        HistorySolver reference(directory / "reference", mode, false, useLevelSets);
+        reference.configure();
+        reference.run();
+        HistorySolver periodic(directory / "periodic", mode, true, useLevelSets);
+        periodic.configure();
+        periodic.run();
+
+        const auto& expected = reference.springs();
+        const auto& actual = periodic.springs();
+        require(expected.size() == k_steps + 1 && actual.size() == expected.size(),
+                "The Solver did not report every contact evaluation.");
+        require(periodic.finalMasterX() > 8, "The periodic master did not cross the seam.");
+        require(norm(actual[k_seamCrossingStep - 1]) > 1e-5 &&
+                    norm(actual[k_seamCrossingStep]) > norm(actual[k_seamCrossingStep - 1]) + 1e-5,
+                "The loaded tangential spring did not continue across the periodic seam.");
+        for (std::size_t step = 0; step < actual.size(); ++step)
+        {
+            if (norm(actual[step] - expected[step]) > 1e-10)
+            {
+                throw std::runtime_error(
+                    "Periodic tangential history diverged from the translated reference at step " +
+                    std::to_string(step) + ".");
+            }
+        }
+    }
+} // namespace
+
+int main(int argc, char* argv[])
+{
+    try
+    {
+        require(argc == 2, "Usage: periodicContactHistory cpu|gpu|hybrid");
+        const std::string_view modeArgument(argv[1]);
+        ExecutionMode mode;
+        if (modeArgument == "cpu")
+        {
+            mode = ExecutionMode::Cpu;
+        }
+        else if (modeArgument == "gpu")
+        {
+            mode = ExecutionMode::Gpu;
+        }
+        else if (modeArgument == "hybrid")
+        {
+            mode = ExecutionMode::Hybrid;
+        }
+        else
+        {
+            throw std::invalid_argument("Unknown periodic history execution mode.");
+        }
+        const TemporaryDirectory directory;
+        compareHistories(directory.path / "spheres", mode, false);
+        compareHistories(directory.path / "level-set", mode, true);
+    }
+    catch (const std::exception& error)
+    {
+        std::fprintf(stderr, "Periodic contact history: %s\n", error.what());
+        return 1;
+    }
+}

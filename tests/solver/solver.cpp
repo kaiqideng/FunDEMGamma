@@ -1,0 +1,672 @@
+/// @file solver.cpp
+#include "solver/Solver.h"
+
+#include "geometry/types/GeometryInput.h"
+
+#if defined(FUNDEMGAMMA_TEST_HAS_HDF5)
+#include <hdf5.h>
+#endif
+
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <limits>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace
+{
+    using namespace fundem;
+    namespace fs = std::filesystem;
+
+    constexpr Real k_timeStep = 0.001;
+    constexpr Real k_sphereRadius = 0.5;
+    constexpr Real k_normalStiffness = 1000;
+    constexpr Real k_torsionalStiffness = 4;
+
+    /// Selects the prescribed motion fixture.
+    enum class PrescribedMotion
+    {
+        None, SeparateSpheres, RotateContactNormal
+    };
+
+    /// Stops the test at the first unsatisfied expectation.
+    void require(bool condition, const char* message)
+    {
+        if (!condition)
+        {
+            throw std::runtime_error(message);
+        }
+    }
+
+    /// Provides isolated output paths for tests running concurrently.
+    class TemporaryDirectory
+    {
+    public:
+        TemporaryDirectory()
+            : path(fs::temp_directory_path() /
+                  ("fundemgamma-solver-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())))
+        {
+            require(fs::create_directory(path), "Could not create the Solver test directory.");
+        }
+
+        ~TemporaryDirectory()
+        {
+            std::error_code error;
+            fs::remove_all(path, error);
+        }
+
+        const fs::path path;
+    };
+
+    /// Builds a small contact model through the normal Solver configuration interface.
+    class SolverProbe final : public Solver
+    {
+    public:
+        SolverProbe(fs::path outputDirectory, ExecutionMode mode = ExecutionMode::Cpu)
+            : outputDirectory_(std::move(outputDirectory)), mode_(mode)
+        {
+        }
+
+        using Solver::add;
+        using Solver::addSteps;
+        using Solver::levelSetParticles;
+        using Solver::setAnimationOutputFields;
+        using Solver::setAnimationOutputIntervalSteps;
+        using Solver::setStateOutputIntervalSteps;
+        using Solver::setTimeStep;
+        using Solver::spheres;
+        using Solver::stepIndex;
+        using Solver::time;
+
+        /// Creates one sphere and a prescribed law that produces a known force at any overlap.
+        void configure() override
+        {
+            switch (mode_)
+            {
+            case ExecutionMode::Cpu:
+                setExecutionCpu(1);
+                break;
+            case ExecutionMode::Gpu:
+                setExecutionGpu(0);
+                break;
+            case ExecutionMode::Hybrid:
+                setExecutionHybrid(1, 0);
+                break;
+            }
+            setOutputDirectory(outputDirectory_.string());
+            setDomain({-8, -8, -8}, {8, 8, 8});
+            setGravity({0, 0, 0});
+            setTimeStep(k_timeStep);
+
+            ParticleMaterial material;
+            material.setDensity(1000);
+            material.setYoungModulus(20000);
+            material.setPoissonRatio(0.25);
+            add(material);
+
+            LinearContactMaterial contactMaterial;
+            contactMaterial.setParticleMaterialIndices(particleMaterials(), 0, 0);
+            contactMaterial.setNormalStiffness(k_normalStiffness);
+            contactMaterial.setTorsionalStiffness(k_torsionalStiffness);
+            contactMaterial.setTorsionalFrictionCoefficient(10);
+            contactMaterial.setStiffnessEnabled(true);
+            add(contactMaterial);
+            addSphere(-0.25);
+        }
+
+        /// Adds a sphere with the same material and a common velocity in the y direction.
+        void addSphere(Real x)
+        {
+            Sphere sphere;
+            sphere.setRadiusAndParticleMaterialIndex(particleMaterials(), k_sphereRadius, 0);
+            sphere.setPosition({x, 0, 0});
+            sphere.setVelocity({0, 1, 0});
+            add(sphere);
+        }
+
+        /// Adds an isolated moving level-set particle with unequal principal inertias.
+        void addMovingLevelSet(const Vec3& angularVelocity = {})
+        {
+            GeometryInput geometry;
+            geometry.setGrid({-0.5, -0.5, -0.5}, {2, 2, 2}, 1);
+            geometry.setVolume(1);
+            geometry.setUnitDensityInertiaTensor(Mat3::diagonal({2, 3, 4}));
+            geometry.setSignedDistances(std::vector<SignedDistance>(8));
+            std::vector<SurfaceNode> nodes(3);
+            nodes[0].setLocalPosition({-0.5, -0.5, 0});
+            nodes[1].setLocalPosition({0.5, -0.5, 0});
+            nodes[2].setLocalPosition({0, 0.5, 0});
+            for (auto& node : nodes)
+            {
+                node.setArea(0.2);
+            }
+            geometry.setSurfaceNodes(nodes);
+            SurfaceTriangle triangle;
+            triangle.setNodeIndices({0, 1, 2});
+            geometry.setSurfaceTriangles({triangle});
+
+            LevelSetParticle particle;
+            particle.setGeometryAndParticleMaterialIndices(geometries(), particleMaterials(), add(geometry), 0);
+            particle.setPosition({0, 3, 0});
+            particle.setVelocity({0, 2, 0});
+            particle.setAngularVelocity(angularVelocity);
+            add(particle);
+        }
+
+        std::vector<std::size_t> evaluatedSteps;
+        std::size_t failingStep{std::numeric_limits<std::size_t>::max()};
+        PrescribedMotion prescribedMotion{PrescribedMotion::None};
+        int initialSphereContacts{-1};
+
+    private:
+        /// Applies the selected sphere motion before the CPU contact search.
+        void applyPrescribedMotionCpu(
+            const HostParticleMotion<Sphere>& spheres, const HostParticleMotion<LevelSetParticle>&,
+            std::size_t evaluationStep) override
+        {
+            if (prescribedMotion == PrescribedMotion::SeparateSpheres && evaluationStep == 0)
+            {
+                spheres[1].position = separatedPosition_;
+            }
+            if (prescribedMotion == PrescribedMotion::RotateContactNormal)
+            {
+                if (evaluationStep == 0)
+                {
+                    spheres[0].velocity = spheres[1].velocity = Vec3::zero();
+                    spheres[0].angularVelocity = initialSpin_;
+                }
+                else if (evaluationStep == 2)
+                {
+                    spheres[1].position = rotatedPosition_;
+                    spheres[0].angularVelocity = Vec3::zero();
+                }
+            }
+        }
+
+        /// Enqueues the same prescribed edits before the GPU contact search.
+        void applyPrescribedMotionGpu(
+            const DeviceParticleMotion<SphereStorage>& spheres, const DeviceParticleMotion<LevelSetParticleStorage>&,
+            std::size_t evaluationStep, cudaStream_t stream) override
+        {
+            auto* positions = spheres.fieldData<PointMass::PositionField>();
+            auto* angularVelocities = spheres.fieldData<RigidBody::AngularVelocityField>();
+            if (prescribedMotion == PrescribedMotion::SeparateSpheres && evaluationStep == 0)
+            {
+                throwOnCudaError(cudaMemcpyAsync(positions + 1, &separatedPosition_, sizeof(Vec3),
+                                                 cudaMemcpyHostToDevice, stream));
+            }
+            if (prescribedMotion == PrescribedMotion::RotateContactNormal)
+            {
+                if (evaluationStep == 0)
+                {
+                    throwOnCudaError(cudaMemsetAsync(
+                        spheres.fieldData<PointMass::VelocityField>(), 0, spheres.size * sizeof(Vec3), stream));
+                    throwOnCudaError(cudaMemcpyAsync(angularVelocities, &initialSpin_, sizeof(Vec3),
+                                                     cudaMemcpyHostToDevice, stream));
+                }
+                else if (evaluationStep == 2)
+                {
+                    throwOnCudaError(cudaMemcpyAsync(positions + 1, &rotatedPosition_, sizeof(Vec3),
+                                                     cudaMemcpyHostToDevice, stream));
+                    throwOnCudaError(cudaMemsetAsync(angularVelocities, 0, sizeof(Vec3), stream));
+                }
+            }
+        }
+
+        /// Applies prescribed sphere motion using the device view in Hybrid mode.
+        void applyPrescribedMotionHybrid(
+            const DeviceParticleMotion<SphereStorage>& spheres, const HostParticleMotion<LevelSetParticle>&,
+            std::size_t evaluationStep, cudaStream_t stream) override
+        {
+            applyPrescribedMotionGpu(spheres, {}, evaluationStep, stream);
+        }
+
+        /// Observes CPU contacts and cancels sphere loads in the torsion fixture.
+        void applyExternalLoadsCpu(
+            const HostParticleStates<Sphere>& spheres, const HostParticleStates<LevelSetParticle>&,
+            const SphereRelatedInteractionStorage& sphereInteractions, const SphereRelatedInteractionStorage&,
+            const LevelSetInteractionStorage&, std::size_t evaluationStep) override
+        {
+            if (evaluationStep == 0)
+            {
+                initialSphereContacts = sphereInteractions.contactCount();
+            }
+            if (prescribedMotion == PrescribedMotion::RotateContactNormal)
+            {
+                for (std::size_t row = 0; row < spheres.size; ++row)
+                {
+                    spheres[row].force = spheres[row].torque = Vec3::zero();
+                }
+            }
+            recordLoadEvaluation(evaluationStep);
+        }
+
+        /// Observes GPU load evaluations after the contact and bond launches.
+        void applyExternalLoadsGpu(
+            const DeviceParticleStates<SphereStorage>& spheres, const DeviceParticleStates<LevelSetParticleStorage>&,
+            const SphereRelatedInteractionStorage&, const SphereRelatedInteractionStorage&,
+            const LevelSetInteractionStorage&, std::size_t evaluationStep, cudaStream_t stream) override
+        {
+            if (prescribedMotion == PrescribedMotion::RotateContactNormal)
+            {
+                throwOnCudaError(cudaMemsetAsync(
+                    spheres.fieldData<PointMass::ForceField>(), 0, spheres.size * sizeof(Vec3), stream));
+                throwOnCudaError(cudaMemsetAsync(
+                    spheres.fieldData<RigidBody::TorqueField>(), 0, spheres.size * sizeof(Vec3), stream));
+            }
+            recordLoadEvaluation(evaluationStep);
+        }
+
+        /// Observes one load evaluation per step and applies sphere loads on the device stream.
+        void applyExternalLoadsHybrid(
+            const DeviceParticleStates<SphereStorage>& spheres, const HostParticleStates<LevelSetParticle>&,
+            const SphereRelatedInteractionStorage&, const SphereRelatedInteractionStorage&,
+            const LevelSetInteractionStorage::ConstHostView&, std::size_t evaluationStep, cudaStream_t stream) override
+        {
+            if (prescribedMotion == PrescribedMotion::RotateContactNormal)
+            {
+                throwOnCudaError(cudaMemsetAsync(
+                    spheres.fieldData<PointMass::ForceField>(), 0, spheres.size * sizeof(Vec3), stream));
+                throwOnCudaError(cudaMemsetAsync(
+                    spheres.fieldData<RigidBody::TorqueField>(), 0, spheres.size * sizeof(Vec3), stream));
+            }
+            recordLoadEvaluation(evaluationStep);
+        }
+
+        /// Records a completed force dispatch or throws the requested test exception.
+        void recordLoadEvaluation(std::size_t step)
+        {
+            evaluatedSteps.push_back(step);
+            if (step == failingStep)
+            {
+                throw std::runtime_error("Intentional load calculation error.");
+            }
+        }
+
+        fs::path outputDirectory_;
+        ExecutionMode mode_;
+        const Vec3 separatedPosition_{3, 0, 0};
+        const Vec3 rotatedPosition_{-0.25, 0.5, 0};
+        const Vec3 initialSpin_{-1, 0, 0};
+    };
+
+    /// No-work runs leave the clock, configuration, and output directory untouched.
+    void checkEmptyRun(const fs::path& root, ExecutionMode mode)
+    {
+        SolverProbe solver(root, mode);
+        solver.configure();
+        solver.addSteps(0);
+        solver.run();
+        require(solver.state() == SolverState::Configurating && solver.stepIndex() == 0 && solver.time() == 0,
+                "A run without steps changed the Solver state or clock.");
+        require(solver.evaluatedSteps.empty() && !fs::exists(root), "A run without steps did work.");
+        solver.setAnimationOutputIntervalSteps(3);
+    }
+
+    /// A newly added contact must contribute the first half-kick on the next run.
+    void checkNewModelForces(const fs::path& root)
+    {
+        SolverProbe solver(root);
+        solver.configure();
+        solver.addSteps(1);
+        solver.run();
+        const Real firstPosition = solver.spheres().host(0).position().x;
+        const Real inverseMass = solver.spheres().host(0).inverseMass();
+        const Real overlap = 2 * k_sphereRadius - 0.5;
+        const Real expectedDisplacement = -0.5 * k_normalStiffness * overlap * inverseMass * k_timeStep * k_timeStep;
+        solver.addSphere(0.25);
+        solver.addSteps(1);
+        solver.run();
+        require(solver.stepIndex() == 2 && solver.state() == SolverState::Configurating,
+                "The modified model did not advance one step.");
+        require(solver.evaluatedSteps == std::vector<std::size_t>{0, 1, 1, 2},
+                "The restarted run did not evaluate beginning loads at its current step.");
+        require(isNearlyEqual(solver.spheres().host(0).position().x, firstPosition + expectedDisplacement, 1.e-8, 0),
+                "The first integration step omitted the load from the new contact.");
+    }
+
+    /// A freely rotating asymmetric level-set particle conserves angular momentum.
+    void checkTorqueFreeRotation(const fs::path& root, ExecutionMode mode)
+    {
+        Quaternion orientations[3];
+        const Vec3 initialSpin{1, 2, 3};
+        const std::size_t stepCounts[]{8, 16, 32};
+        for (std::size_t run = 0; run < 3; ++run)
+        {
+            SolverProbe solver(root / std::to_string(run), mode);
+            solver.configure();
+            solver.addMovingLevelSet(initialSpin);
+            solver.setTimeStep(1.0 / static_cast<Real>(stepCounts[run]));
+            solver.addSteps(stepCounts[run]);
+            solver.run();
+
+            const auto& particle = solver.levelSetParticles().host(0);
+            const auto& orientation = particle.orientation();
+            const auto& inertia = particle.inertiaTensor();
+            const Vec3 worldMomentum = rotateUnit(
+                orientation, inertia * inverseRotateUnit(orientation, particle.angularVelocity()));
+            require(distance(worldMomentum, inertia * initialSpin) < 1.e-8,
+                    "Torque-free motion changed world angular momentum.");
+            require(distance(particle.angularVelocity(), initialSpin) > 0.1,
+                    "Torque-free asymmetric motion kept world angular velocity constant.");
+            orientations[run] = orientation;
+        }
+        const Real coarseError = norm(orientations[0] - orientations[1]);
+        const Real fineError = norm(orientations[1] - orientations[2]);
+        require(fineError > 0 && coarseError > 3 * fineError,
+                "Torque-free orientation did not converge at second order.");
+    }
+
+    /// Prescribed motion must affect the first contact search at step zero.
+    void checkPrescribedMotion(const fs::path& root, ExecutionMode mode)
+    {
+        SolverProbe solver(root, mode);
+        solver.configure();
+        solver.addSphere(0.25);
+        solver.prescribedMotion = PrescribedMotion::SeparateSpheres;
+        solver.addSteps(1);
+        solver.run();
+        require(isNearlyEqual(solver.spheres().host(1).position().x, 3),
+                "The prescribed step-zero sphere position was not applied.");
+        if (mode == ExecutionMode::Cpu)
+        {
+            require(solver.initialSphereContacts == 0, "The initial loads saw contacts from the unmodified pose.");
+        }
+    }
+
+    /// The Solver must validate a bond against its own fracture material.
+    void checkBondMaterial(const fs::path& root)
+    {
+        SolverProbe solver(root);
+        solver.configure();
+        solver.addSphere(0.25);
+
+        BondMaterial elastic;
+        elastic.setYoungModulus(20000);
+        elastic.setPoissonRatio(0.25);
+        BondMaterial fracture = elastic;
+        fracture.setCohesion(100);
+        fracture.setTensileStrength(100);
+        fracture.setFractureEnabled(true);
+        const auto row = solver.add(fracture);
+        Bond bond;
+        bond.setParticlePair(solver.spheres(), {}, -Vec3::unitX(), 0, 1);
+        bond.setBondMaterialIndexAndCrossSectionArea(elastic, static_cast<int>(row), 0);
+
+        bool rejected = false;
+        try
+        {
+            solver.add(bond);
+        }
+        catch (const std::invalid_argument&)
+        {
+            rejected = true;
+        }
+        require(rejected, "A zero-area bond was accepted against the Solver fracture material.");
+        bond.setBondMaterialIndexAndCrossSectionArea(fracture, static_cast<int>(row), 0.1);
+        require(solver.add(bond) == 0, "Rejection inserted a bond or a valid replacement was rejected.");
+    }
+
+    /// A partial calculation propagates its original failure and rolls back the clock.
+    void checkCalculationFailure(const fs::path& root, ExecutionMode mode)
+    {
+        SolverProbe solver(root, mode);
+        solver.configure();
+        solver.addSteps(1);
+        solver.run();
+        solver.failingStep = 2;
+        solver.addSteps(1);
+        bool failed = false;
+        try
+        {
+            solver.run();
+        }
+        catch (const std::runtime_error& error)
+        {
+            require(std::string_view(error.what()) == "Intentional load calculation error.",
+                    "The calculation error was replaced.");
+            failed = true;
+        }
+        require(failed && solver.state() == SolverState::Stepping, "A partial step entered output recovery.");
+        require(solver.evaluatedSteps == std::vector<std::size_t>{0, 1, 1, 2},
+                "A continuation without model edits must refresh loads once at its current step.");
+        require(solver.stepIndex() == 1 && solver.time() == k_timeStep, "A failed calculation changed step and time.");
+        require(!fs::exists(root / "animation/frame_step_000000000002.vtkhdf"), "A partial step was written.");
+    }
+
+#if defined(FUNDEMGAMMA_TEST_HAS_HDF5)
+    /// Reads actual values from a numeric HDF5 dataset written by the Solver.
+    std::vector<double> readValues(const fs::path& path, const char* name)
+    {
+        const outputDetail::File file{H5Fopen(path.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT)};
+        const outputDetail::Dataset dataset{H5Dopen2(file.id(), name, H5P_DEFAULT)};
+        const outputDetail::DataSpace space{H5Dget_space(dataset.id())};
+        const auto count = H5Sget_simple_extent_npoints(space.id());
+        require(count >= 0, "Could not read the dataset extent.");
+        std::vector<double> values(static_cast<std::size_t>(count));
+        if (!values.empty())
+        {
+            require(H5Dread(dataset.id(), H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, values.data()) >= 0,
+                    "Could not read the Solver dataset.");
+        }
+        return values;
+    }
+
+    /// Reads an actual scalar metadata attribute from an HDF5 file or one of its groups.
+    double readAttribute(const fs::path& path, const char* object, const char* name)
+    {
+        const outputDetail::File file{H5Fopen(path.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT)};
+        const outputDetail::Attribute attribute{H5Aopen_by_name(file.id(), object, name, H5P_DEFAULT, H5P_DEFAULT)};
+        double value{};
+        require(H5Aread(attribute.id(), H5T_NATIVE_DOUBLE, &value) >= 0, "Could not read Solver metadata.");
+        return value;
+    }
+
+    /// Checks the prescribed step-zero pose and contacts through animation readback.
+    void checkPrescribedMotionOutput(const fs::path& root)
+    {
+        const auto frame = root / "animation/frame_step_000000000000.vtkhdf";
+        const auto points = readValues(frame, "/VTKHDF/spheres/Points");
+        require(points.size() == 6 && points[3] == 3, "The initial animation contains the unmodified pose.");
+        require(readValues(frame, "/ONDEM/Interactions/sphere_sphere_contact/normal_force").empty(),
+                "The initial animation contains contacts from the unmodified pose.");
+    }
+
+    /// Rotating a contact normal preserves signed twist, spring energy and the conjugate torque.
+    void checkTorsionHistory(const fs::path& root, ExecutionMode mode)
+    {
+        SolverProbe solver(root, mode);
+        solver.configure();
+        solver.addSphere(0.25);
+        solver.prescribedMotion = PrescribedMotion::RotateContactNormal;
+        solver.setAnimationOutputIntervalSteps(1);
+        AnimationOutputFields fields;
+        fields.sphereRelatedContacts.add<SphereRelatedContact::TorsionalSpringDeformationField>("twist");
+        fields.sphereRelatedContacts.add<SphereRelatedContact::TorsionalElasticEnergyField>("twist_energy");
+        fields.sphereRelatedContacts.add<SphereRelatedContact::TorqueField>("torque");
+        solver.setAnimationOutputFields(fields);
+        solver.addSteps(1);
+        solver.run();
+        // Refresh the still-spinning contact at step one without accumulating another increment of twist.
+        solver.addSteps(1);
+        solver.run();
+
+        const auto first = root / "animation/frame_step_000000000001.vtkhdf";
+        const auto second = root / "animation/frame_step_000000000002.vtkhdf";
+        const char* twistPath = "/ONDEM/Interactions/sphere_sphere_contact/twist";
+        const char* energyPath = "/ONDEM/Interactions/sphere_sphere_contact/twist_energy";
+        const auto initialTwist = readValues(first, twistPath);
+        const auto rotatedTwist = readValues(second, twistPath);
+        constexpr Real k_expectedTwist = -k_sphereRadius * k_timeStep;
+        require(initialTwist.size() == 3 && isNearlyEqual(initialTwist[0], k_expectedTwist) &&
+                rotatedTwist.size() == 3 && isNearlyEqual(rotatedTwist[0], 0) &&
+                isNearlyEqual(rotatedTwist[1], k_expectedTwist), "Contact normal rotation lost the signed twist.");
+        const auto initialEnergy = readValues(first, energyPath);
+        const auto rotatedEnergy = readValues(second, energyPath);
+        require(initialEnergy.size() == 1 && initialEnergy[0] > 0 && rotatedEnergy.size() == 1 &&
+                isNearlyEqual(rotatedEnergy[0], initialEnergy[0]), "Contact normal rotation changed the elastic energy.");
+        const auto torque = readValues(second, "/ONDEM/Interactions/sphere_sphere_contact/torque");
+        require(torque.size() == 3 && isNearlyEqual(torque[1], -k_sphereRadius * k_torsionalStiffness * k_expectedTwist),
+                "The restored torsional torque used the wrong axis or magnitude.");
+    }
+
+    /// Checks independent cadences, step-zero loads, HDF5 values and continuation model directories.
+    void checkScheduledOutputs(const fs::path& root, ExecutionMode mode)
+    {
+        SolverProbe solver(root, mode);
+        solver.configure();
+        solver.addSphere(0.25);
+        solver.addMovingLevelSet();
+        solver.setStateOutputIntervalSteps(2);
+        solver.setAnimationOutputIntervalSteps(3);
+        AnimationOutputFields fields;
+        fields.spheres.add<PointMass::InverseMassField>("inverse_mass");
+        solver.setAnimationOutputFields(fields);
+        solver.addSteps(4);
+        solver.run();
+
+        const auto animation = root / "animation";
+        const auto initial = root / "state/init_000001_step_000000000000";
+        const auto stepZeroSpheres = initial / "step_000000000000/spheres.h5";
+        const auto stepThree = animation / "frame_step_000000000003.vtkhdf";
+        require(fs::is_regular_file(animation / "geometry.vtkhdf"), "The shared geometry library is missing.");
+        require(fs::is_regular_file(animation / "frame_step_000000000000.vtkhdf"), "The step-zero frame is missing.");
+        require(fs::is_directory(initial / "step_000000000002") && fs::is_directory(initial / "step_000000000004") &&
+                !fs::exists(initial / "step_000000000003"), "State output ignored its interval.");
+        require(!fs::exists(animation / "frame_step_000000000002.vtkhdf") &&
+                !fs::exists(animation / "frame_step_000000000004.vtkhdf"), "Animation output ignored its interval.");
+        const auto stepZeroForces = readValues(stepZeroSpheres, "/force");
+        require(stepZeroForces.size() == 6 && isNearlyEqual(stepZeroForces[0], -500),
+                "The step-zero State omitted initial contact loads.");
+        const auto frameZeroNormalForce = readValues(animation / "frame_step_000000000000.vtkhdf",
+            "/ONDEM/Interactions/sphere_sphere_contact/normal_force");
+        require(frameZeroNormalForce.size() == 1 && isNearlyEqual(frameZeroNormalForce[0], -500),
+                "The step-zero animation omitted its signed contact force.");
+
+        const auto spherePositions = readValues(stepThree, "/VTKHDF/spheres/Points");
+        const auto levelSetPositions = readValues(stepThree, "/VTKHDF/level_sets/Points");
+        const auto inverseMasses = readValues(stepThree, "/fundem_gamma/particle_fields/spheres/inverse_mass");
+        require(spherePositions.size() == 6 && isNearlyEqual(spherePositions[1], 3 * k_timeStep),
+                "The animation contains stale sphere positions.");
+        require(levelSetPositions.size() == 3 && isNearlyEqual(levelSetPositions[1], 3 + 6 * k_timeStep),
+                "The animation contains stale level-set positions.");
+        require(inverseMasses.size() == 2 && isNearlyEqual(inverseMasses[0], solver.spheres().host(0).inverseMass()),
+                "The registered extra animation field is missing or wrong.");
+        require(readAttribute(stepThree, "/ONDEM/Scene", "iteration") == 3 &&
+                isNearlyEqual(readAttribute(stepThree, "/ONDEM/Scene", "time"), 3 * k_timeStep),
+                "The animation clock is inconsistent with the step.");
+
+        solver.addSphere(3);
+        solver.addSteps(2);
+        solver.run();
+        const auto continuation = root / "state/init_000002_step_000000000004";
+        const auto stepSixSpheres = continuation / "step_000000000006/spheres.h5";
+        require(readValues(initial / "model/spheres.h5", "/radius").size() == 2 &&
+                readValues(continuation / "model/spheres.h5", "/radius").size() == 3 &&
+                readValues(stepSixSpheres, "/position").size() == 9,
+                "A continuation State was written with the wrong fixed model.");
+        require(readAttribute(stepSixSpheres, "/", "step_index") == 6 &&
+                isNearlyEqual(readAttribute(stepSixSpheres, "/", "time"), 6 * k_timeStep) &&
+                fs::is_regular_file(animation / "frame_step_000000000006.vtkhdf"),
+                "A continuation output lost its global step and time.");
+    }
+
+    /// A committed step with a blocked animation file can retry output without integrating again.
+    void checkOutputRetry(const fs::path& root, ExecutionMode mode)
+    {
+        SolverProbe solver(root, mode);
+        solver.configure();
+        solver.addSphere(0.25);
+        solver.addMovingLevelSet();
+        solver.setStateOutputIntervalSteps(1);
+        solver.setAnimationOutputIntervalSteps(1);
+        solver.addSteps(1);
+        solver.run();
+
+        const auto frame = root / "animation/frame_step_000000000002.vtkhdf";
+        const auto blocker = fs::path(frame.string() + ".tmp");
+        std::ofstream(blocker) << "Intentional file collision.";
+        require(fs::is_regular_file(blocker), "Could not block the animation output.");
+        solver.addSteps(1);
+        bool failed = false;
+        try
+        {
+            solver.run();
+        }
+        catch (const std::runtime_error&)
+        {
+            failed = true;
+        }
+        require(failed && solver.state() == SolverState::OutputPending && solver.stepIndex() == 2 &&
+                isNearlyEqual(solver.time(), 2 * k_timeStep), "The output failure lost the completed step.");
+        bool locked = false;
+        try
+        {
+            solver.addSphere(3);
+        }
+        catch (const std::logic_error&)
+        {
+            locked = true;
+        }
+        require(locked && solver.spheres().size() == 2, "A pending output allowed the model to change.");
+        const auto continuation = root / "state/init_000002_step_000000000001";
+        const auto stepTwoSpheres = continuation / "step_000000000002/spheres.h5";
+        require(fs::is_regular_file(stepTwoSpheres) && !fs::exists(frame),
+                "The file collision did not interrupt animation after the State was committed.");
+        const auto evaluations = solver.evaluatedSteps;
+        require(fs::remove(blocker), "Could not remove the output blocker.");
+        solver.addSteps(0);
+        solver.run();
+        require(solver.state() == SolverState::Configurating && solver.stepIndex() == 2 &&
+                solver.evaluatedSteps == evaluations, "Retrying output evaluated forces or advanced the step.");
+        require(fs::is_regular_file(frame) && readAttribute(frame, "/ONDEM/Scene", "iteration") == 2,
+                "The retry did not publish the missed animation.");
+        require(!fs::exists(root / "state/init_000003_step_000000000002"),
+                "An output-only retry repeated initialization.");
+
+        solver.addSteps(1);
+        solver.run();
+        require(solver.stepIndex() == 3 && fs::is_regular_file(root / "animation/frame_step_000000000003.vtkhdf"),
+                "The Solver could not continue after retrying output.");
+    }
+#endif
+} // namespace
+
+int main(int argc, char** argv)
+{
+    const TemporaryDirectory temporary;
+    if (argc == 1)
+    {
+        checkEmptyRun(temporary.path / "empty", ExecutionMode::Cpu);
+        checkNewModelForces(temporary.path / "new_model");
+        checkBondMaterial(temporary.path / "bond_material");
+        checkPrescribedMotion(temporary.path / "prescribed_motion", ExecutionMode::Cpu);
+        checkTorqueFreeRotation(temporary.path / "torque_free", ExecutionMode::Cpu);
+        checkCalculationFailure(temporary.path / "calculation_failure", ExecutionMode::Cpu);
+        return 0;
+    }
+
+#if defined(FUNDEMGAMMA_TEST_HAS_HDF5)
+    require(argc == 2, "Select one Solver backend.");
+    const std::string_view backend(argv[1]);
+    require(backend == "cpu" || backend == "gpu" || backend == "hybrid", "Unknown Solver backend.");
+    const ExecutionMode mode = backend == "cpu" ? ExecutionMode::Cpu :
+        (backend == "gpu" ? ExecutionMode::Gpu : ExecutionMode::Hybrid);
+    H5Eset_auto2(H5E_DEFAULT, nullptr, nullptr);
+    checkEmptyRun(temporary.path / "empty", mode);
+    checkScheduledOutputs(temporary.path / "scheduled", mode);
+    checkPrescribedMotion(temporary.path / "prescribed_motion", mode);
+    checkPrescribedMotionOutput(temporary.path / "prescribed_motion");
+    checkTorqueFreeRotation(temporary.path / "torque_free", mode);
+    checkTorsionHistory(temporary.path / "torsion_history", mode);
+    checkOutputRetry(temporary.path / "retry", mode);
+    checkCalculationFailure(temporary.path / "calculation_failure", mode);
+#else
+    (void)argv;
+    require(false, "This Solver test was compiled without HDF5.");
+#endif
+}

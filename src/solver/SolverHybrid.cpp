@@ -1,0 +1,143 @@
+/// @file SolverHybrid.cpp
+#include "Solver.h"
+
+#include "data/CudaStatus.h"
+#include "execution/cpu/contactSearch.h"
+#include "execution/cpu/interactionForceAssembly.h"
+#include "execution/cpu/motionIntegration.h"
+#include "execution/cpu/updateParticleGridCellMapping.h"
+#include "execution/gpu/contactSearchKernel.h"
+#include "execution/gpu/interactionForceAssemblyKernel.h"
+#include "execution/gpu/motionIntegrationKernel.h"
+#include "execution/gpu/updateParticleGridCellMappingKernel.h"
+#include "execution/sharedCore/periodicBoundary.h"
+
+#include <utility>
+
+namespace fundem
+{
+    void Solver::updateParticleGridCellMappingsHybrid(cudaStream_t stream)
+    {
+        HostParticleMotion<LevelSetParticle> levelSetParticleMotion;
+        levelSetParticleMotion.particles_ = &levelSetParticles_;
+        levelSetParticleMotion.size = levelSetParticles_.size();
+        applyPrescribedMotionHybrid(
+            spheres_.device<
+                PointMass::PositionField, RigidBody::OrientationField,
+                PointMass::VelocityField, RigidBody::AngularVelocityField>(),
+            levelSetParticleMotion, stepIndex_, stream);
+
+        const Vec3 domainLength = maximumBoundary_ - minimumBoundary_;
+        if (hasPeriodicAxes(periodicAxes_))
+        {
+            launchUpdateParticleGridCellMapping(sphereGrid_, spheres_, domainLength, periodicAxes_, stream);
+            launchUpdateParticleGridCellMapping(levelSetGrid_, levelSetParticles_, domainLength, periodicAxes_);
+        }
+        else
+        {
+            launchUpdateParticleGridCellMapping(sphereGrid_, spheres_, stream);
+            launchUpdateParticleGridCellMapping(levelSetGrid_, levelSetParticles_);
+        }
+        // Both searches use the current level-set mapping built from the host positions.
+        levelSetGrid_.upload(stream);
+        throwOnCudaError(cudaGetLastError());
+    }
+
+    void Solver::updateParticleLoadsHybrid(Real historyTimeStep, cudaStream_t stream)
+    {
+        const bool usesPeriodicBoundary = hasPeriodicAxes(periodicAxes_);
+        const Vec3 domainLength = maximumBoundary_ - minimumBoundary_;
+        const int sphereSphereContactCount = usesPeriodicBoundary
+            ? launchSearchSphereSphereContacts(
+                sphereSphereInteractions_, spheres_, sphereGrid_, domainLength, periodicAxes_, stream)
+            : launchSearchSphereSphereContacts(sphereSphereInteractions_, spheres_, sphereGrid_, stream);
+        launchClearParticleLoads(spheres_, stream);
+        if (usesPeriodicBoundary)
+        {
+            launchAssembleInteractionForces(
+                spheres_, sphereSphereInteractions_, particleMaterials_, linearContactMaterials_, bondMaterials_,
+                minimumBoundary_, domainLength, periodicAxes_, sphereSphereContactCount, historyTimeStep, stream);
+        }
+        else
+        {
+            launchAssembleInteractionForces(
+                spheres_, sphereSphereInteractions_,
+                particleMaterials_, linearContactMaterials_, bondMaterials_,
+                sphereSphereContactCount, historyTimeStep, stream);
+        }
+
+        levelSetParticles_.upload<PointMass::PositionField, RigidBody::OrientationField,
+                                  PointMass::VelocityField, RigidBody::AngularVelocityField>(stream);
+        const int sphereLevelSetContactCount = usesPeriodicBoundary
+            ? launchSearchSphereLevelSetContacts(
+                sphereLevelSetInteractions_, spheres_, levelSetParticles_, geometries_, levelSetGrid_,
+                domainLength, periodicAxes_, stream)
+            : launchSearchSphereLevelSetContacts(
+                sphereLevelSetInteractions_, spheres_, levelSetParticles_, geometries_, levelSetGrid_, stream);
+        launchClearParticleLoads(levelSetParticles_, stream);
+        if (usesPeriodicBoundary)
+        {
+            launchAssembleInteractionForces(
+                spheres_, levelSetParticles_, sphereLevelSetInteractions_, particleMaterials_, linearContactMaterials_,
+                bondMaterials_, minimumBoundary_, domainLength, periodicAxes_, sphereLevelSetContactCount,
+                historyTimeStep, stream);
+        }
+        else
+        {
+            launchAssembleInteractionForces(
+                spheres_, levelSetParticles_, sphereLevelSetInteractions_,
+                particleMaterials_, linearContactMaterials_, bondMaterials_,
+                sphereLevelSetContactCount, historyTimeStep, stream);
+        }
+        levelSetParticles_.download<PointMass::ForceField, RigidBody::TorqueField>(stream);
+
+        if (usesPeriodicBoundary)
+        {
+            launchSearchLevelSetLevelSetContacts(
+                levelSetLevelSetInteractions_, levelSetParticles_, geometries_, levelSetGrid_,
+                domainLength, periodicAxes_);
+            launchAssembleInteractionForces(
+                levelSetParticles_, levelSetLevelSetInteractions_, levelSetContactMaterials_, bondMaterials_,
+                minimumBoundary_, domainLength, periodicAxes_, historyTimeStep);
+        }
+        else
+        {
+            launchSearchLevelSetLevelSetContacts(
+                levelSetLevelSetInteractions_, levelSetParticles_, geometries_, levelSetGrid_);
+            launchAssembleInteractionForces(
+                levelSetParticles_, levelSetLevelSetInteractions_,
+                levelSetContactMaterials_, bondMaterials_, historyTimeStep);
+        }
+        throwOnCudaError(cudaGetLastError());
+
+        HostParticleStates<LevelSetParticle> hostLevelSetStates;
+        hostLevelSetStates.particles_ = &levelSetParticles_;
+        hostLevelSetStates.size = levelSetParticles_.size();
+        const DeviceParticleStates<SphereStorage> deviceSphereStates{
+            std::as_const(spheres_).device<
+                PointMass::PositionField, RigidBody::OrientationField,
+                PointMass::VelocityField, RigidBody::AngularVelocityField>(),
+            spheres_.device<PointMass::ForceField, RigidBody::TorqueField>()};
+        applyExternalLoadsHybrid(
+            deviceSphereStates, hostLevelSetStates, sphereSphereInteractions_,
+            sphereLevelSetInteractions_, levelSetLevelSetInteractions_.hostView(), stepIndex_, stream);
+
+        sphereSphereInteractions_.captureContactHistory(stream);
+        sphereLevelSetInteractions_.captureContactHistory(stream);
+        levelSetLevelSetInteractions_.captureContactHistory();
+    }
+
+    void Solver::launchIntegrateVelocitiesHybrid(Real timeStep, cudaStream_t stream)
+    {
+        launchIntegrateParticleVelocities(spheres_, gravity_, timeStep, stream);
+        throwOnCudaError(cudaGetLastError());
+        launchIntegrateParticleVelocities(levelSetParticles_, gravity_, timeStep);
+    }
+
+    void Solver::launchIntegratePosesHybrid(Real timeStep, cudaStream_t stream)
+    {
+        launchIntegrateParticlePoses(spheres_, timeStep, stream);
+        throwOnCudaError(cudaGetLastError());
+        launchIntegrateParticlePoses(levelSetParticles_, timeStep);
+    }
+} // namespace fundem

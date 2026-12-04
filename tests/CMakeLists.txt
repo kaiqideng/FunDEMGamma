@@ -1,0 +1,87 @@
+function(fundemgamma_add_test source label)
+    get_filename_component(test_name "${source}" NAME_WE)
+    add_executable("${test_name}" "${source}")
+    target_link_libraries("${test_name}" PRIVATE FunDEMGamma::FunDEMGamma)
+    target_compile_options("${test_name}" PRIVATE -UNDEBUG)
+    add_test(NAME "${test_name}" COMMAND "${test_name}")
+    set_tests_properties("${test_name}" PROPERTIES LABELS "${label}")
+endfunction()
+
+foreach(test_source IN ITEMS
+    data/storageCpu.cpp
+    execution/bondFunctionsCpu.cpp
+    execution/contactDetectionCpu.cpp
+    execution/contactFunctionsCpu.cpp
+    execution/contactSearchCpu.cpp
+    execution/interactionForceAssemblyCpu.cpp
+    execution/motionIntegrationCpu.cpp
+    geometry/geometryCpu.cpp
+    geometry/geometryStorageCpu.cpp
+    interaction/bondCpu.cpp
+    interaction/bondParticlePairBoundsCpu.cpp
+    interaction/contactCpu.cpp
+    interaction/contactHistoryCpu.cpp
+    interaction/interactionStorageCpu.cpp
+    interaction/neighborRangeCpu.cpp
+    material/bondMaterialCpu.cpp
+    material/contactMaterialCpu.cpp
+    material/particleMaterialCpu.cpp
+    math/mathCpu.cpp
+    particle/particleCpu.cpp
+    solver/solver.cpp
+    spatialGrid/spatialGridCpu.cpp
+)
+    fundemgamma_add_test("${test_source}" CPU)
+endforeach()
+
+foreach(test_source IN ITEMS
+    data/storageGpu.cu
+    execution/bondFractureThresholdGpu.cu
+    execution/bondFunctionsGpu.cu
+    execution/contactDetectionGpu.cu
+    execution/contactFunctionsGpu.cu
+    execution/contactSearchGpu.cu
+    execution/interactionForceAssemblyGpu.cu
+    execution/levelSetSearchBoundsGpu.cu
+    execution/motionIntegrationGpu.cu
+    geometry/geometryGpu.cu
+    geometry/geometryStorageGpu.cu
+    interaction/bondGpu.cu
+    interaction/contactGpu.cu
+    interaction/contactHistoryGpu.cu
+    interaction/interactionStorageGpu.cu
+    interaction/neighborRangeGpu.cu
+    material/bondMaterialGpu.cu
+    material/contactMaterialGpu.cu
+    material/particleMaterialGpu.cu
+    math/mathGpu.cu
+    particle/particleGpu.cu
+    spatialGrid/spatialGridGpu.cu
+)
+    fundemgamma_add_test("${test_source}" GPU)
+endforeach()
+
+set_target_properties(solver PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS NO)
+
+foreach(test_name IN ITEMS periodicBoundary periodicContactHistory)
+    add_executable("${test_name}" "solver/${test_name}.cpp")
+    target_link_libraries("${test_name}" PRIVATE FunDEMGamma::FunDEMGamma)
+    set_target_properties("${test_name}" PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS NO)
+    target_compile_options("${test_name}" PRIVATE -UNDEBUG)
+    add_test(NAME "${test_name}Cpu" COMMAND "${test_name}" cpu)
+    set_tests_properties("${test_name}Cpu" PROPERTIES LABELS CPU)
+    add_test(NAME "${test_name}Gpu" COMMAND "${test_name}" gpu)
+    add_test(NAME "${test_name}Hybrid" COMMAND "${test_name}" hybrid)
+    set_tests_properties("${test_name}Gpu" "${test_name}Hybrid" PROPERTIES LABELS GPU)
+endforeach()
+
+if(TARGET FunDEMGamma::output)
+    target_link_libraries(solver PRIVATE FunDEMGamma::output)
+    target_compile_definitions(solver PRIVATE FUNDEMGAMMA_TEST_HAS_HDF5)
+
+    add_test(NAME solverOutputCpu COMMAND solver cpu)
+    set_tests_properties(solverOutputCpu PROPERTIES LABELS CPU)
+    add_test(NAME solverOutputGpu COMMAND solver gpu)
+    add_test(NAME solverOutputHybrid COMMAND solver hybrid)
+    set_tests_properties(solverOutputGpu solverOutputHybrid PROPERTIES LABELS GPU)
+endif()

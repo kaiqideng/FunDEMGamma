@@ -1,0 +1,56 @@
+/// @file NeighborRange.cu
+#include "NeighborRange.h"
+
+#include "data/CudaStatus.h"
+#include "data/HostDeviceStorage.h"
+
+#include <cub/device/device_scan.cuh>
+#include <thrust/iterator/transform_iterator.h>
+
+#include <climits>
+#include <cstddef>
+
+namespace fundem
+{
+    namespace
+    {
+        /// Combines GPU scan counts and marks all subsequent offsets after an invalid count or total.
+        class AddRangeCounts
+        {
+        public:
+            /// Adds two counts or partial offsets and propagates the invalid-range sentinel.
+            FUNDEM_MATH_HD constexpr int operator()(int first, int second = 0) const noexcept
+            {
+                if (first < 0 || second < 0 || first > INT_MAX - second)
+                {
+                    return -1;
+                }
+                return first + second;
+            }
+        };
+    } // namespace
+
+    void NeighborRange::launchComputePrefixSumOnDevice(Storage& ranges, cudaStream_t stream)
+    {
+        const auto counts = ranges.device<CountField>();
+        const auto endOffsets = ranges.device<EndOffsetField>();
+        if (counts.size == 0)
+        {
+            return;
+        }
+
+        // The unary call adds zero to normalize even a negative first count to -1.
+        const auto normalizedCounts = thrust::make_transform_iterator(counts.data, AddRangeCounts{});
+        std::size_t workspaceBytes = 0;
+        throwOnCudaError(cub::DeviceScan::InclusiveScan(
+            nullptr, workspaceBytes, normalizedCounts, endOffsets.data, AddRangeCounts{}, counts.size, stream));
+
+        void* workspace = nullptr;
+        throwOnCudaError(cudaMallocAsync(&workspace, workspaceBytes, stream));
+        const cudaError_t scanStatus = cub::DeviceScan::InclusiveScan(
+            workspace, workspaceBytes, normalizedCounts, endOffsets.data, AddRangeCounts{}, counts.size, stream);
+        const cudaError_t releaseStatus = cudaFreeAsync(workspace, stream);
+        throwOnCudaError(scanStatus);
+        throwOnCudaError(releaseStatus);
+    }
+} // namespace fundem

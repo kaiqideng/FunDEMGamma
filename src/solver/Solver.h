@@ -1,0 +1,440 @@
+/// @file Solver.h
+#pragma once
+
+#include "data/AnimationOutput.h"
+#include "data/HostDeviceStorage.h"
+#include "geometry/storage/GeometryStorage.h"
+#include "interaction/storage/LevelSetInteractionStorage.h"
+#include "interaction/storage/SphereRelatedInteractionStorage.h"
+#include "interaction/types/Bond.h"
+#include "material/storage/BondMaterialStorage.h"
+#include "material/storage/LevelSetContactMaterialStorage.h"
+#include "material/storage/LinearContactMaterialStorage.h"
+#include "material/storage/ParticleMaterialStorage.h"
+#include "math/Constants.h"
+#include "math/Quaternion.h"
+#include "math/Vec3.h"
+#include "particle/storage/LevelSetParticleStorage.h"
+#include "particle/storage/SphereStorage.h"
+#include "spatialGrid/storage/SpatialGridStorage.h"
+
+#include <cuda/std/array>
+#include <cuda_runtime_api.h>
+
+#include <cstddef>
+#include <filesystem>
+#include <stdexcept>
+#include <string>
+#include <type_traits>
+
+namespace fundem
+{
+    /// Borrows the kinematic fields available before grid mapping and contact search.
+    /// @tparam t_particle Host particle record supplying the four kinematic fields.
+    template <class t_particle>
+    class HostParticleMotion
+    {
+    public:
+        /// References one particle's writable kinematics.
+        class Row
+        {
+        public:
+            Vec3& position;
+            Quaternion& orientation;
+            Vec3& velocity;
+            Vec3& angularVelocity;
+        };
+
+        std::size_t size{0}; ///< Number of particles available in the callback.
+
+        /// Returns the kinematics of an existing host particle.
+        /// @throws std::out_of_range if the index is outside the view.
+        Row operator[](std::size_t particleIndex) const
+        {
+            if (!particles_)
+            {
+                throw std::out_of_range("The host particle motion view is empty.");
+            }
+            t_particle& particle = particles_->host(particleIndex);
+            return {particle.*PointMass::k_positionMember, particle.*RigidBody::k_orientationMember,
+                    particle.*PointMass::k_velocityMember, particle.*RigidBody::k_angularVelocityMember};
+        }
+
+    private:
+        friend class Solver;
+        HostDeviceStorage<t_particle>* particles_{nullptr};
+    };
+
+    /// Borrows read-only kinematics and writable loads for one external-load callback.
+    /// Row references remain valid for the callback while the owning host table stays unchanged.
+    /// @tparam t_particle Host particle record exposing the position, orientation, velocities and loads.
+    template <class t_particle>
+    class HostParticleStates
+    {
+    public:
+        /// References the kinematics and editable loads of one particle in the borrowed host table.
+        class Row
+        {
+        public:
+            const Vec3& position;
+            const Quaternion& orientation;
+            const Vec3& velocity;
+            const Vec3& angularVelocity;
+            Vec3& force;
+            Vec3& torque;
+        };
+
+        std::size_t size{0}; ///< Number of particles in this evaluation.
+
+        /// Returns the current state of an existing host particle without copying it.
+        /// @throws std::out_of_range if the view is empty or the index is outside the host table.
+        Row operator[](std::size_t particleIndex) const
+        {
+            if (!particles_)
+            {
+                throw std::out_of_range("The host particle view is empty.");
+            }
+            t_particle& particle = particles_->host(particleIndex);
+            return {particle.*PointMass::k_positionMember, particle.*RigidBody::k_orientationMember,
+                    particle.*PointMass::k_velocityMember, particle.*RigidBody::k_angularVelocityMember,
+                    particle.*PointMass::k_forceMember, particle.*RigidBody::k_torqueMember};
+        }
+
+    private:
+        friend class Solver;
+        HostDeviceStorage<t_particle>* particles_{nullptr};
+    };
+
+    /// Borrows writable device kinematics before grid mapping and contact search.
+    /// @tparam t_particleStorage Device-backed particle storage with all four kinematic fields.
+    template <class t_particleStorage>
+    using DeviceParticleMotion = typename t_particleStorage::template FieldView<
+        PointMass::PositionField, RigidBody::OrientationField, PointMass::VelocityField, RigidBody::AngularVelocityField>;
+
+    /// Borrows read-only device kinematics and writable device loads after force assembly.
+    /// @tparam t_particleStorage Device-backed particle storage with kinematics and load columns.
+    template <class t_particleStorage>
+    class DeviceParticleStates
+    {
+        using MotionFields = typename t_particleStorage::template ConstFieldView<
+            PointMass::PositionField, RigidBody::OrientationField,
+            PointMass::VelocityField, RigidBody::AngularVelocityField>;
+        using LoadFields = typename t_particleStorage::template FieldView<
+            PointMass::ForceField, RigidBody::TorqueField>;
+
+    public:
+        using Row = typename t_particleStorage::template FieldRow<DeviceParticleStates>;
+
+        std::size_t size{0}; ///< Number of particles available in the callback.
+
+        /// Constructs an empty view when this backend handles no particles of this type.
+        DeviceParticleStates() = default;
+
+        /// Borrows kinematic and load columns belonging to the same particle rows.
+        DeviceParticleStates(const MotionFields& motion, const LoadFields& loads) noexcept
+            : size(loads.size), motion_(motion), loads_(loads)
+        {
+        }
+
+        /// Borrows one existing device row for use within a kernel.
+        __device__ Row row(std::size_t particleIndex) const &
+        {
+            return {*this, particleIndex};
+        }
+        __device__ Row row(std::size_t particleIndex) const && = delete;
+
+        /// Returns a device pointer with the access mode of the selected field.
+        /// @tparam t_field Kinematic or load field exposed by the view.
+        template <class t_field>
+        __host__ __device__ auto fieldData() const noexcept
+        {
+            if constexpr (std::is_same_v<t_field, PointMass::ForceField> || std::is_same_v<t_field, RigidBody::TorqueField>)
+            {
+                return loads_.template fieldData<t_field>();
+            }
+            else
+            {
+                return motion_.template fieldData<t_field>();
+            }
+        }
+
+        /// Returns the selected field of an existing device row.
+        /// @tparam t_field Kinematic or load field exposed by the view.
+        template <class t_field>
+        __device__ decltype(auto) get(std::size_t particleIndex) const
+        {
+            return fieldData<t_field>()[particleIndex];
+        }
+
+    private:
+        MotionFields motion_;
+        LoadFields loads_;
+    };
+
+    /// Selects where particle motion and interactions are evaluated.
+    enum class ExecutionMode
+    {
+        Cpu,    ///< Runs both particle populations and their interactions on the host.
+        Gpu,    ///< Runs both particle populations and their interactions on one GPU.
+        Hybrid  ///< Integrates spheres on the GPU and level-set particles on the CPU.
+    };
+
+    /// Tracks the solver's configuration, integration and finalization phases.
+    enum class SolverState
+    {
+        Configurating, ///< The model can be configured and needs its working tables prepared.
+        Stepping,      ///< The initialized model can advance through integration steps.
+        Finalizing,    ///< Results are being made available on the host.
+        OutputPending, ///< A completed step is on the host and awaits its scheduled output.
+    };
+
+    /// Owns the model and its working tables for CPU and single-device execution.
+    /// Configuration and table sizes are fixed between initialization and finalization.
+    class Solver
+    {
+    public:
+        /// Releases the model and its working storage, including for derived solvers.
+        virtual ~Solver() = default;
+        /// Defines the model using this solver's protected configuration and storage accessors.
+        virtual void configure() = 0;
+        /// Builds the host tables and uploads the tables used by the selected GPU path.
+        void initialize();
+        /// Publishes device results on the host and unlocks model additions and solve settings for the next run.
+        void finalize();
+        /// Refreshes loads after initialization, advances to the stopping step and writes scheduled output.
+        /// Retries pending output before advancing. Returns when configured with no steps left to advance.
+        void run();
+        /// Returns the current lifecycle state of this solver.
+        SolverState state() const noexcept
+        {
+            return state_;
+        }
+
+    protected:
+        /// Borrows the read-only particle material table used by the model.
+        const ParticleMaterialStorage& particleMaterials() const noexcept
+        {
+            return particleMaterials_;
+        }
+        /// Borrows the read-only material table for persistent bonds.
+        const BondMaterialStorage& bondMaterials() const noexcept
+        {
+            return bondMaterials_;
+        }
+        /// Borrows the read-only table of shared level-set shapes.
+        const GeometryStorage& geometries() const noexcept
+        {
+            return geometries_;
+        }
+        /// Borrows the read-only sphere table. GPU results reach its host rows on download.
+        const SphereStorage& spheres() const noexcept
+        {
+            return spheres_;
+        }
+        /// Borrows the read-only level-set particle table. GPU results reach its host rows on download.
+        const LevelSetParticleStorage& levelSetParticles() const noexcept
+        {
+            return levelSetParticles_;
+        }
+
+        /// Registers a particle material. Add overloads require the configuration to be unlocked.
+        /// Add referenced materials, geometries and particles before adding the records that use them.
+        /// Returns the row assigned by the corresponding storage.
+        std::size_t add(const ParticleMaterial& particleMaterial);
+        /// Registers a bond material and returns its row index.
+        std::size_t add(const BondMaterial& bondMaterial);
+        /// Sets the linear law for a pair of existing particle materials and returns its table index.
+        std::size_t add(const LinearContactMaterial& contactMaterial);
+        /// Sets the level-set law for a pair of existing particle materials and returns its table index.
+        std::size_t add(const LevelSetContactMaterial& contactMaterial);
+        /// Stores a level-set shape and its samples and returns the geometry index.
+        int add(const GeometryInput& geometry);
+        /// Appends a sphere bound to a material in this solver and returns its particle row.
+        std::size_t add(const Sphere& sphere);
+        /// Appends a particle bound to a geometry and material in this solver and returns its row.
+        std::size_t add(const LevelSetParticle& particle);
+        /// Adds a bound bond to the interaction table identified by its particle pair type.
+        /// @throws std::out_of_range if an endpoint or the bond material has no row in this solver.
+        std::size_t add(const Bond& bond);
+        /// Sets the stopping step to the current step index plus the requested number of steps.
+        void addSteps(std::size_t stepCount);
+
+        /// Selects host-only execution and sets the positive OpenMP thread count.
+        void setExecutionCpu(int cpuThreadCount);
+        /// Selects the specified CUDA device and sets the OpenMP thread count to one.
+        void setExecutionGpu(int gpuDeviceId);
+        /// Selects the specified CUDA device and sets the positive OpenMP thread count for host work.
+        void setExecutionHybrid(int cpuThreadCount, int gpuDeviceId);
+        /// The domain, time step and gravity are locked until finalize().
+        /// Sets the minimum and maximum world-space bounds of the search domain [m].
+        void setDomain(const Vec3& minimumBoundary, const Vec3& maximumBoundary);
+        /// Selects periodic axes of the configured domain before the first successful initialization.
+        void setPeriodicAxes(bool periodicX, bool periodicY, bool periodicZ);
+        /// Sets the positive integration interval [s].
+        void setTimeStep(Real timeStep);
+        /// Sets the world-space gravity acceleration [m/s²].
+        void setGravity(const Vec3& gravity);
+        /// The first call to initialize() locks all four output settings permanently.
+        /// Sets the directory for state snapshots and animation frames.
+        void setOutputDirectory(const std::string& directory);
+        /// Sets the positive step interval for scheduled state snapshots.
+        void setStateOutputIntervalSteps(std::size_t intervalSteps);
+        /// Sets the positive step interval for scheduled animation frames.
+        void setAnimationOutputIntervalSteps(std::size_t intervalSteps);
+        /// Replaces the list of extra stored animation fields. An empty list selects the default fields.
+        void setAnimationOutputFields(const AnimationOutputFields& extraFields);
+
+        /// Advances one velocity-Verlet step from the initialized model.
+        /// Starts with particle loads already evaluated for the current step.
+        /// Exceptions during integration or load evaluation can leave a partial step in the working tables.
+        void step();
+        /// Returns the elapsed simulation time [s].
+        Real time() const noexcept
+        {
+            return time_;
+        }
+        /// Returns the current step index, starting at zero.
+        std::size_t stepIndex() const noexcept
+        {
+            return stepIndex_;
+        }
+        /// Returns the configured stopping step.
+        std::size_t totalSteps() const noexcept
+        {
+            return totalSteps_;
+        }
+        /// Returns the interval between state snapshots in completed steps.
+        std::size_t stateOutputIntervalSteps() const noexcept
+        {
+            return stateOutputIntervalSteps_;
+        }
+        /// Returns the interval between animation frames in completed steps.
+        std::size_t animationOutputIntervalSteps() const noexcept
+        {
+            return animationOutputIntervalSteps_;
+        }
+
+        /// Prescribes host particle motion before contact search at evaluationStep.
+        virtual void applyPrescribedMotionCpu(
+            const HostParticleMotion<Sphere>& sphereMotion,
+            const HostParticleMotion<LevelSetParticle>& levelSetParticleMotion,
+            std::size_t evaluationStep);
+
+        /// Prescribes device particle motion on the supplied stream before contact search.
+        virtual void applyPrescribedMotionGpu(
+            const DeviceParticleMotion<SphereStorage>& sphereMotion,
+            const DeviceParticleMotion<LevelSetParticleStorage>& levelSetParticleMotion,
+            std::size_t evaluationStep,
+            cudaStream_t stream);
+
+        /// Prescribes device sphere and host level-set motion before contact search in Hybrid mode.
+        /// The default implementation invokes the corresponding CPU and GPU hooks.
+        virtual void applyPrescribedMotionHybrid(
+            const DeviceParticleMotion<SphereStorage>& sphereMotion,
+            const HostParticleMotion<LevelSetParticle>& levelSetParticleMotion,
+            std::size_t evaluationStep,
+            cudaStream_t stream);
+
+        /// Applies external loads to both device particle populations on the supplied stream in GPU mode.
+        virtual void applyExternalLoadsGpu(
+            const DeviceParticleStates<SphereStorage>& sphereStates,
+            const DeviceParticleStates<LevelSetParticleStorage>& levelSetParticleStates,
+            const SphereRelatedInteractionStorage& sphereSphereInteractions,
+            const SphereRelatedInteractionStorage& sphereLevelSetInteractions,
+            const LevelSetInteractionStorage& levelSetLevelSetInteractions,
+            std::size_t evaluationStep,
+            cudaStream_t stream);
+
+        /// Applies external loads to both host particle populations in CPU mode.
+        virtual void applyExternalLoadsCpu(
+            const HostParticleStates<Sphere>& sphereStates,
+            const HostParticleStates<LevelSetParticle>& levelSetParticleStates,
+            const SphereRelatedInteractionStorage& sphereSphereInteractions,
+            const SphereRelatedInteractionStorage& sphereLevelSetInteractions,
+            const LevelSetInteractionStorage& levelSetLevelSetInteractions,
+            std::size_t evaluationStep);
+
+        /// Applies external loads to device spheres on the stream and to host level-set particles in Hybrid mode.
+        /// Reads level-set–level-set interactions through a host-only view.
+        /// The default implementation calls the CPU and GPU callbacks with their respective particle views.
+        virtual void applyExternalLoadsHybrid(
+            const DeviceParticleStates<SphereStorage>& sphereStates,
+            const HostParticleStates<LevelSetParticle>& levelSetParticleStates,
+            const SphereRelatedInteractionStorage& sphereSphereInteractions,
+            const SphereRelatedInteractionStorage& sphereLevelSetInteractions,
+            const LevelSetInteractionStorage::ConstHostView& levelSetLevelSetInteractions,
+            std::size_t evaluationStep,
+            cudaStream_t stream);
+
+    private:
+        /// Prepares particle loads and contact histories at the current time without advancing the springs.
+        void initializeParticleLoads();
+
+        /// Writes the scheduled state snapshot to the directory prepared by initialize().
+        void writeState();
+        /// Writes the scheduled animation frame for the completed current step.
+        void writeAnimationFrame();
+
+        /// Updates the sphere and level-set mappings from the current positions on the active backend.
+        void updateParticleGridCellMappingsCpu();
+        /// Enqueues both particle-to-cell mapping updates on the supplied device stream.
+        void updateParticleGridCellMappingsGpu(cudaStream_t stream);
+        /// Updates the sphere mapping on the GPU and shares the host level-set mapping with the GPU.
+        void updateParticleGridCellMappingsHybrid(cudaStream_t stream);
+
+        /// Updates host interaction loads, applies external loads and saves contact history.
+        void updateParticleLoadsCpu(Real historyTimeStep);
+        /// Updates device interaction loads, applies external loads and saves contact history on the stream.
+        void updateParticleLoadsGpu(Real historyTimeStep, cudaStream_t stream);
+        /// Updates hybrid interaction loads, applies external loads on both backends and saves contact history.
+        void updateParticleLoadsHybrid(Real historyTimeStep, cudaStream_t stream);
+
+        /// Advances host particle velocities and angular velocities over the supplied interval [s].
+        void launchIntegrateVelocitiesCpu(Real timeStep);
+        /// Enqueues the velocity and angular velocity update for both populations on the device stream.
+        void launchIntegrateVelocitiesGpu(Real timeStep, cudaStream_t stream);
+        /// Advances sphere velocities on the supplied device stream and level-set velocities on the CPU.
+        void launchIntegrateVelocitiesHybrid(Real timeStep, cudaStream_t stream);
+
+        /// Advances host particle positions and orientations over the supplied interval [s].
+        void launchIntegratePosesCpu(Real timeStep);
+        /// Enqueues the position and orientation update for both populations on the device stream.
+        void launchIntegratePosesGpu(Real timeStep, cudaStream_t stream);
+        /// Advances sphere poses on the supplied device stream and level-set poses on the CPU.
+        void launchIntegratePosesHybrid(Real timeStep, cudaStream_t stream);
+
+        SphereStorage spheres_;
+        LevelSetParticleStorage levelSetParticles_;
+        SpatialGridStorage sphereGrid_;
+        SpatialGridStorage levelSetGrid_;
+        SphereRelatedInteractionStorage sphereSphereInteractions_;
+        SphereRelatedInteractionStorage sphereLevelSetInteractions_;
+        LevelSetInteractionStorage levelSetLevelSetInteractions_;
+
+        GeometryStorage geometries_;
+        ParticleMaterialStorage particleMaterials_;
+        LinearContactMaterialStorage linearContactMaterials_;
+        LevelSetContactMaterialStorage levelSetContactMaterials_;
+        BondMaterialStorage bondMaterials_;
+
+        ExecutionMode executionMode_{ExecutionMode::Cpu}; ///< Mode selected during configuration.
+        Vec3 minimumBoundary_{0, 0, 0};
+        Vec3 maximumBoundary_{0, 0, 1};
+        cuda::std::array<bool, 3> periodicAxes_{}; ///< Axes using periodic images in the configured domain.
+        Vec3 gravity_{0, 0, -9.81}; ///< World acceleration used by the velocity integrator [m/s²].
+        Real timeStep_{1.e-6};
+        std::size_t totalSteps_{0};
+        std::size_t stateOutputIntervalSteps_{1'000'000};
+        std::size_t animationOutputIntervalSteps_{1'000'000};
+        std::string outputDirectory_{"."};
+        AnimationOutputFields animationOutputFields_{};
+
+        std::filesystem::path stateInitializationDirectory_{}; ///< Directory of the current fixed model and snapshots.
+        bool hasEnteredInitialization_{false}; ///< True from the first entry into initialize(), when execution and output settings are locked.
+        std::size_t initializationIndex_{0}; ///< Sequence number of the last successful initialization.
+        bool outputRetryPending_{false}; ///< A completed step still needs output after finalization.
+        std::size_t stepIndex_{0};
+        Real time_{0};
+        SolverState state_{SolverState::Configurating};
+    };
+} // namespace fundem

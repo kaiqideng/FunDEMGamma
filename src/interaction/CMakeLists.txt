@@ -1,0 +1,59 @@
+add_library(
+    FunDEMGamma_interaction STATIC
+    storage/BondStorage.cpp
+    storage/LevelSetInteractionStorage.cpp
+    storage/SphereRelatedInteractionStorage.cpp
+    types/Bond.cpp
+    types/Contact.cpp
+    types/ContactHistoryRange.cpp
+    types/GlobalSurfaceNode.cpp
+    types/LevelSetContact.cpp
+    types/LevelSetContactHistory.cpp
+    types/LevelSetParticleNeighbor.cpp
+    types/NeighborRange.cpp
+    types/NeighborRange.cu
+    types/SphereRelatedContact.cpp
+    types/SphereRelatedContactHistory.cpp
+)
+add_library(FunDEMGamma::interaction ALIAS FunDEMGamma_interaction)
+
+target_sources(
+    FunDEMGamma_interaction
+    PUBLIC
+        FILE_SET public_headers
+        TYPE HEADERS
+        BASE_DIRS "${FUNDEMGAMMA_SOURCE_DIR}"
+        FILES
+            storage/BondStorage.h
+            storage/ContactHistoryRangeStorage.h
+            storage/GlobalSurfaceNodeStorage.h
+            storage/LevelSetContactHistoryStorage.h
+            storage/LevelSetContactStorage.h
+            storage/LevelSetInteractionStorage.h
+            storage/LevelSetParticleNeighborStorage.h
+            storage/NeighborRangeStorage.h
+            storage/SphereRelatedContactHistoryStorage.h
+            storage/SphereRelatedContactStorage.h
+            storage/SphereRelatedInteractionStorage.h
+            types/Bond.h
+            types/Contact.h
+            types/ContactHistoryRange.h
+            types/GlobalSurfaceNode.h
+            types/LevelSetContact.h
+            types/LevelSetContactHistory.h
+            types/LevelSetParticleNeighbor.h
+            types/NeighborRange.h
+            types/SphereRelatedContact.h
+            types/SphereRelatedContactHistory.h
+)
+
+target_link_libraries(
+    FunDEMGamma_interaction
+    PUBLIC
+        FunDEMGamma::data
+        FunDEMGamma::material
+        FunDEMGamma::math
+        FunDEMGamma::particle
+    PRIVATE
+        FunDEMGamma::geometry
+)
