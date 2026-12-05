@@ -15,6 +15,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -545,6 +546,26 @@ namespace
                     "Initialization must write only the fixed State model.");
         }
 
+        {
+            const auto sparseOutput = root / "sparse_state";
+            SolverProbe solver(sparseOutput, mode);
+            solver.configure();
+            solver.addMovingLevelSet();
+            solver.setStateOutputIntervalSteps(100);
+            solver.setAnimationOutputIntervalSteps(2);
+            solver.addSteps(2);
+            solver.run();
+            const auto state = sparseOutput / "state/init_000001_step_000000000000";
+            const auto animation = sparseOutput / "animation";
+            require(fs::is_regular_file(state / "model/model.h5") &&
+                    fs::is_regular_file(state / "step_000000000000/snapshot.h5") &&
+                    !fs::exists(state / "step_000000000002") &&
+                    fs::is_regular_file(animation / "geometry.vtkhdf") &&
+                    fs::is_regular_file(animation / "animation.pvsm") &&
+                    fs::is_regular_file(animation / "frame_step_000000000002.vtkhdf"),
+                    "A sparse State interval must preserve the fixed model and step-zero snapshot.");
+        }
+
         const auto animation = root / "animation";
         fs::create_directories(animation);
         const auto staleFrame = animation / "stale.vtkhdf";
@@ -625,6 +646,13 @@ namespace
                 isNearlyEqual(readAttribute(stepSixSpheres, "/", "time"), 6 * k_timeStep) &&
                 fs::is_regular_file(animation / "frame_step_000000000006.vtkhdf"),
                 "A continuation output lost its global step and time.");
+        std::ifstream scene(animation / "animation.pvsm");
+        const std::string sceneXml{std::istreambuf_iterator<char>(scene), std::istreambuf_iterator<char>()};
+        require(sceneXml.find("geometry.vtkhdf") != std::string::npos &&
+                sceneXml.find("frame_step_000000000000.vtkhdf") != std::string::npos &&
+                sceneXml.find("frame_step_000000000006.vtkhdf") != std::string::npos &&
+                sceneXml.find("frame_step_000000000005.vtkhdf") == std::string::npos,
+                "The ParaView scene must reference only the saved frames, including frames from continuations.");
     }
 
     /// Output errors preserve the completed step, finalize the model and leave missing samples unscheduled.

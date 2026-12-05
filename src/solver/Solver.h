@@ -280,7 +280,7 @@ namespace fundem
         void setTimeStep(Real timeStep);
         /// Sets the world-space gravity acceleration [m/s²].
         void setGravity(const Vec3& gravity);
-        /// The first call to initialize() locks all four output settings permanently.
+        /// The first call to initialize() locks the output settings permanently.
         /// Sets the directory for state snapshots and animation frames.
         void setOutputDirectory(const std::string& directory);
         /// Sets the positive step interval for scheduled state snapshots.
@@ -377,6 +377,11 @@ namespace fundem
 #endif
 
     private:
+#if FUNDEMGAMMA_HAS_CUDA
+        /// Downloads the rows needed for output, including interaction histories when finalizing.
+        void download(cudaStream_t stream);
+#endif
+
         /// Validates the positive finite period of each enabled axis before building the grids.
         void validatePeriodicDomainLengths() const;
         /// Validates the contact search reach against each period after building the grids.
@@ -386,7 +391,8 @@ namespace fundem
         void initializeParticleLoads();
 
         /// Writes the scheduled State snapshot from synchronized host rows.
-        void writeState();
+        /// @param initializationStep Step at which the current fixed model was written.
+        void writeState(std::size_t initializationStep);
         /// Writes a scheduled animation frame and prepares the geometry library for the first frame of its run.
         /// @param firstCompletedStep First step considered for output in this run.
         void writeAnimationFrame(std::size_t firstCompletedStep);
@@ -453,7 +459,6 @@ namespace fundem
         std::string outputDirectory_{"."};
         AnimationOutputFields animationOutputFields_{};
 
-        std::filesystem::path stateInitializationDirectory_{}; ///< Directory of the current fixed model and snapshots.
         bool hasEnteredInitialization_{false}; ///< True from the first entry into initialize(), when execution and output settings are locked.
         std::size_t initializationIndex_{0}; ///< Sequence number of the last successful initialization.
         std::size_t stepIndex_{0};

@@ -1,0 +1,222 @@
+\documentclass[final,5p,times,twocolumn]{elsarticle}
+
+\usepackage{amsmath,booktabs,array,longtable}
+\usepackage[hidelinks]{hyperref}
+\hypersetup{pdftitle={Verification of FunDEMGamma against LAMMPS and PFC benchmarks},
+  pdfauthor={FunDEMGamma project}}
+\raggedbottom
+\setcounter{dbltopnumber}{3}
+\renewcommand{\dbltopfraction}{0.94}
+\renewcommand{\dblfloatpagefraction}{0.75}
+\setlength{\dblfloatsep}{10pt plus 2pt minus 2pt}
+\renewcommand{\ttdefault}{pcr}
+\ifdefined\pdfmapfile
+  \pdfmapfile{+ps2pk35.map}
+  \pdfmapfile{+txfonts.map}
+\fi
+
+\makeatletter
+\newcommand{\appendixfigurecaption}[1]{\def\@captype{figure}\caption{#1}}
+\makeatother
+
+\input{run-values.tex}
+
+\newcommand{\benchmarkfigure}[3]{%
+  \begin{figure*}[tp]
+    \centering
+    \includegraphics[width=\textwidth]{#1}
+    \caption{#2}\label{#3}
+  \end{figure*}%
+}
+
+\begin{document}
+\begin{frontmatter}
+\title{Verification of FunDEMGamma against LAMMPS and PFC benchmarks}
+\author{FunDEMGamma project}
+
+\begin{abstract}
+FunDEMGamma is evaluated against \LammpsCases{} LAMMPS granular benchmarks
+and \PfcCases{} PFC linear-contact benchmarks. Every configuration is run with
+the original integration step and with half that step at the same physical end
+time. \PassingRuns{} of \TotalRuns{} runs satisfy their prescribed acceptance
+checks, comprising \PrimaryChecks{} primary comparisons and \SettlingChecks{}
+additional settling checks. The largest first-rebound coefficient difference
+from the PFC analytical reference is \PfcNominalMaximum{} at the original step
+and \PfcRefinedMaximum{} at the half step. The full results, specified error
+limits, and process curves are included in the appendices.
+\end{abstract}
+
+\begin{keyword}
+Discrete element method \sep Contact dynamics \sep Numerical verification
+\sep Restitution \sep Time-step sensitivity
+\end{keyword}
+\end{frontmatter}
+
+\section{Objective}
+The benchmarks test contact and rigid-body calculations in FunDEMGamma.
+LAMMPS granular tests provide both pinned numerical checkpoints and analytical
+acceptance criteria \cite{lammpsdata,lammpsmodel}. The PFC~7.0 normal-damping
+example supplies an independent analytical reference for rebound
+\cite{pfc}. The two sources exercise different observables, so each check is
+evaluated with its original tolerance rather than a pooled error statistic.
+
+\section{Methods}
+\label{sec:methods}
+
+\subsection{Benchmark execution}
+Each model is run with the FunDEMGamma CPU solver using the corresponding
+benchmark initial conditions, contact parameters and end time. If the
+original step is $\Delta t$, the refined run uses $\Delta t/2$ and twice as many steps.
+The comparison uses the same physical time in each run. The LAMMPS cases
+span linear and Hertzian contacts, tangential slip, rolling and twisting
+resistance, particle assemblies and external loads. The PFC cases use
+a vertical drop onto a fixed wall with the linear normal contact model
+and damping mode $\mathrm{Md}=0$.
+
+Where a LAMMPS test uses a wall, the FunDEMGamma wall is represented by
+a sampled level set. For a sphere of radius $R$ with centre $\boldsymbol{x}_s$
+and penetration $\delta$, the contact point is
+\begin{equation}
+  \boldsymbol{x}_{c}
+    = \boldsymbol{x}_s - (R-\delta/2)\boldsymbol{n},
+  \label{eq:contact-point}
+\end{equation}
+where $\boldsymbol{n}$ points from the wall into the sphere. This point sets the
+moment arm of the tangential contact force.
+
+\subsection{Measurements and criteria}
+For a measured quantity $q$ and its reference $q_{\mathrm{ref}}$, the
+absolute error is
+\begin{equation}
+  E_{\mathrm{abs}} = \left|q-q_{\mathrm{ref}}\right|.
+  \label{eq:absolute}
+\end{equation}
+Where the reference specifies a relative tolerance and $q_{\mathrm{ref}}\ne0$,
+the tables report
+\begin{equation}
+  E_{\mathrm{rel}}/\% =
+    100\frac{E_{\mathrm{abs}}}{\left|q_{\mathrm{ref}}\right|}.
+  \label{eq:relative}
+\end{equation}
+Absolute errors retain the quantity's unit and include the prescribed
+zero-reference checks. Decisions use the original inequality ($<$ or
+$\leq$) and the unrounded values. The \CheckpointCount{} time-matched LAMMPS
+checkpoint differences are diagnostic and have no separate acceptance
+limit.
+
+The PFC reference for normal restitution at damping ratio $\beta$ is
+\begin{equation}
+ e_{\mathrm{ref}} =
+ \begin{cases}
+   \displaystyle\exp\!\left(-\frac{\pi\beta}{\sqrt{1-\beta^2}}\right),
+     & 0\leq\beta<1,\\[3pt]
+   0, & \beta=1.
+ \end{cases}
+ \label{eq:pfc-restitution}
+\end{equation}
+FunDEMGamma estimates $e$ from the first rebound apex at a
+\(0.1\,\mathrm{ms}\) sampling interval in both runs. Following the
+benchmark interpretation, $e=0$ is recorded when the trajectory has no
+airborne rebound. The acceptance rule is $|e-e_{\mathrm{ref}}|<0.01$.
+Supplementary checks use the recorded late-time height, vertical speed,
+and relative wall-force residual.
+
+\section{Results}
+\label{sec:results}
+\input{main-tables.tex}
+\input{main-figures.tex}
+
+\subsection{Coverage and contact response}
+Table~\ref{tab:coverage} reports the counts at each step. The complete
+numerical comparisons and process curves are in
+Appendices~\ref{app:checks} and \ref{app:process}. The elastic Hertz wall
+case illustrates approach and separation
+(Fig.~\ref{fig:dem03-hertz-wall}). The Mindlin case shows the corresponding
+reduction in horizontal speed and rise in angular speed as slip decreases
+(Fig.~\ref{fig:dem05-mindlin-slip}). Table~\ref{tab:principal} gives the errors
+for selected translational, rotational and restitution observables with
+their own limits.
+
+\subsection{Sensitivity to the integration step}
+The values in Table~\ref{tab:principal} show the change under step halving.
+The two reported Mindlin endpoint errors in horizontal speed change by \MindlinSensitivity{} percentage points at most. The largest LAMMPS error
+relative to its prescribed limit is \LammpsWorstRatio{} at the original
+step, for \LammpsWorstCase{}. The individual LAMMPS tolerances differ by
+observable, so the table retains each limit and its physical interpretation.
+
+For the PFC sweep (Fig.~\ref{fig:pfc-linear-restitution-md0-sweep}), the
+largest absolute coefficient differences occur in the high-damping
+part of the range. Table~\ref{tab:principal} gives the largest absolute
+difference at each step. The supplementary settling criteria use the
+recorded approach to static equilibrium after contact.
+
+\section{Discussion and scope}
+The selected Mindlin results change by much less under step halving
+than their difference from the benchmark at either resolution. The
+test therefore provides a step sensitivity check for these particular
+fixtures. In the PFC example, gravity continues to act during the
+wall encounter in FunDEMGamma. Finite contact duration and the
+\(0.1\,\mathrm{ms}\) sampling interval affect the comparison between
+apex-based restitution and the analytical damping curve, especially
+when the rebound is small. These results describe the stated CPU
+configurations and the two tested integration steps.
+
+\section{Conclusion}
+FunDEMGamma satisfies the specified LAMMPS and PFC acceptance tests in
+\PassingRuns{} of \TotalRuns{} runs. The same report records the
+case-level measurements, tolerances and time histories for inspection
+at both step sizes.
+
+\section*{Data and reproducibility}
+The case sources, benchmark driver, plotting code and report build
+instructions are in the \href{https://github.com/kaiqideng/FunDEMGamma}{FunDEMGamma
+repository} under \texttt{validation/externalComparison}. The run manifest
+identifies the two integrations for each case. Numerical checks and
+time-matched checkpoints are retained as CSV files beside this report.
+The source manifest identifies the input references and the tested executable.
+
+\begin{thebibliography}{9}
+\bibitem{lammpsdata}
+LAMMPS developers.
+\textit{Granular regression inputs and analytical checks}.
+Pinned source revision \LammpsReference{}.
+
+\bibitem{lammpsmodel}
+LAMMPS developers.
+\textit{pair\_style granular command}.
+\href{https://docs.lammps.org/pair_granular.html}{LAMMPS documentation}.
+
+\bibitem{pfc}
+Itasca Consulting Group.
+\textit{Linear contact model: calibrating the normal critical damping ratio}.
+\href{https://docs.itascacg.com/pfc700/pfc/docproject/source/manual/examples/verification/linear_contact_model/cmlinear_restitution.html}
+{PFC 7.0 verification example}.
+\end{thebibliography}
+
+\clearpage
+\onecolumn
+\appendix
+\renewcommand{\thetable}{A.\arabic{table}}
+\renewcommand{\theHtable}{appendix.A.\arabic{table}}
+\setcounter{table}{0}
+\section{Detailed numerical checks}
+\label{app:checks}
+The tables pair the errors at the same physical comparison time for
+the original and halved steps. A percent sign identifies relative
+errors. Absolute errors are reported in the observable's unit, and
+absolute restitution coefficient differences are dimensionless.
+Measured and reference values are available in the accompanying CSV.
+
+\input{appendix-tables.tex}
+
+\medskip
+\renewcommand{\thefigure}{B.\arabic{figure}}
+\renewcommand{\theHfigure}{appendix.B.\arabic{figure}}
+\setcounter{figure}{0}
+\section{Process curves for the remaining benchmarks}
+\label{app:process}
+Figures are ordered by benchmark identifier. The three process figures
+in the main text complete the coverage of the \TotalCases{} cases.
+
+\input{appendix-figures.tex}
+\end{document}

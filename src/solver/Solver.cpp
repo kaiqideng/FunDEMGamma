@@ -7,10 +7,12 @@
 #endif
 #include "execution/sharedCore/periodicBoundary.h"
 #if defined(FUNDEMGAMMA_SOLVER_HAS_HDF5)
+#include "data/ParaViewOutput.h"
 #include "data/StateOutput.h"
 
 #include <exception>
 #include <iomanip>
+#include <iostream>
 #include <sstream>
 #include <utility>
 #endif
@@ -502,7 +504,6 @@ namespace fundem
                         levelSetLevelSetInteractions_.bonds(), minimumBoundary_, maximumBoundary_, gravity_,
                         stepIndex_, time_, timeStep_, periodicAxes_);
                 });
-            stateInitializationDirectory_ = std::move(initializationDirectory);
 #endif
             initializationIndex_ = initializationIndex;
             state_ = SolverState::Stepping;
@@ -514,6 +515,43 @@ namespace fundem
         }
     }
 
+#if FUNDEMGAMMA_HAS_CUDA
+    void Solver::download(cudaStream_t stream)
+    {
+        if (executionMode_ == ExecutionMode::Cpu)
+        {
+            return;
+        }
+
+        spheres_.download(stream);
+        if (state_ == SolverState::Finalizing)
+        {
+            sphereSphereInteractions_.download(stream);
+            sphereLevelSetInteractions_.download(stream);
+            if (executionMode_ == ExecutionMode::Gpu)
+            {
+                levelSetParticles_.download(stream);
+                levelSetLevelSetInteractions_.download(stream);
+            }
+            return;
+        }
+
+        sphereSphereInteractions_.contactRanges().download(stream);
+        sphereSphereInteractions_.contacts().download(stream);
+        sphereSphereInteractions_.bonds().download(stream);
+        sphereLevelSetInteractions_.contactRanges().download(stream);
+        sphereLevelSetInteractions_.contacts().download(stream);
+        sphereLevelSetInteractions_.bonds().download(stream);
+        if (executionMode_ == ExecutionMode::Gpu)
+        {
+            levelSetParticles_.download(stream);
+            levelSetLevelSetInteractions_.nodeContactRanges().download(stream);
+            levelSetLevelSetInteractions_.contacts().download(stream);
+            levelSetLevelSetInteractions_.bonds().download(stream);
+        }
+    }
+#endif
+
     void Solver::finalize()
     {
         if (state_ != SolverState::Finalizing)
@@ -522,32 +560,7 @@ namespace fundem
         }
 
 #if FUNDEMGAMMA_HAS_CUDA
-        try
-        {
-            const cudaStream_t stream = cudaStreamPerThread;
-            switch (executionMode_)
-            {
-            case ExecutionMode::Cpu:
-                break;
-            case ExecutionMode::Gpu:
-                spheres_.download(stream);
-                sphereSphereInteractions_.download(stream);
-                sphereLevelSetInteractions_.download(stream);
-                levelSetParticles_.download(stream);
-                levelSetLevelSetInteractions_.download(stream);
-                break;
-            case ExecutionMode::Hybrid:
-                spheres_.download(stream);
-                sphereSphereInteractions_.download(stream);
-                sphereLevelSetInteractions_.download(stream);
-                break;
-            }
-        }
-        catch (...)
-        {
-            state_ = SolverState::Finalizing;
-            throw;
-        }
+        download(cudaStreamPerThread);
 #endif
         state_ = SolverState::Configurating;
     }
@@ -559,6 +572,9 @@ namespace fundem
             return;
         }
         const std::size_t previousInitializationIndex = initializationIndex_;
+#if defined(FUNDEMGAMMA_SOLVER_HAS_HDF5)
+        const std::size_t initializationStep = stepIndex_;
+#endif
         initialize();
         initializeParticleLoads();
         // A resumed run advances before output, even if the previous run stopped at step zero.
@@ -583,29 +599,15 @@ namespace fundem
                     std::filesystem::remove_all(std::filesystem::path(outputDirectory_) / "animation");
                 }
 #if FUNDEMGAMMA_HAS_CUDA
-                if ((stateOutputDue || animationOutputDue) && executionMode_ != ExecutionMode::Cpu)
+                if (stateOutputDue || animationOutputDue)
                 {
-                    const cudaStream_t stream = cudaStreamPerThread;
-                    spheres_.download(stream);
-                    sphereSphereInteractions_.contactRanges().download(stream);
-                    sphereSphereInteractions_.contacts().download(stream);
-                    sphereSphereInteractions_.bonds().download(stream);
-                    sphereLevelSetInteractions_.contactRanges().download(stream);
-                    sphereLevelSetInteractions_.contacts().download(stream);
-                    sphereLevelSetInteractions_.bonds().download(stream);
-                    if (executionMode_ == ExecutionMode::Gpu)
-                    {
-                        levelSetParticles_.download(stream);
-                        levelSetLevelSetInteractions_.nodeContactRanges().download(stream);
-                        levelSetLevelSetInteractions_.contacts().download(stream);
-                        levelSetLevelSetInteractions_.bonds().download(stream);
-                    }
+                    download(cudaStreamPerThread);
                 }
 #endif
 
                 if (stateOutputDue)
                 {
-                    writeState();
+                    writeState(initializationStep);
                 }
                 if (animationOutputDue)
                 {
@@ -641,6 +643,10 @@ namespace fundem
 
         state_ = SolverState::Finalizing;
         finalize();
+#if defined(FUNDEMGAMMA_SOLVER_HAS_HDF5)
+        writeAnimationScene(std::filesystem::path(outputDirectory_) / "animation", minimumBoundary_, maximumBoundary_,
+                            levelSetParticles_.size() != 0);
+#endif
     }
 
     void Solver::step()
@@ -710,17 +716,14 @@ namespace fundem
         }
     }
 
-    void Solver::writeState()
+    void Solver::writeState(std::size_t initializationStep)
     {
 #if defined(FUNDEMGAMMA_SOLVER_HAS_HDF5)
-        if (stateInitializationDirectory_.empty())
-        {
-            throw std::logic_error("Solver::writeState() requires a successfully initialized model.");
-        }
-
         std::ostringstream directoryName;
-        directoryName << "step_" << std::setfill('0') << std::setw(12) << stepIndex_;
-        const auto stepDirectory = stateInitializationDirectory_ / directoryName.str();
+        directoryName << "init_" << std::setfill('0') << std::setw(6) << initializationIndex_
+                      << "_step_" << std::setw(12) << initializationStep
+                      << "/step_" << std::setw(12) << stepIndex_;
+        const auto stepDirectory = std::filesystem::path(outputDirectory_) / "state" / directoryName.str();
         if (std::filesystem::exists(stepDirectory))
         {
             return;
@@ -730,6 +733,7 @@ namespace fundem
             stepDirectory, spheres_, levelSetParticles_, sphereSphereInteractions_, sphereLevelSetInteractions_,
             levelSetLevelSetInteractions_, stepIndex_, time_, timeStep_);
 #else
+        (void)initializationStep;
         throw std::logic_error("Solver::writeState() requires HDF5 output support.");
 #endif
     }
@@ -759,6 +763,8 @@ namespace fundem
         fundem::writeAnimationFrame(
             framePath, spheres_, levelSetParticles_, sphereSphereInteractions_, sphereLevelSetInteractions_,
             levelSetLevelSetInteractions_, stepIndex_, time_, timeStep_, animationOutputFields_);
+        std::cout << "[FunDEM Animation] Step " << stepIndex_ << '/' << totalSteps_ << ", time " << time_ << " s, "
+                  << framePath.filename().string() << std::endl;
 #else
         (void)firstCompletedStep;
         throw std::logic_error("Solver::writeAnimationFrame() requires HDF5 output support.");

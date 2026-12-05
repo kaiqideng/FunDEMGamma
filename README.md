@@ -6,8 +6,8 @@ and bonded interactions. A model can run on the CPU, on one NVIDIA GPU, or in
 Hybrid mode. FunDEMGamma includes periodic contact search and can write
 numerical State snapshots and VTKHDF animation frames when HDF5 is available.
 
-The quickest way to try FunDEMGamma is to build the core and run the
-[sphere rebound case](validation/sphereBounce/README.md). The same source
+To get started, build the core and follow
+[Tutorial 1 on sphere drop and rebound](#tutorial-1). The same source
 build provides the CMake target used by your own C++ simulation.
 
 ## 1. Set up the environment
@@ -95,13 +95,15 @@ cmake -S . -B "$build_dir" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
     -DFUNDEMGAMMA_ENABLE_CUDA=OFF \
+    -DFUNDEMGAMMA_BUILD_TUTORIALS=ON \
+    -DFUNDEMGAMMA_BUILD_VALIDATIONS=ON \
     -DBUILD_TESTING=OFF
 cmake --build "$build_dir" --parallel
 ~~~
 
 This configuration needs only the host toolchain. Use
 `setExecutionCpu(cpuThreadCount)` in solver cases. HDF5 enables State,
-animation output, and the two HDF5 validation programs. The external
+animation output, and the HDF5 tutorials and validation programs. The external
 comparison suite is available with either output configuration.
 
 ### CPU, GPU, and Hybrid
@@ -115,6 +117,7 @@ cmake -S . -B "$build_dir" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
     -DFUNDEMGAMMA_BUILD_EXAMPLES=ON \
+    -DFUNDEMGAMMA_BUILD_TUTORIALS=ON \
     -DFUNDEMGAMMA_BUILD_VALIDATIONS=ON \
     -DBUILD_TESTING=OFF
 cmake --build "$build_dir" --parallel
@@ -122,32 +125,62 @@ cmake --build "$build_dir" --parallel
 
 FunDEMGamma links OpenMP when found. To build the CPU loops for serial
 execution, add `-DFUNDEMGAMMA_ENABLE_OPENMP=OFF` to the configure command.
-The example and validation executables build when requested explicitly by
-target name.
+The example, tutorial and validation executables build when requested
+explicitly by target name.
 
-## 4. Run a first simulation and plot the result
+## 4. Tutorials
 
-`sphereBounce` drops one sphere onto a fixed level-set plane. It uses the CPU
-Solver, advances 20,000 steps over 2 s, and writes HDF5 State data. The
-extraction command converts the saved sphere states into a CSV. Gnuplot uses
-that CSV to draw the kinetic energy and sphere center height.
+Run these commands from the FunDEMGamma source root after
+[configuring a build with HDF5](#3-configure-and-build). Each tutorial writes
+the numbered VTKHDF frames and shared geometry library under `OUTPUT_DIRECTORY/animation`.
+After the run, open `animation.pvsm` with **File → Load State** in ParaView
+6.1 and press Play. The scene builds the particle surfaces from the saved
+radii, geometry and poses. Both tutorials also write the fixed State model
+and snapshots under `OUTPUT_DIRECTORY/state`, using the default snapshot
+interval of 1,000,000 steps. Use a fresh output directory for each run
+you want to keep.
+
+For Windows ParaView with a WSL solver, use an output directory on a
+mounted Windows drive, such as `/mnt/c/...`. If you move a result folder,
+choose **Search files under specified directory** when loading its scene.
+
+### Tutorial 1
+
+A 5 mm sphere falls from rest onto a horizontal plane and rebounds
+elastically. The case runs for 2 s and saves a frame every 0.005 s.
+[Source](tutorial/sphereBounce/sphereBounce.cpp) ·
+[Case settings](tutorial/sphereBounce/README.md)
 
 ~~~bash
 cmake --build "$build_dir" --target sphereBounce --parallel
-case_bin="$build_dir/validation/sphereBounce/sphereBounce"
-run_dir=$(mktemp -d "$build_dir/sphereBounce.XXXXXX")
-
-"$case_bin" "$run_dir"
-"$case_bin" --extract "$run_dir/state/init_000001_step_000000000000" \
-    "$run_dir/kineticEnergy.csv"
-gnuplot -c validation/sphereBounce/plotKineticEnergy.gp \
-    "$run_dir/kineticEnergy.csv" "$run_dir/kineticEnergy.png"
-printf 'Results: %s\n' "$run_dir"
+"$build_dir/tutorial/sphereBounce/sphereBounce" "$build_dir/sphereBounce-run1"
 ~~~
+
+The animation is saved to `$build_dir/sphereBounce-run1/animation/`.
+
+### Tutorial 2
+
+The Gömböc drops onto a fixed plane with the release pose from
+FunDEMSoftware Example 1. The tutorial builds the signed-distance grid
+from [Gomboc.obj](tutorial/gombocDrop/Gomboc.obj) at startup. The default
+run covers 120 s at a 0.00005 s time step and saves a frame every 0.05 s.
+[Source](tutorial/gombocDrop/gombocDrop.cpp) ·
+[Case settings](tutorial/gombocDrop/README.md)
+
+~~~bash
+cmake --build "$build_dir" --target gombocDrop --parallel
+"$build_dir/tutorial/gombocDrop/gombocDrop" tutorial/gombocDrop/Gomboc.obj "$build_dir/gombocDrop-run1"
+~~~
+
+The animation is saved to `$build_dir/gombocDrop-run1/animation/`.
+
+For a short run, use a fresh output directory and append `10000` to the
+command. This saves 11 frames over 0.5 s.
+
+### Other examples and validation cases
 
 | Case or example | Build target | Description |
 | --- | --- | --- |
-| [Sphere rebound](validation/sphereBounce/README.md) | `sphereBounce` | HDF5 State extraction and a Gnuplot figure |
 | [Bonded cantilever](validation/bondCantilever/README.md) | `bondCantilever` | Tip displacement under a ramped load |
 | [LAMMPS and PFC comparisons](validation/externalComparison/README.md) | `externalComparison` | Reference comparisons at the original and halved time steps |
 | [CUDA field-layout example](examples/field-layout/scaleRadii.cu) | `scaleRadii` | Update sphere radii using a device field view |
@@ -172,7 +205,7 @@ when CMake finds the HDF5 headers and library.
 
 ## 6. Use FunDEMGamma in your own case
 
-Use the [sphere rebound source](validation/sphereBounce/sphereBounce.cpp)
+Use the [sphere rebound source](tutorial/sphereBounce/sphereBounce.cpp)
 as a complete model construction example. Set materials, geometries,
 and particles through `fundem::Solver`, select an execution mode, configure
 the step size and number of steps, then call `run()`.
@@ -218,7 +251,7 @@ chosen CPU build directory.
 - **CMake cannot find CCCL.** Install the toolkit's development package that
   provides the CCCL headers and CMake configuration. With a custom install,
   set `CCCL_DIR` to the directory containing `cccl-config.cmake`.
-- **`sphereBounce` or `bondCantilever` is missing.** Install `libhdf5-dev`
+- **An HDF5 tutorial or validation target is missing.** Install `libhdf5-dev`
   before configuring. If using a custom HDF5 installation, set
   `FUNDEMGAMMA_HDF5_INCLUDE_DIR` to the directory containing `hdf5.h` and
   `FUNDEMGAMMA_HDF5_LIBRARY` to the HDF5 library file, then configure again.

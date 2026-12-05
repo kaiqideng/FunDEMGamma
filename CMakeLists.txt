@@ -13,6 +13,7 @@ endif()
 option(FUNDEMGAMMA_ENABLE_CUDA "Build the CUDA and Hybrid backends" ON)
 option(FUNDEMGAMMA_ENABLE_OPENMP "Enable OpenMP for host parallelism when available" ON)
 option(FUNDEMGAMMA_BUILD_EXAMPLES "Configure FunDEMGamma examples" ${PROJECT_IS_TOP_LEVEL})
+option(FUNDEMGAMMA_BUILD_TUTORIALS "Configure FunDEMGamma tutorials" ${PROJECT_IS_TOP_LEVEL})
 option(FUNDEMGAMMA_BUILD_VALIDATIONS "Configure FunDEMGamma validation cases" ${PROJECT_IS_TOP_LEVEL})
 
 if(FUNDEMGAMMA_ENABLE_CUDA)
@@ -54,6 +55,10 @@ endif()
 
 if(FUNDEMGAMMA_BUILD_EXAMPLES AND FUNDEMGAMMA_ENABLE_CUDA)
     add_subdirectory(examples)
+endif()
+
+if(FUNDEMGAMMA_BUILD_TUTORIALS)
+    add_subdirectory(tutorial)
 endif()
 
 if(FUNDEMGAMMA_BUILD_VALIDATIONS)

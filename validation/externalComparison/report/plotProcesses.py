@@ -9,24 +9,31 @@ import subprocess
 import tempfile
 
 WIDTH_MM = 180
-HEIGHT_MM = 85
+HEIGHT_MM = 66
 DPI = 600
 FONT_FAMILY = "DejaVu Sans"
 FONT_SIZE_PT = 9
-BLUE = "#165782"
-ORANGE = "#BB602F"
-GREEN = "#217555"
-PURPLE = "#69438C"
-BLACK = "#20292D"
-RUN_LABELS = {"nominal": "FunDEMGamma (Δt)", "half": "FunDEMGamma (Δt/2)"}
-MEASUREMENTS = {
-    **{field: (f"Position, {field} (mm)", 1000, f"{field} position") for field in "xyz"},
-    **{f"v{field}": (f"Linear velocity, v_{field} (m s^{{-1}})", 1, f"{field} velocity") for field in "xyz"},
-    **{f"w{field}": (f"Angular velocity, ω_{field} (rad s^{{-1}})", 1, f"angular velocity about {field}") for field in "xyz"},
-    **{f"t{field}": (f"Torque, τ_{field} (µN·m)", 1e6, f"torque about {field}") for field in "xyz"},
-    "fz": ("Wall-normal force, F_z (N)", 1, "wall-normal force"),
-}
+BLUE = "#0072B2"
+ORANGE = "#AD4B00"
+GREEN = "#007C5A"
+PURPLE = "#79519A"
+BLACK = "#1D2429"
 
+
+def italic(symbol):
+    return f"{{/:Italic {symbol}}}"
+
+
+TIME = italic("t")
+CENTER_HEIGHT = f"{italic('z')} / m"
+RUN_LABELS = {"nominal": f"FunDEMGamma ({italic('Δt')})", "half": f"FunDEMGamma ({italic('Δt')}/2)"}
+MEASUREMENTS = {
+    **{axis: (f"{italic(axis)} / mm", 1000, f"{axis} position") for axis in "xyz"},
+    **{f"v{axis}": (f"{italic(f'v_{axis}')} / (m·s^{{−1}})", 1, f"{axis} velocity") for axis in "xyz"},
+    **{f"w{axis}": (f"{italic(f'ω_{axis}')} / (rad·s^{{−1}})", 1, f"angular velocity about {axis}") for axis in "xyz"},
+    **{f"t{axis}": (f"{italic(f'τ_{axis}')} / (µN·m)", 1e6, f"torque about {axis}") for axis in "xyz"},
+    "fz": (f"{italic('F_z')} / N", 1, "wall-normal force"),
+}
 
 
 def quote(value):
@@ -74,10 +81,10 @@ def set_png_density(path):
 
 def time_units(end):
     if end < .001:
-        return 1e6, "Time, t (µs)"
+        return 1e6, f"{TIME} / µs"
     if end < .25:
-        return 1000, "Time, t (ms)"
-    return 1, "Time, t (s)"
+        return 1000, f"{TIME} / ms"
+    return 1, f"{TIME} / s"
 
 
 def choose_body(trace, refs):
@@ -114,7 +121,11 @@ def lammps_panels(case, traces, refs, dt):
         fields = (x, v)
     panels = []
     for field in fields:
-        finish = .0008 if case.startswith("dem13") and field.startswith("t") else math.inf
+        finish = math.inf
+        if case.startswith("dem13") and field.startswith("t"):
+            finish = .0008
+        elif case == "dem10-stack" and field == "vz":
+            finish = .002
         time_scale, x_label = time_units(min(end, finish))
         y_label, y_scale, _ = MEASUREMENTS[field]
         series = []
@@ -124,18 +135,21 @@ def lammps_panels(case, traces, refs, dt):
                            [(t*time_scale, value*y_scale) for t, value in trace.series(body, field) if t <= finish]))
         available = [point for point in by_field.get(field, []) if point.mapping == "identity" and point.time <= finish]
         if available:
-            series.append(("LAMMPS saved states", "points", BLACK, 12,
+            series.append(("LAMMPS checkpoints", "points", BLACK, 12,
                            sorted({(point.time*time_scale, point.value*y_scale) for point in available})))
         panels.append((x_label, y_label, series))
-    caption = (f"FunDEMGamma CPU results for the {body} particle. Panel (a) shows {MEASUREMENTS[fields[0]][2]} "
-               f"and panel (b) shows {MEASUREMENTS[fields[1]][2]}. "
-               f"The nominal integration step is Δt = {dt:.6g} s.")
+    caption = (f"FunDEMGamma CPU histories for the {body} particle. "
+               f"(a) {MEASUREMENTS[fields[0]][2].capitalize()}. (b) {MEASUREMENTS[fields[1]][2].capitalize()}. "
+               f"The nominal step is Δt = {dt:.6g} s.")
+    if "nominal" in traces and "half" in traces:
+        caption += " Solid and dashed curves use Δt and Δt/2, respectively."
     if any(len(series) > len(traces) for _, _, series in panels):
-        caption += " Diamonds indicate saved LAMMPS states."
+        caption += " Open diamonds mark saved LAMMPS checkpoints."
     if case.startswith("dem13"):
         caption += " Panel (b) resolves the first 0.8 ms of the torque oscillation."
     if case == "dem10-stack":
-        caption += " The source vertical y axis maps to FunDEMGamma z."
+        caption += (" Panel (b) resolves the first 2 ms of the vertical velocity."
+                    " The source vertical y axis maps to FunDEMGamma z.")
     return panels, caption
 
 
@@ -144,7 +158,7 @@ def pfc_panels(case, traces, rebounds, dt):
         base = traces.get("nominal") or traces["half"]
         first_impact = next((t for t, height in base.series("sphere", "z") if height < .025), None)
         panels = []
-        for field, label in (("z", "Center height (m)"), ("fz", MEASUREMENTS["fz"][0])):
+        for field, label in (("z", CENTER_HEIGHT), ("fz", MEASUREMENTS["fz"][0])):
             close_up = field == "fz" and first_impact is not None
             start, stop = (first_impact-.0015, first_impact+.018) if close_up else (0, math.inf)
             time_scale = 1000 if close_up else 1
@@ -153,32 +167,35 @@ def pfc_panels(case, traces, rebounds, dt):
                  BLUE if run == "nominal" else ORANGE, 1 if run == "nominal" else 2,
                  [(t*time_scale, value) for t, value in trace.series("sphere", field) if start <= t <= stop])
                 for run, trace in traces.items()]
-            panels.append(("Time, t (ms)" if close_up else "Time, t (s)", label, series))
+            panels.append((f"{TIME} / ms" if close_up else f"{TIME} / s", label, series))
         beta = .2 if case.endswith("beta02") else .6
-        caption = (f"FunDEMGamma CPU response at β = {beta:g} and Md = 0. Panel (a) shows sphere-center height "
-                   f"and panel (b) shows the wall-normal force around first impact. The nominal step is Δt = {dt:.6g} s. "
-                   "The analytical PFC reference coefficient is reported in the tables.")
+        caption = (f"FunDEMGamma CPU response at β = {beta:g} in damping mode 0. "
+                   "(a) Sphere-center height. (b) Wall-normal force around first impact. "
+                   f"The nominal step is Δt = {dt:.6g} s.")
+        if "nominal" in traces and "half" in traces:
+            caption += " Solid and dashed curves use Δt and Δt/2, respectively."
         return panels, caption
 
     base = traces.get("nominal") or traces["half"]
     plotted_variant = "Δt" if "nominal" in traces else "Δt/2"
     ids = (("ball-01", "0.0", BLUE), ("ball-08", "0.2", ORANGE),
            ("ball-12", "0.6", GREEN), ("ball-15", "0.9", PURPLE))
-    histories = [(f"β = {beta}", "line", color, index,
+    histories = [(f"{italic('β')} = {beta}", "line", color, index,
                   base.series(body, "z")) for index, (body, beta, color) in enumerate(ids, 1)]
     analytic = [(value/400, math.exp(-math.pi*(value/400)/math.sqrt(1-(value/400)**2)))
                 for value in range(400)] + [(1, 0)]
-    series = [("PFC analytical curve", "line", BLACK, 3, analytic)]
+    series = [("PFC analytical curve", "line", BLACK, 1, analytic)]
     for run, values in rebounds.items():
         if values:
             series.append((RUN_LABELS[run], "points",
-                           BLUE if run == "nominal" else ORANGE, 6 if run == "nominal" else 2,
+                           BLUE if run == "nominal" else ORANGE, 4 if run == "nominal" else 6,
                            [(beta, measured) for beta, _, measured, _, _ in values.values()]))
-    return [("Time, t (s)", "Center height (m)", histories),
-            ("Damping ratio, β", "First-rebound restitution, e", series)], (
-        f"Panel (a) shows the FunDEMGamma CPU trajectories ({plotted_variant}) at four damping ratios. "
-        "Panel (b) shows the first-rebound coefficients and the PFC 7.0 analytical curve. "
-        f"The nominal integration step is Δt = {dt:.6g} s.")
+    caption = (f"(a) FunDEMGamma CPU sphere-center heights at four damping ratios ({plotted_variant}). "
+               "(b) First-rebound restitution against the PFC 7.0 analytical curve. "
+               f"The nominal step is Δt = {dt:.6g} s.")
+    if rebounds.get("nominal") and rebounds.get("half"):
+        caption += " Open squares and circles mark FunDEMGamma with Δt and Δt/2, respectively."
+    return [(f"{TIME} / s", CENTER_HEIGHT, histories), (italic("β"), italic("e"), series)], caption
 
 
 def display_axis(values, padding):
@@ -196,10 +213,10 @@ def display_axis(values, padding):
 
 def mark_style(style, color, selector, point_scale):
     if style == "points":
-        point_size = point_scale * (1.45 if selector in (6, 12) else 1.0)
-        options = f"pointtype {selector} pointsize {point_size:.2f} linewidth 1.05"
+        point_size = point_scale * {4: .87, 6: 1.40, 12: 1.25}.get(selector, 1.0)
+        options = f"pointtype {selector} pointsize {point_size:.2f} linewidth 1.12"
     else:
-        width = 1.45 if selector == 1 else 1.10
+        width = 1.42 if selector == 1 else 1.15
         options = f"dashtype {selector} linewidth {width:.2f}"
     return f"{options} linecolor rgb {quote(color)}"
 
@@ -207,7 +224,7 @@ def mark_style(style, color, selector, point_scale):
 def legend_commands(series, positions, font_size, point_scale):
     """Place the legend in figure coordinates, independent of axis widths."""
     commands = []
-    font = quote(f"{FONT_FAMILY},{font_size * .91:.2f}")
+    font = quote(f"{FONT_FAMILY},{font_size * .94:.2f}")
     for index, ((name, (style, color, selector)), (x, y)) in enumerate(zip(series.items(), positions), 2):
         marker = mark_style(style, color, selector, point_scale)
         if style == "points":
@@ -226,19 +243,19 @@ def gnuplot_body(panels, directory, font_size, point_scale, separate_legends):
         "set multiplot",
         "unset key",
         "set border 3 linewidth 0.75 linecolor rgb '#30363C'",
-        "set tics nomirror out scale 0.65,0.35",
-        f"set tics font {quote(f'{FONT_FAMILY},{font_size * .92:.2f}')}",
-        "set grid ytics back dashtype solid linewidth 0.40 linecolor rgb '#DDE1E5'",
-        f"set dashtype 2 ({5.5 * dash_scale:g},{2.7 * dash_scale:g})",
-        f"set dashtype 3 ({2.1 * dash_scale:g},{2.5 * dash_scale:g})",
-        f"set dashtype 4 ({6.0 * dash_scale:g},{2.2 * dash_scale:g},{1.5 * dash_scale:g},{2.2 * dash_scale:g})",
+        "set tics nomirror out scale 0.53,0.30",
+        f"set tics font {quote(f'{FONT_FAMILY},{font_size * .95:.2f}')}",
+        "set grid ytics back dashtype solid linewidth 0.30 linecolor rgb '#DEE3E7'",
+        f"set dashtype 2 ({5.1 * dash_scale:g},{2.9 * dash_scale:g})",
+        f"set dashtype 3 ({1.7 * dash_scale:g},{2.6 * dash_scale:g})",
+        f"set dashtype 4 ({6.1 * dash_scale:g},{2.2 * dash_scale:g},{1.5 * dash_scale:g},{2.2 * dash_scale:g})",
     ]
     # Repeated time-step curves share one legend; sweep panels have different series.
     all_series = {name: (style, color, selector)
                   for _, _, series in panels for name, style, color, selector, _ in series}
-    plot_top = .772 if separate_legends else .840
+    plot_top = .740 if separate_legends else .821
     for index, (x_label, y_label, series) in enumerate(panels):
-        left, right = ((.140, .473), (.640, .977))[index]
+        left, right = ((.123, .474), (.629, .968))[index]
         x_low, x_high, x_increment, x_format = display_axis(
             [x for _, _, _, _, samples in series for x, _ in samples], .024)
         y_low, y_high, y_increment, y_format = display_axis(
@@ -248,11 +265,11 @@ def gnuplot_body(panels, directory, font_size, point_scale, separate_legends):
             "unset arrow",
             f"set lmargin at screen {left:g}",
             f"set rmargin at screen {right:g}",
-            "set bmargin at screen .185",
+            "set bmargin at screen .191",
             f"set tmargin at screen {plot_top:g}",
-            f"set xlabel {quote(x_label)} offset 0,.05",
-            f"set ylabel {quote(y_label)} offset .48,0",
-            f"set label 1 {quote(f'({chr(97 + index)})')} at screen {left:g},{plot_top + .044:g} left front "
+            f"set xlabel {quote(x_label)} offset 0,.10",
+            f"set ylabel {quote(y_label)} offset .38,0",
+            f"set label 1 {quote(f'({chr(97 + index)})')} at screen {left:g},{plot_top + .054:g} left front "
             f"font {quote(f'{FONT_FAMILY} Bold,{font_size:.2f}')}",
             f"set xrange [{x_low:.17g}:{x_high:.17g}]",
             f"set xtics {x_increment:.17g}",
@@ -263,13 +280,13 @@ def gnuplot_body(panels, directory, font_size, point_scale, separate_legends):
         ))
         if separate_legends:
             key_series = {name: (style, color, selector) for name, style, color, selector, _ in series}
-            positions = (((.155, .951), (.319, .951), (.155, .906), (.319, .906)) if index == 0 else
-                         ((.670, .951), (.670, .906), (.670, .861)))
+            positions = (((.155, .950), (.313, .950), (.155, .884), (.313, .884)) if index == 0 else
+                         ((.675, .951), (.675, .888), (.675, .825)))
             body.extend(legend_commands(key_series, positions, font_size, point_scale))
         elif index == 0:
-            key_span = .245
-            key_start = .552 - .5 * key_span * len(all_series)
-            positions = [(key_start + i * key_span, .950) for i in range(len(all_series))]
+            key_span = .246
+            key_start = .530 - .5 * key_span * len(all_series)
+            positions = [(key_start + i * key_span, .948) for i in range(len(all_series))]
             body.extend(legend_commands(all_series, positions, font_size, point_scale))
 
         entries = []
@@ -297,13 +314,13 @@ def render_case(case, family, dt, traces, refs, rebounds, output_root):
             if kind == "pdf":
                 terminal = "pdfcairo"
                 dimensions = f"size {WIDTH_MM / 10:g}cm,{HEIGHT_MM / 10:g}cm"
-                scaling = "fontscale 0.75 linewidth 1.35 dashlength 2.6"
-                point_scale = .40
+                scaling = "fontscale 0.75 linewidth 1.20 dashlength 1.82"
+                point_scale = .61
             else:
                 terminal = "pngcairo"
                 dimensions = f"size {round(WIDTH_MM * mm_to_pixel)},{round(HEIGHT_MM * mm_to_pixel)}"
-                scaling = f"linewidth {DPI / 96:g}"
-                point_scale = 1.18
+                scaling = f"linewidth {DPI / 96:g} dashlength 0.46"
+                point_scale = 3.65
             config = (f"set terminal {terminal} enhanced {dimensions} {scaling} font "
                       f"{quote(f'{FONT_FAMILY},{font_size:.2f}')}\nset output {quote(path)}\n")
             script = directory / "plot.gp"

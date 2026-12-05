@@ -10,7 +10,7 @@ The LAMMPS comparisons use the saved reference observations and original accepta
 
 ## Reproduction
 
-Run from the FunDEMGamma source root. This example assumes the FunDEMBeta checkout is its sibling. The output directory must be new. The terminal should have Gnuplot for vector and 600 dpi process figures and Python with ReportLab and pypdf for the PDF report and figure atlas.
+Run from the FunDEMGamma source root. This example assumes the FunDEMBeta checkout is its sibling. The output directory must be new. Install Gnuplot with Cairo support and Python 3, and use a LaTeX engine with the Elsevier article class to compile the report.
 
 ~~~sh
 build_dir=../.build/FunDEMGamma/external-comparison-release
@@ -29,7 +29,7 @@ python3 validation/externalComparison/report/evaluateComparison.py \
 python3 validation/externalComparison/report/buildReport.py "$run_dir/publication"
 ~~~
 
-The run manifest lists the individual durations and execution status. Each case directory retains its trajectory, contact samples, original numerical checks and completion summary. Each fixture is defined in `cases/<case-id>/<case-id>.cpp`. The publication folder contains the synthesis report, one short report per fixture in `case-reports/`, the comparison and checkpoint error tables, and vector PDF and 600 dpi PNG process figures. Process figures show the physical response, and the error measures are reported in tables. The source and reference manifests identify the exact build inputs and the retained comparisons.
+The run manifest lists the individual durations and execution status. Each case directory retains its trajectory, contact samples, original numerical checks and completion summary. Each fixture is defined in `cases/<case-id>/<case-id>.cpp`. The publication folder contains one consolidated manuscript, `FunDEMGamma-external-validation.pdf`, with a concise main text and complete numerical and figure appendices. It also retains the comparison and checkpoint tables, vector PDF graphics and 600 dpi previews. Process figures show the physical response, and the error measures are reported in tables. The source and reference manifests identify the exact build inputs and the retained comparisons.
 
 ## Results
 

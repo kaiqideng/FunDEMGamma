@@ -12,6 +12,7 @@ target_sources(
             CudaStatus.h
             DeviceLayout.h
             HostDeviceStorage.h
+            ParaViewOutput.h
             StateOutput.h
 )
 

@@ -1,16 +1,22 @@
-# External benchmark presentation
+# External validation report
 
-This directory turns fresh FunDEMGamma validation CSVs into numerical tables and process figures for the LAMMPS and PFC cases. Generation reads measured data and the retained FunDEMBeta reference evidence.
+The report generator compiles one FunDEMGamma manuscript from the saved
+LAMMPS and PFC comparison records. It uses the
+[Elsevier `elsarticle` class](https://ctan.org/pkg/elsarticle) with the
+`final,5p,times,twocolumn` layout. The main text includes the method,
+principal results and representative processes. The appendices in the
+same PDF give the complete error tables and remaining process curves.
 
-Figures use labeled physical quantities and SI units, with vector PDFs for
-publication and PNGs for preview. Report tables identify the reference value,
-measurement, error type, and criterion. See the
-[SI unit conventions](https://physics.nist.gov/cuu/Units/checklist.html) and
-[figure and table guidance](https://www.elsevier.com/en-gb/subject/next/guide-for-authors).
+## Build the manuscript
 
-## Generate the package
+Use Python 3, Gnuplot with Cairo support, and a LaTeX engine. The tested
+TeX Live setup includes `elsarticle`, `txfonts`, `amsmath`, `booktabs`,
+`array`, `longtable` and `hyperref`. The report script accepts an
+explicit `pdflatex` or Tectonic executable through `--latex`.
 
-Run from the directory containing the FunDEMGamma and FunDEMBeta repositories. Supply the actual FunDEMGamma run root in place of RUN_ROOT. Each case directory must contain nominal and half subdirectories with trajectory.csv, contacts.csv, comparison.csv, and summary.txt. Gnuplot needs Cairo terminal support. The PDF builder needs ReportLab and pypdf. The default fonts are DejaVu Serif on Linux or Georgia on Windows.
+Run the following from the directory containing the FunDEMGamma and
+FunDEMBeta repositories. Substitute the directory of a complete comparison
+campaign for `RUN_ROOT`.
 
 ~~~bash
 python3 FunDEMGamma/validation/externalComparison/pfcMetrics.py RUN_ROOT
@@ -19,19 +25,18 @@ PYTHONDONTWRITEBYTECODE=1 python3 FunDEMGamma/validation/externalComparison/repo
 python3 FunDEMGamma/validation/externalComparison/report/buildReport.py RUN_ROOT/publication
 ~~~
 
-The report generator takes an optional repeatable --case selector for figure review on a subset. An incomplete run has an incomplete or missing status. The default processes every case.
-
-| Output under publication | Content |
+| File under `publication` | Content |
 | --- | --- |
-| FunDEMGamma-benchmark-comparison.pdf | One-page summary of the method and the principal numerical results |
-| case-reports/CASE.pdf | Case setup, numbered process figure, acceptance table and reference links |
-| FunDEMGamma-process-figures.pdf | Bookmarked atlas with embedded vector figures and captions |
-| figures/CASE/process.pdf | Standalone vector figure at 180 mm width |
-| figures/CASE/process.png | Raster figure at 180 mm and 600 dpi |
-| error-tables.csv | Per-run targets, measurements, absolute or relative errors, and criterion decisions |
-| checkpoint-differences.csv | Time-matched LAMMPS checkpoints with FunDEMGamma values and diagnostic absolute differences |
-| comparison-index.json | Case inventory, run decisions, reference links, figure filenames and captions |
+| `FunDEMGamma-external-validation.pdf` | Complete manuscript, numerical tables and all process figures |
+| `figures/CASE/process.pdf` | Standalone two-panel vector graphic |
+| `figures/CASE/process.png` | 600 dpi preview of the figure |
+| `error-tables.csv` | Measurements, references, tolerance operators and decisions at both step sizes |
+| `checkpoint-differences.csv` | Time-matched LAMMPS states and diagnostic differences |
+| `comparison-index.json` | Figure locations, case reference links and run status |
 
-The LAMMPS comparison uses the check steps, quantities and limits carried by the native port. For cases whose original validation source lacked a literal check, the same analytic test is applied after reading the FunDEMGamma trace using the corresponding FunDEMBeta case report and pinned LAMMPS source. Refined traces match checkpoints at equal physical times. The source vertical y axis for the stack test maps to FunDEMGamma z. Reference checkpoints are drawn as unconnected markers. For long FunDEMGamma traces, the figure retains each plotting bin's minimum and maximum observations in time order. All measurements in the numerical tables use the original saved samples.
-
-The PFC verifier writes pfcMetrics.csv. The report uses that table for first-rebound estimates and the supplemental late-time checks. The narrow analytical comparison covers the public PFC 7.0 damping mode Md=0. The saved PFC-case observations are sampled every 0.1 ms at both integration steps. Numerical acceptance comes from the stated physical benchmark, not historical PASS labels or closeness to a FunDEMBeta trajectory.
+The standalone figure width is 180 mm. Axes distinguish the quantity
+from its unit following [NIST SP 811 §7.1](https://www.nist.gov/pml/special-publication-811/nist-guide-si-chapter-7-rules-and-style-conventions-expressing-values).
+Line patterns and markers distinguish the two time steps and references in
+grayscale. The full-width appendix tables pair the same physical quantity
+and comparison time across the two runs. The report preserves the rule
+and precision used to compute each acceptance decision.
