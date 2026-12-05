@@ -2,10 +2,9 @@
 #pragma once
 
 #include "math/Constants.h"
+#include "math/FixedArray.h"
 #include "math/Quaternion.h"
 #include "math/Vec3.h"
-
-#include <cuda/std/array>
 
 #include <limits>
 
@@ -159,7 +158,7 @@ namespace fundem
         Vec3& cellFraction,
         const Vec3& queryLocalPosition,
         const Vec3& gridOrigin,
-        const cuda::std::array<int, 3>& gridNodeCountsPerAxis,
+        const FixedArray<int, 3>& gridNodeCountsPerAxis,
         Real gridSpacing,
         Real inverseGridSpacing) noexcept
     {
@@ -228,7 +227,7 @@ namespace fundem
         const Vec3& slavePosition,
         const Quaternion& slaveOrientation,
         const Vec3& gridOrigin,
-        const cuda::std::array<int, 3>& gridNodeCountsPerAxis,
+        const FixedArray<int, 3>& gridNodeCountsPerAxis,
         Real gridSpacing,
         Real inverseGridSpacing,
         Real queryRadius,
@@ -317,9 +316,9 @@ namespace fundem
         }
     } // namespace detail
 
-    /// Detects a sphere against the sampled slave level set and projects its center onto the slave surface.
+    /// Detects a sphere against the sampled slave level set and bisects the penetration segment.
     /// Supply the cell and eight distances [m] for the sphere center. A miss clears all outputs.
-    /// @param[out] point World projection of the sphere center onto the slave surface [m].
+    /// @param[out] point World midpoint of the sphere–surface penetration segment [m].
     /// @param[out] normal Unit outward normal of the slave field in world coordinates.
     /// @param[out] overlap Sphere penetration depth [m].
     FUNDEM_MATH_HD inline bool detectSphereLevelSetContact(
@@ -341,7 +340,7 @@ namespace fundem
             point = Vec3::zero();
             return false;
         }
-        point = spherePosition - (sphereRadius - overlap) * normal;
+        point = spherePosition - (sphereRadius - 0.5 * overlap) * normal;
         return true;
     }
 

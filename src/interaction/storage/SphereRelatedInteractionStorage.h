@@ -8,7 +8,9 @@
 #include "interaction/storage/SphereRelatedContactStorage.h"
 #include "particle/storage/SphereStorage.h"
 
+#if FUNDEMGAMMA_HAS_CUDA
 #include <cuda_runtime_api.h>
+#endif
 
 #include <cstddef>
 
@@ -19,6 +21,7 @@ namespace fundem
     class SphereRelatedInteractionStorage
     {
     public:
+#if FUNDEMGAMMA_HAS_CUDA
         // CUDA stream operations
         /// Uploads all interaction tables from their host rows on the supplied stream.
         /// Throws std::invalid_argument if existing host and device range rows differ.
@@ -37,6 +40,7 @@ namespace fundem
 
         /// Copies the device history using the active contact count returned by this batch's current search.
         void captureContactHistory(std::size_t activeContactCount, cudaStream_t stream);
+#endif
 
         // Operations without a stream
         /// Borrows the current contact ranges by master sphere for writable access.
@@ -74,15 +78,19 @@ namespace fundem
         /// Returns the current host contact total from the last active owner after the range scan, or zero for no owners.
         int contactCount() const noexcept;
 
+#if FUNDEMGAMMA_HAS_CUDA
         /// Returns the scanned total from this batch's current range view inside a kernel.
         static __device__ int contactCount(const NeighborRangeStorage::ConstDeviceView& ranges) noexcept
         {
             return ranges.size == 0 ? 0 : ranges.get<NeighborRange::EndOffsetField>(ranges.size - 1);
         }
+#endif
 
     private:
+#if FUNDEMGAMMA_HAS_CUDA
         /// Reads only the final scanned offset, leaving both the contact buffer and host ranges untouched.
         int readDeviceContactCount(cudaStream_t stream) const;
+#endif
 
         NeighborRangeStorage contactRanges_; ///< Current contact ranges indexed by master sphere.
         SphereRelatedContactStorage contacts_; ///< Current contacts grouped by master sphere.

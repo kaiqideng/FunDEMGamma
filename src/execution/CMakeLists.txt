@@ -41,4 +41,6 @@ if(FUNDEMGAMMA_ENABLE_OPENMP AND OpenMP_CXX_FOUND)
     target_link_libraries(FunDEMGamma_execution PRIVATE OpenMP::OpenMP_CXX)
 endif()
 
-add_subdirectory(gpu)
+if(FUNDEMGAMMA_ENABLE_CUDA)
+    add_subdirectory(gpu)
+endif()

@@ -3,10 +3,9 @@
 
 #include "data/DeviceLayout.h"
 #include "math/Constants.h"
+#include "math/FixedArray.h"
 #include "math/Mat3.h"
 #include "math/Vec3.h"
-
-#include <cuda/std/array>
 
 namespace fundem
 {
@@ -20,7 +19,7 @@ namespace fundem
             return gridOrigin_;
         }
         /// Returns the grid node counts along x, y and z.
-        FUNDEM_MATH_HD constexpr const cuda::std::array<int, 3>& gridNodeCountsPerAxis() const noexcept
+        FUNDEM_MATH_HD constexpr const FixedArray<int, 3>& gridNodeCountsPerAxis() const noexcept
         {
             return gridNodeCountsPerAxis_;
         }
@@ -74,7 +73,7 @@ namespace fundem
         /// @param gridOrigin Local position of the first node [m].
         /// @param gridNodeCountsPerAxis Node counts along x, y and z.
         /// @param gridSpacing Uniform spacing [m].
-        void setGrid(const Vec3& gridOrigin, const cuda::std::array<int, 3>& gridNodeCountsPerAxis, Real gridSpacing) noexcept;
+        void setGrid(const Vec3& gridOrigin, const FixedArray<int, 3>& gridNodeCountsPerAxis, Real gridSpacing) noexcept;
 
         /// Sets the first element index in the signed-distance array.
         void setSignedDistanceOffset(int signedDistanceOffset) noexcept;
@@ -106,7 +105,7 @@ namespace fundem
 
     private:
         Vec3 gridOrigin_{};                         ///< Local position of the first grid node [m].
-        cuda::std::array<int, 3> gridNodeCountsPerAxis_{}; ///< grid Node counts along x, y and z.
+        FixedArray<int, 3> gridNodeCountsPerAxis_{}; ///< grid Node counts along x, y and z.
         Real gridSpacing_{};                        ///< Physical distance between adjacent grid nodes [m].
         Real inverseGridSpacing_{};                 ///< Reciprocal uniform grid spacing [1/m].
         int signedDistanceOffset_{};                ///< First SignedDistance element for this geometry.

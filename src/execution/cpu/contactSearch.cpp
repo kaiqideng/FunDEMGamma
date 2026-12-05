@@ -266,7 +266,7 @@ namespace fundem
             Real searchRadius,
             int firstGridLevelIndex,
             const Vec3* domainLength,
-            const cuda::std::array<bool, 3>* periodicAxes)
+            const FixedArray<bool, 3>* periodicAxes)
         {
             if (domainLength == nullptr)
             {
@@ -290,7 +290,7 @@ namespace fundem
             const Vec3 foldedMasterPosition =
                 wrapPeriodicPosition(masterPosition, minimumBoundary, *domainLength, *periodicAxes);
             const Real reach = searchRadius + maximumSearchRadius;
-            cuda::std::array<int, 3> minimumSlaveImageIndex{}, maximumSlaveImageIndex{};
+            FixedArray<int, 3> minimumSlaveImageIndex{}, maximumSlaveImageIndex{};
             computePeriodicQueryImageBounds(
                 minimumSlaveImageIndex, maximumSlaveImageIndex,
                 foldedMasterPosition, minimumBoundary, *domainLength, *periodicAxes, reach);
@@ -301,7 +301,7 @@ namespace fundem
                 {
                     for (int x = minimumSlaveImageIndex[0]; x <= maximumSlaveImageIndex[0]; ++x)
                     {
-                        const cuda::std::array<int, 3> querySlaveImageIndex{x, y, z};
+                        const FixedArray<int, 3> querySlaveImageIndex{x, y, z};
                         Vec3 queryPosition = foldedMasterPosition;
                         for (int axis = 0; axis < 3; ++axis)
                         {
@@ -316,7 +316,7 @@ namespace fundem
                             [&](int slaveParticleIndex)
                             {
                                 const auto& slave = slaveParticles.host(slaveParticleIndex);
-                                cuda::std::array<int, 3> slaveImageIndex{};
+                                FixedArray<int, 3> slaveImageIndex{};
                                 const Vec3 slaveImagePosition = computePeriodicSlavePosition(
                                     slaveImageIndex,
                                     masterPosition, slave.position(), minimumBoundary, *domainLength, *periodicAxes);
@@ -341,7 +341,7 @@ namespace fundem
             const std::array<int, SpatialGridStorage::k_maximumGridLevelCount>& cellRowEndsByGridLevel,
             int masterParticleIndex,
             const Vec3* domainLength = nullptr,
-            const cuda::std::array<bool, 3>* periodicAxes = nullptr)
+            const FixedArray<bool, 3>* periodicAxes = nullptr)
         {
             const auto& masterSphere = spheres.host(masterParticleIndex);
             if (masterSphere.inverseMass() == 0)
@@ -390,7 +390,7 @@ namespace fundem
             const std::array<int, SpatialGridStorage::k_maximumGridLevelCount>& cellRowEndsByGridLevel,
             int masterParticleIndex,
             const Vec3* domainLength = nullptr,
-            const cuda::std::array<bool, 3>* periodicAxes = nullptr)
+            const FixedArray<bool, 3>* periodicAxes = nullptr)
         {
             const auto& masterSphere = spheres.host(masterParticleIndex);
             visitContactCandidates(
@@ -485,7 +485,7 @@ namespace fundem
         const SphereStorage& spheres,
         const SpatialGridStorage& sphereGrid,
         const Vec3& domainLength,
-        const cuda::std::array<bool, 3>& periodicAxes)
+        const FixedArray<bool, 3>& periodicAxes)
     {
         const auto cellRowEndsByGridLevel = hostCellRowEndsByGridLevel(sphereGrid);
         return launchSearchSphereContacts(
@@ -529,7 +529,7 @@ namespace fundem
         const GeometryStorage& geometries,
         const SpatialGridStorage& levelSetGrid,
         const Vec3& domainLength,
-        const cuda::std::array<bool, 3>& periodicAxes)
+        const FixedArray<bool, 3>& periodicAxes)
     {
         const auto cellRowEndsByGridLevel = hostCellRowEndsByGridLevel(levelSetGrid);
         return launchSearchSphereContacts(
@@ -558,7 +558,7 @@ namespace fundem
             const std::array<int, SpatialGridStorage::k_maximumGridLevelCount>& cellRowEndsByGridLevel,
             int masterParticleIndex,
             const Vec3* domainLength,
-            const cuda::std::array<bool, 3>* periodicAxes)
+            const FixedArray<bool, 3>* periodicAxes)
         {
             const auto& masterParticle = levelSetParticles.host(masterParticleIndex);
             const Real masterBoundingRadius = geometries.geometry(masterParticle.geometryIndex()).boundingRadius();
@@ -600,7 +600,7 @@ namespace fundem
             int globalSurfaceNodeIndex,
             const Vec3& minimumBoundary,
             const Vec3* domainLength,
-            const cuda::std::array<bool, 3>* periodicAxes)
+            const FixedArray<bool, 3>* periodicAxes)
         {
             for (std::size_t neighborRow = firstMasterNeighborRow; neighborRow < blockNeighbors.size(); ++neighborRow)
             {
@@ -608,7 +608,7 @@ namespace fundem
                 const int slaveParticleIndex = neighbor.neighborParticleIndex();
                 const auto& slaveParticle = levelSetParticles.host(slaveParticleIndex);
                 const auto& slaveGeometry = geometries.geometry(slaveParticle.geometryIndex());
-                cuda::std::array<int, 3> slaveImageIndex{};
+                FixedArray<int, 3> slaveImageIndex{};
                 const Vec3 slavePosition = domainLength == nullptr ? slaveParticle.position() :
                     computePeriodicSlavePosition(
                         slaveImageIndex,
@@ -654,7 +654,7 @@ namespace fundem
         const GeometryStorage& geometries,
         const SpatialGridStorage& levelSetGrid,
         const Vec3* domainLength,
-        const cuda::std::array<bool, 3>* periodicAxes)
+        const FixedArray<bool, 3>* periodicAxes)
     {
         const auto globalSurfaceNodeCount = interactions.globalSurfaceNodes().size();
         const int levelSetParticleCount = static_cast<int>(levelSetParticles.size());
@@ -774,7 +774,7 @@ namespace fundem
         const GeometryStorage& geometries,
         const SpatialGridStorage& levelSetGrid,
         const Vec3& domainLength,
-        const cuda::std::array<bool, 3>& periodicAxes)
+        const FixedArray<bool, 3>& periodicAxes)
     {
         return launchSearchLevelSetLevelSetContacts(
             interactions, levelSetParticles, geometries, levelSetGrid, &domainLength, &periodicAxes);

@@ -2,8 +2,6 @@ add_library(
     FunDEMGamma_solver STATIC
     Solver.cpp
     SolverCpu.cpp
-    SolverGpu.cu
-    SolverHybrid.cpp
 )
 add_library(FunDEMGamma::solver ALIAS FunDEMGamma_solver)
 
@@ -29,8 +27,12 @@ target_link_libraries(
         FunDEMGamma::spatialGrid
     PRIVATE
         FunDEMGamma::execution
-        FunDEMGamma::gpu
 )
+
+if(FUNDEMGAMMA_ENABLE_CUDA)
+    target_sources(FunDEMGamma_solver PRIVATE SolverGpu.cu SolverHybrid.cpp)
+    target_link_libraries(FunDEMGamma_solver PRIVATE FunDEMGamma::gpu)
+endif()
 
 if(TARGET FunDEMGamma::output)
     target_link_libraries(FunDEMGamma_solver PRIVATE FunDEMGamma::output)

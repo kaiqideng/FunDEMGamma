@@ -10,7 +10,7 @@ namespace fundem
         return gridOrigin_;
     }
 
-    const cuda::std::array<int, 3>& GeometryInput::gridNodeCountsPerAxis() const noexcept
+    const FixedArray<int, 3>& GeometryInput::gridNodeCountsPerAxis() const noexcept
     {
         return gridNodeCountsPerAxis_;
     }
@@ -47,7 +47,7 @@ namespace fundem
 
     void GeometryInput::setGrid(
         const Vec3& gridOrigin,
-        const cuda::std::array<int, 3>& gridNodeCountsPerAxis,
+        const FixedArray<int, 3>& gridNodeCountsPerAxis,
         Real gridSpacing) noexcept
     {
         gridOrigin_ = gridOrigin;

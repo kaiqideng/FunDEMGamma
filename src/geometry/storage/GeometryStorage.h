@@ -8,7 +8,9 @@
 #include "geometry/types/SurfaceNode.h"
 #include "geometry/types/SurfaceTriangle.h"
 
+#if FUNDEMGAMMA_HAS_CUDA
 #include <cuda_runtime_api.h>
+#endif
 
 #include <cstddef>
 
@@ -18,6 +20,7 @@ namespace fundem
     class GeometryStorage
     {
     public:
+#if FUNDEMGAMMA_HAS_CUDA
         /// Read-only field arrays on one GPU, borrowed until the next append, upload or destruction.
         class DeviceView
         {
@@ -32,8 +35,9 @@ namespace fundem
         /// Uploads all four tables on the supplied stream and waits for the transfers to complete.
         /// @param stream Stream on the GPU that owns the device tables.
         void upload(cudaStream_t stream);
+#endif
 
-        // Host geometry and device views
+        // Host geometry
         /// Borrows a shape record until the next insertion. An invalid index throws std::out_of_range.
         const LevelSetGeometry& geometry(std::size_t geometryIndex) const;
         /// Borrows a shape sample by its local grid index until the next insertion.
@@ -67,8 +71,10 @@ namespace fundem
         /// Returns the surface triangle count for the selected geometry.
         std::size_t surfaceTriangleCount(std::size_t geometryIndex) const;
 
+#if FUNDEMGAMMA_HAS_CUDA
         /// Returns the four field views after a successful upload of the current geometry collection.
         DeviceView device() const;
+#endif
 
     private:
         HostDeviceStorage<LevelSetGeometry> geometries_;     ///< Metadata indexed by level-set particles.

@@ -4,14 +4,15 @@
 #include "data/DeviceLayout.h"
 #include "data/HostDeviceStorage.h"
 #include "math/Constants.h"
+#include "math/FixedArray.h"
 #include "math/Vec3.h"
 #include "particle/storage/LevelSetParticleStorage.h"
 #include "particle/storage/SphereStorage.h"
 #include "spatialGrid/storage/GridCellStorage.h"
 #include "spatialGrid/storage/SortedGridParticleStorage.h"
-
-#include <cuda/std/array>
+#if FUNDEMGAMMA_HAS_CUDA
 #include <cuda_runtime_api.h>
+#endif
 
 #include <cstddef>
 
@@ -41,6 +42,7 @@ namespace fundem
             bool isFixedParticleGridLevel{false}; ///< True for the separate adaptive grid level for fixed particles.
         };
 
+#if FUNDEMGAMMA_HAS_CUDA
         /// Borrows both device tables for reading and snapshots the current grid geometry.
         class SpatialGridView
         {
@@ -56,6 +58,7 @@ namespace fundem
         /// Replaces the device mapping and its occupied ranges with the current host mapping.
         /// Call after building a layout or updating the mapping on the CPU before the next GPU use.
         void upload(cudaStream_t stream);
+#endif
 
         // Host operations
         /// Borrows the cell table containing the current mapping.
@@ -93,22 +96,28 @@ namespace fundem
         /// Returns the active host cell end after CPU mapping. Throws std::out_of_range for an invalid level.
         int hostCellRowEnd(int gridLevelIndex) const;
 
+#if FUNDEMGAMMA_HAS_CUDA
         /// Borrows the uploaded tables for reading. Reacquire the view after grid level metadata changes.
         SpatialGridView readOnlyDevice() const;
+#endif
 
     private:
+#if FUNDEMGAMMA_HAS_CUDA
         friend void launchUpdateParticleGridCellMapping(SpatialGridStorage&, const SphereStorage&, cudaStream_t);
         friend void launchUpdateParticleGridCellMapping(SpatialGridStorage&, const LevelSetParticleStorage&, cudaStream_t);
+#endif
         friend void launchUpdateParticleGridCellMapping(SpatialGridStorage&, const SphereStorage&);
         friend void launchUpdateParticleGridCellMapping(SpatialGridStorage&, const LevelSetParticleStorage&);
         friend void launchUpdateParticleGridCellMapping(
-            SpatialGridStorage&, const SphereStorage&, const Vec3&, const cuda::std::array<bool, 3>&);
+            SpatialGridStorage&, const SphereStorage&, const Vec3&, const FixedArray<bool, 3>&);
         friend void launchUpdateParticleGridCellMapping(
-            SpatialGridStorage&, const LevelSetParticleStorage&, const Vec3&, const cuda::std::array<bool, 3>&);
+            SpatialGridStorage&, const LevelSetParticleStorage&, const Vec3&, const FixedArray<bool, 3>&);
+#if FUNDEMGAMMA_HAS_CUDA
         friend void launchUpdateParticleGridCellMapping(
-            SpatialGridStorage&, const SphereStorage&, const Vec3&, const cuda::std::array<bool, 3>&, cudaStream_t);
+            SpatialGridStorage&, const SphereStorage&, const Vec3&, const FixedArray<bool, 3>&, cudaStream_t);
         friend void launchUpdateParticleGridCellMapping(
-            SpatialGridStorage&, const LevelSetParticleStorage&, const Vec3&, const cuda::std::array<bool, 3>&, cudaStream_t);
+            SpatialGridStorage&, const LevelSetParticleStorage&, const Vec3&, const FixedArray<bool, 3>&, cudaStream_t);
+#endif
 
         /// Configures adaptive levels and packs the original particle indices within each level.
         /// @tparam t_particleStorage Host particle storage exposing the size, rows and inverse masses of the population.

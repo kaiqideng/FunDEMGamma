@@ -1,7 +1,12 @@
 /// @file solver.cpp
 #include "solver/Solver.h"
 
+#if FUNDEMGAMMA_HAS_CUDA
+#include "data/CudaStatus.h"
+#endif
+
 #include "geometry/types/GeometryInput.h"
+#include "geometry/types/myLevelsetGeometry.h"
 
 #if defined(FUNDEMGAMMA_TEST_HAS_HDF5)
 #include <hdf5.h>
@@ -158,6 +163,7 @@ namespace
         }
 
         std::vector<std::size_t> evaluatedSteps;
+        fs::path initialStateOutputBlocker;
         std::size_t failingStep{std::numeric_limits<std::size_t>::max()};
         PrescribedMotion prescribedMotion{PrescribedMotion::None};
         int initialSphereContacts{-1};
@@ -187,6 +193,7 @@ namespace
             }
         }
 
+#if FUNDEMGAMMA_HAS_CUDA
         /// Enqueues the same prescribed edits before the GPU contact search.
         void applyPrescribedMotionGpu(
             const DeviceParticleMotion<SphereStorage>& spheres, const DeviceParticleMotion<LevelSetParticleStorage>&,
@@ -224,6 +231,7 @@ namespace
         {
             applyPrescribedMotionGpu(spheres, {}, evaluationStep, stream);
         }
+#endif
 
         /// Observes CPU contacts and cancels sphere loads in the torsion fixture.
         void applyExternalLoadsCpu(
@@ -245,6 +253,7 @@ namespace
             recordLoadEvaluation(evaluationStep);
         }
 
+#if FUNDEMGAMMA_HAS_CUDA
         /// Observes GPU load evaluations after the contact and bond launches.
         void applyExternalLoadsGpu(
             const DeviceParticleStates<SphereStorage>& spheres, const DeviceParticleStates<LevelSetParticleStorage>&,
@@ -276,11 +285,18 @@ namespace
             }
             recordLoadEvaluation(evaluationStep);
         }
+#endif
 
-        /// Records a completed force dispatch or throws the requested test exception.
+        /// Records a force dispatch and applies the requested failure fixture.
         void recordLoadEvaluation(std::size_t step)
         {
             evaluatedSteps.push_back(step);
+            if (step == 0 && !initialStateOutputBlocker.empty())
+            {
+                std::ofstream(initialStateOutputBlocker) << "Intentional State directory collision.";
+                require(fs::is_regular_file(initialStateOutputBlocker), "Could not block the initial State output.");
+                initialStateOutputBlocker.clear();
+            }
             if (step == failingStep)
             {
                 throw std::runtime_error("Intentional load calculation error.");
@@ -517,6 +533,23 @@ namespace
     /// Checks independent cadences, step-zero loads, HDF5 values and continuation model directories.
     void checkScheduledOutputs(const fs::path& root, ExecutionMode mode)
     {
+        {
+            const auto initializationOnly = root / "initialize_only";
+            SolverProbe solver(initializationOnly, mode);
+            solver.configure();
+            solver.initialize();
+            const auto initializedState = initializationOnly / "state/init_000001_step_000000000000";
+            require(fs::is_regular_file(initializedState / "model/model.h5") &&
+                    !fs::exists(initializedState / "step_000000000000") &&
+                    !fs::exists(initializationOnly / "animation"),
+                    "Initialization must write only the fixed State model.");
+        }
+
+        const auto animation = root / "animation";
+        fs::create_directories(animation);
+        const auto staleFrame = animation / "stale.vtkhdf";
+        std::ofstream(staleFrame) << "Old animation frame.";
+
         SolverProbe solver(root, mode);
         solver.configure();
         solver.addSphere(0.25);
@@ -529,7 +562,7 @@ namespace
         solver.addSteps(4);
         solver.run();
 
-        const auto animation = root / "animation";
+        require(!fs::exists(staleFrame), "The step-zero animation kept an earlier series.");
         const auto initial = root / "state/init_000001_step_000000000000";
         const auto stepZeroSpheres = initial / "step_000000000000/spheres.h5";
         const auto stepThree = animation / "frame_step_000000000003.vtkhdf";
@@ -561,9 +594,28 @@ namespace
                 "The animation clock is inconsistent with the step.");
 
         solver.addSphere(3);
-        solver.addSteps(2);
+        levelset::PlaneWall plane(Vec3::unitZ(), 1);
+        plane.buildLevelsetGrid(Real{0.5});
+        solver.add(plane);
+        solver.addSteps(1);
         solver.run();
-        const auto continuation = root / "state/init_000002_step_000000000004";
+        const auto geometryPath = animation / "geometry.vtkhdf";
+        const auto stepFiveInitialization = root / "state/init_000002_step_000000000004";
+        require(fs::is_regular_file(stepFiveInitialization / "model/geometries.h5") &&
+                !fs::exists(stepFiveInitialization / "step_000000000005") &&
+                !fs::exists(animation / "frame_step_000000000005.vtkhdf"),
+                "An off-interval run omitted its fixed model or wrote dynamic output.");
+        {
+            const outputDetail::File geometryLibrary{H5Fopen(geometryPath.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT)};
+            require(H5Lexists(geometryLibrary.id(), "/VTKHDF/geometry_1", H5P_DEFAULT) == 0,
+                    "The geometry library was refreshed before the next animation frame.");
+        }
+
+        solver.addSteps(1);
+        solver.run();
+        require(!readValues(geometryPath, "/VTKHDF/geometry_1/Points").empty(),
+                "The next animation frame did not refresh the geometry library.");
+        const auto continuation = root / "state/init_000003_step_000000000005";
         const auto stepSixSpheres = continuation / "step_000000000006/spheres.h5";
         require(readValues(initial / "model/spheres.h5", "/radius").size() == 2 &&
                 readValues(continuation / "model/spheres.h5", "/radius").size() == 3 &&
@@ -575,9 +627,46 @@ namespace
                 "A continuation output lost its global step and time.");
     }
 
-    /// A committed step with a blocked animation file can retry output without integrating again.
-    void checkOutputRetry(const fs::path& root, ExecutionMode mode)
+    /// Output errors preserve the completed step, finalize the model and leave missing samples unscheduled.
+    void checkOutputFailure(const fs::path& root, ExecutionMode mode)
     {
+        {
+            const auto initialOutput = root / "initial";
+            const auto initialState = initialOutput / "state/init_000001_step_000000000000";
+            const auto blocker = initialState / "step_000000000000.tmp";
+            SolverProbe solver(initialOutput, mode);
+            solver.configure();
+            solver.setStateOutputIntervalSteps(1);
+            solver.setAnimationOutputIntervalSteps(1);
+            solver.initialStateOutputBlocker = blocker;
+            solver.addSteps(1);
+
+            bool failed = false;
+            try
+            {
+                solver.run();
+            }
+            catch (const std::runtime_error&)
+            {
+                failed = true;
+            }
+            require(failed && solver.state() == SolverState::Configurating &&
+                    solver.stepIndex() == 0 && solver.time() == 0,
+                    "A step-zero State failure did not finalize the Solver at step zero.");
+            require(fs::remove(blocker), "Could not remove the step-zero State blocker.");
+
+            solver.run();
+            const auto continuation = initialOutput / "state/init_000002_step_000000000000";
+            const auto animation = initialOutput / "animation";
+            require(solver.stepIndex() == 1 &&
+                    !fs::exists(initialState / "step_000000000000") &&
+                    !fs::exists(continuation / "step_000000000000") &&
+                    fs::is_regular_file(continuation / "step_000000000001/spheres.h5") &&
+                    !fs::exists(animation / "frame_step_000000000000.vtkhdf") &&
+                    fs::is_regular_file(animation / "frame_step_000000000001.vtkhdf"),
+                    "Continuation did not advance past the failed step-zero output.");
+        }
+
         SolverProbe solver(root, mode);
         solver.configure();
         solver.addSphere(0.25);
@@ -601,18 +690,12 @@ namespace
         {
             failed = true;
         }
-        require(failed && solver.state() == SolverState::OutputPending && solver.stepIndex() == 2 &&
-                isNearlyEqual(solver.time(), 2 * k_timeStep), "The output failure lost the completed step.");
-        bool locked = false;
-        try
-        {
-            solver.addSphere(3);
-        }
-        catch (const std::logic_error&)
-        {
-            locked = true;
-        }
-        require(locked && solver.spheres().size() == 2, "A pending output allowed the model to change.");
+        require(failed && solver.state() == SolverState::Configurating && solver.stepIndex() == 2 &&
+                isNearlyEqual(solver.time(), 2 * k_timeStep) &&
+                isNearlyEqual(solver.spheres().host(0).position().y, 2 * k_timeStep),
+                "The output failure did not finalize the completed step.");
+        solver.addSphere(3);
+        require(solver.spheres().size() == 3, "Finalizing an output failure did not unlock model additions.");
         const auto continuation = root / "state/init_000002_step_000000000001";
         const auto stepTwoSpheres = continuation / "step_000000000002/spheres.h5";
         require(fs::is_regular_file(stepTwoSpheres) && !fs::exists(frame),
@@ -622,16 +705,15 @@ namespace
         solver.addSteps(0);
         solver.run();
         require(solver.state() == SolverState::Configurating && solver.stepIndex() == 2 &&
-                solver.evaluatedSteps == evaluations, "Retrying output evaluated forces or advanced the step.");
-        require(fs::is_regular_file(frame) && readAttribute(frame, "/ONDEM/Scene", "iteration") == 2,
-                "The retry did not publish the missed animation.");
-        require(!fs::exists(root / "state/init_000003_step_000000000002"),
-                "An output-only retry repeated initialization.");
+                solver.evaluatedSteps == evaluations && !fs::exists(frame) &&
+                !fs::exists(root / "state/init_000003_step_000000000002"),
+                "A run with no remaining steps attempted to replay the failed output.");
 
         solver.addSteps(1);
         solver.run();
-        require(solver.stepIndex() == 3 && fs::is_regular_file(root / "animation/frame_step_000000000003.vtkhdf"),
-                "The Solver could not continue after retrying output.");
+        require(solver.stepIndex() == 3 && !fs::exists(frame) &&
+                fs::is_regular_file(root / "animation/frame_step_000000000003.vtkhdf"),
+                "The Solver did not continue at the next step after the output failure.");
     }
 #endif
 } // namespace
@@ -642,6 +724,22 @@ int main(int argc, char** argv)
     if (argc == 1)
     {
         checkEmptyRun(temporary.path / "empty", ExecutionMode::Cpu);
+#if !FUNDEMGAMMA_HAS_CUDA
+        for (const auto mode : {ExecutionMode::Gpu, ExecutionMode::Hybrid})
+        {
+            SolverProbe unsupported(temporary.path / "unsupported_backend", mode);
+            bool rejected = false;
+            try
+            {
+                unsupported.configure();
+            }
+            catch (const std::logic_error& error)
+            {
+                rejected = std::string_view(error.what()).find("CUDA") != std::string_view::npos;
+            }
+            require(rejected, "A CPU-only Solver must reject CUDA execution modes.");
+        }
+#endif
         checkNewModelForces(temporary.path / "new_model");
         checkBondMaterial(temporary.path / "bond_material");
         checkPrescribedMotion(temporary.path / "prescribed_motion", ExecutionMode::Cpu);
@@ -663,7 +761,7 @@ int main(int argc, char** argv)
     checkPrescribedMotionOutput(temporary.path / "prescribed_motion");
     checkTorqueFreeRotation(temporary.path / "torque_free", mode);
     checkTorsionHistory(temporary.path / "torsion_history", mode);
-    checkOutputRetry(temporary.path / "retry", mode);
+    checkOutputFailure(temporary.path / "output_failure", mode);
     checkCalculationFailure(temporary.path / "calculation_failure", mode);
 #else
     (void)argv;

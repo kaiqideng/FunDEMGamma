@@ -9,6 +9,7 @@ target_sources(
         BASE_DIRS "${FUNDEMGAMMA_SOURCE_DIR}"
         FILES
             Constants.h
+            FixedArray.h
             Indexing.h
             Mat3.h
             Quaternion.h
@@ -16,6 +17,11 @@ target_sources(
 )
 
 target_compile_features(FunDEMGamma_math INTERFACE cxx_std_17)
+target_compile_definitions(FunDEMGamma_math INTERFACE FUNDEMGAMMA_HAS_CUDA=$<BOOL:${FUNDEMGAMMA_ENABLE_CUDA}>)
+
+if(FUNDEMGAMMA_ENABLE_CUDA)
+    target_link_libraries(FunDEMGamma_math INTERFACE CCCL::libcudacxx)
+endif()
 
 # Shared numerical headers must use the same rounding in the library and its callers.
 if(MSVC)

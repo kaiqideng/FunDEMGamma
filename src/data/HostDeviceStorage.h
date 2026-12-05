@@ -1,10 +1,13 @@
 /// @file HostDeviceStorage.h
 #pragma once
 
-#include "CudaStatus.h"
 #include "DeviceLayout.h"
 
+#if FUNDEMGAMMA_HAS_CUDA
+#include "CudaStatus.h"
+
 #include <cuda_runtime.h>
+#endif
 
 #include <algorithm>
 #include <cstddef>
@@ -54,6 +57,7 @@ namespace fundem
 
         static_assert((k_transferable<Value<t_fields>> && ...), "Fields must be writable, transferable values.");
 
+#if FUNDEMGAMMA_HAS_CUDA
         /// Points to one field array on the owning GPU.
         /// @tparam t_field Field tag identifying the borrowed column.
         /// @tparam t_readOnly Whether the view exposes the elements through a const pointer.
@@ -75,6 +79,7 @@ namespace fundem
             std::size_t capacity{};  ///< Number of allocated field elements on the device.
             bool ready{};  ///< True after the corresponding upload completes.
         };
+#endif
 
     public:
         /// Borrows read-only host rows without exposing device columns or transfers.
@@ -108,6 +113,7 @@ namespace fundem
             return ConstHostView{*this};
         }
 
+#if FUNDEMGAMMA_HAS_CUDA
         /// Borrows one object index and its field view for use within a kernel.
         /// @tparam t_fieldView Device view supplying the borrowed pointers. It must outlive this row.
         template <class t_fieldView>
@@ -333,6 +339,8 @@ namespace fundem
             return (isColumnEqualToHost<t_fields>(commonRows, stream) && ...);
         }
 
+#endif
+
         // Storage lifecycle and access
         /// Creates host rows and defers GPU allocation until the first full upload.
         explicit HostDeviceStorage(std::size_t objectCount = 0) : objects_(objectCount)
@@ -344,6 +352,7 @@ namespace fundem
         /// Disallows replacing owned allocations by copy assignment.
         HostDeviceStorage& operator=(const HostDeviceStorage&) = delete;
 
+#if FUNDEMGAMMA_HAS_CUDA
         /// Releases allocated field arrays on their owning GPU and restores the caller's device.
         ~HostDeviceStorage()
         {
@@ -375,6 +384,8 @@ namespace fundem
                 cudaSetDevice(previousDeviceId);
             }
         }
+
+#endif
 
         /// Returns a writable host row by index. Host layout changes can invalidate the reference.
         t_hostRow& host(std::size_t objectIndex)
@@ -408,7 +419,9 @@ namespace fundem
         std::size_t add(const t_hostRow& object)
         {
             objects_.push_back(object);
+#if FUNDEMGAMMA_HAS_CUDA
             requiresFullUpload_ = true;
+#endif
             return objects_.size() - 1;
         }
 
@@ -420,7 +433,9 @@ namespace fundem
             {
                 throw std::out_of_range("Host object index is outside the storage.");
             }
+#if FUNDEMGAMMA_HAS_CUDA
             requiresFullUpload_ = true;
+#endif
             objects_.erase(objects_.begin() + objectIndex);
         }
 
@@ -444,7 +459,9 @@ namespace fundem
             if (objectCount != objects_.size())
             {
                 objects_.resize(objectCount);
+#if FUNDEMGAMMA_HAS_CUDA
                 requiresFullUpload_ = true;
+#endif
             }
         }
 
@@ -453,7 +470,9 @@ namespace fundem
         void swapHostRows(std::vector<t_hostRow>& rows) noexcept
         {
             objects_.swap(rows);
+#if FUNDEMGAMMA_HAS_CUDA
             requiresFullUpload_ = true;
+#endif
         }
 
         /// Replaces the host layout in one commit. Old device allocations may be reused by the next full upload.
@@ -462,11 +481,14 @@ namespace fundem
             swapHostRows(rows);
         }
 
+#if FUNDEMGAMMA_HAS_CUDA
         /// Requires a full upload after an in-place replacement of the host rows.
         void invalidateDeviceRows() noexcept
         {
             requiresFullUpload_ = true;
         }
+
+#endif
 
         /// Returns the current number of host rows.
         std::size_t size() const
@@ -479,12 +501,17 @@ namespace fundem
             return objects_.capacity();
         }
 
-        /// Reports whether resizing to rowCount can retain every current host and device row.
+        /// Reports whether resizing to rowCount can retain every current row.
         bool canGrowTo(std::size_t rowCount) const noexcept
         {
+#if FUNDEMGAMMA_HAS_CUDA
             return objects_.size() <= rowCount && deviceRowCount_ <= rowCount;
+#else
+            return objects_.size() <= rowCount;
+#endif
         }
 
+#if FUNDEMGAMMA_HAS_CUDA
         /// Returns the full view once all registered fields have been uploaded.
         DeviceView device()
         {
@@ -519,8 +546,10 @@ namespace fundem
         {
             return ConstDeviceView(deviceFieldView<false, t_fields...>());
         }
+#endif
 
     private:
+#if FUNDEMGAMMA_HAS_CUDA
         /// Replaces the full device layout and publishes the new device size only after the upload succeeds.
         /// @param stream Stream that orders the copies and completes them before return.
         void uploadAllRows(std::size_t rowCount, cudaStream_t stream)
@@ -844,10 +873,14 @@ namespace fundem
                     deviceRowCount_};
         }
 
+#endif
+
         std::vector<t_hostRow> objects_{};  ///< Host objects in the same order as each device column.
+#if FUNDEMGAMMA_HAS_CUDA
         std::tuple<StoredColumn<t_fields>...> columns_{};  ///< GPU allocation and upload state for each registered field.
         std::size_t deviceRowCount_{0};  ///< Logical GPU rows, including rows that have not been downloaded.
         bool requiresFullUpload_{true};  ///< True when device access requires another full upload.
         int deviceId_{-1};  ///< Owning GPU index, or -1 before binding to a GPU.
+#endif
     };
 } // namespace fundem

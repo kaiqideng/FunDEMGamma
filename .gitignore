@@ -1,2 +1,3 @@
 # Generated validation data and plots.
 /validation/*/results/
+/validation/externalComparison/cases/*/results/

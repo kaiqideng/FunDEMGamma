@@ -3,9 +3,8 @@
 
 #include "geometry/types/GeometryInput.h"
 #include "math/Constants.h"
+#include "math/FixedArray.h"
 #include "math/Vec3.h"
-
-#include <cuda/std/array>
 
 #include <algorithm>
 #include <cmath>
@@ -16,6 +15,7 @@
 
 namespace fundem
 {
+#if FUNDEMGAMMA_HAS_CUDA
     void GeometryStorage::upload(cudaStream_t stream)
     {
         geometries_.upload(stream);
@@ -23,6 +23,7 @@ namespace fundem
         surfaceNodes_.upload(stream);
         surfaceTriangles_.upload(stream);
     }
+#endif
 
     namespace
     {
@@ -41,7 +42,7 @@ namespace fundem
 
         /// Multiplies the validated axis counts to obtain the number of grid samples.
         /// @throws std::length_error if the sample count exceeds the supported index range.
-        std::size_t computeGridNodeCount(const cuda::std::array<int, 3>& gridNodeCountsPerAxis)
+        std::size_t computeGridNodeCount(const FixedArray<int, 3>& gridNodeCountsPerAxis)
         {
             std::size_t sampleCount = 1;
             for (const int axisNodeCount : gridNodeCountsPerAxis)
@@ -269,9 +270,11 @@ namespace fundem
             geometries_, geometryIndex, &LevelSetGeometry::surfaceTriangleOffset, surfaceTriangles_.size());
     }
 
+#if FUNDEMGAMMA_HAS_CUDA
     GeometryStorage::DeviceView GeometryStorage::device() const
     {
         return {geometries_.readOnlyDevice(), signedDistances_.readOnlyDevice(),
                 surfaceNodes_.readOnlyDevice(), surfaceTriangles_.readOnlyDevice()};
     }
+#endif
 } // namespace fundem

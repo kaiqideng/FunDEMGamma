@@ -3,7 +3,9 @@
 
 #include "geometry/storage/GeometryStorage.h"
 
+#if FUNDEMGAMMA_HAS_CUDA
 #include <cuda_runtime_api.h>
+#endif
 
 #include <cstddef>
 #include <limits>
@@ -14,6 +16,7 @@
 
 namespace fundem
 {
+#if FUNDEMGAMMA_HAS_CUDA
     void LevelSetInteractionStorage::upload(cudaStream_t stream)
     {
         const auto nodeCount = globalSurfaceNodes_.size();
@@ -121,6 +124,7 @@ namespace fundem
         contactHistories_.resizeDeviceRows(activeContactCount, stream);
         contactHistoryRanges_.resizeDeviceRows(currentContactRangeOffsetEnds.size, stream);
     }
+#endif
 
     NeighborRangeStorage& LevelSetInteractionStorage::nodeContactRanges() noexcept
     {
@@ -292,6 +296,7 @@ namespace fundem
         return ownerCount == 0 ? 0 : nodeContactRanges_.host(ownerCount - 1).endOffset();
     }
 
+#if FUNDEMGAMMA_HAS_CUDA
     int LevelSetInteractionStorage::readDeviceRangeCount(
         const NeighborRangeStorage& ranges,
         cudaStream_t stream) const
@@ -319,4 +324,5 @@ namespace fundem
         }
         return entryCount;
     }
+#endif
 } // namespace fundem

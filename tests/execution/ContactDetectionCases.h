@@ -4,7 +4,7 @@
 #include "execution/sharedCore/contactDetection.h"
 #include "geometry/storage/GeometryStorage.h"
 
-#include <cuda/std/array>
+#include "math/FixedArray.h"
 
 #include <cstdio>
 #include <limits>
@@ -81,7 +81,7 @@ namespace fundem::test
     // Signed distance to a slab: phi(x) = |x - h| - h/2. The two cells have opposite normals.
     FUNDEM_MATH_HD inline int checkPhysicalGridFaces()
     {
-        const cuda::std::array<int, 3> counts{3, 2, 2};
+        const FixedArray<int, 3> counts{3, 2, 2};
         const Real spacings[]{0.013, 0.055};
         for (Real spacing : spacings)
         {
@@ -130,8 +130,8 @@ namespace fundem::test
         constexpr Real k_spacing = 0.1;
         const Vec3 origin{-k_spacing, 0, 0};
         const Vec3 face{2 * k_spacing, 0, 0};
-        const cuda::std::array<int, 3> internalFaceGrid{5, 2, 2};
-        const cuda::std::array<int, 3> upperFaceGrid{4, 2, 2};
+        const FixedArray<int, 3> internalFaceGrid{5, 2, 2};
+        const FixedArray<int, 3> upperFaceGrid{4, 2, 2};
         int corners[8];
         Vec3 fraction;
         if (!findLevelSetCell(corners, fraction, face, origin, internalFaceGrid, k_spacing, 10) ||
@@ -145,7 +145,7 @@ namespace fundem::test
 
     FUNDEM_MATH_HD inline int checkCellBoundaries()
     {
-        const cuda::std::array<int, 3> counts{3, 2, 2};
+        const FixedArray<int, 3> counts{3, 2, 2};
         const Vec3 origin{2, -3, 5};
         int corners[8]{};
         Vec3 fraction;
@@ -175,7 +175,7 @@ namespace fundem::test
                 }
             }
         }
-        const cuda::std::array<int, 3> longGrid{258, 2, 2};
+        const FixedArray<int, 3> longGrid{258, 2, 2};
         const Vec3 remoteOrigin{-256, 0, 0};
         // At the upper x boundary all three queries round to the same uncorrected grid coordinate, 257.
         constexpr Real k_belowOne = 0x1.fffffffffffffp-1;
@@ -197,7 +197,7 @@ namespace fundem::test
             return __LINE__;
         }
         // Faces stay on the right-hand cell for spacings whose reciprocal rounds either down (3) or up (5).
-        const cuda::std::array<int, 3> twoCells{3, 2, 2};
+        const FixedArray<int, 3> twoCells{3, 2, 2};
         for (int spacing = 3; spacing <= 5; spacing += 2)
         {
             if (!findLevelSetCell(corners, fraction, {static_cast<Real>(spacing), 0, 0}, {}, twoCells, spacing, 1.0 / spacing) ||
@@ -206,7 +206,7 @@ namespace fundem::test
                 return __LINE__;
             }
         }
-        const cuda::std::array<int, 3> translatedGrid{52, 2, 2};
+        const FixedArray<int, 3> translatedGrid{52, 2, 2};
         if (!findLevelSetCell(corners, fraction, {-k_tiny, 0, 0}, {-255, 0, 0}, translatedGrid, 5, 0.2) ||
             corners[0] != 50 || !(fraction.x < 1) ||
             findLevelSetCell(corners, fraction, {}, {-255, 0, 0}, translatedGrid, 5, 0.2) ||
@@ -214,7 +214,7 @@ namespace fundem::test
         {
             return __LINE__;
         }
-        const cuda::std::array<int, 3> singleCell{2, 2, 2};
+        const FixedArray<int, 3> singleCell{2, 2, 2};
         // Spacing 3 has an inexact reciprocal. The exactly represented end node still lies outside.
         if (findLevelSetCell(corners, fraction, {3, 0, 0}, {}, singleCell, 3, 1.0 / 3.0))
         {
@@ -232,7 +232,7 @@ namespace fundem::test
         Real overlap;
         if (!detectSphereLevelSetContact(point, normal, overlap, {4.5, -1.25, 3.25}, rotation,
                                          {0.75, 0.25, 0.5}, plane, 1, 0.5) ||
-            overlap != 0.25 || normal != Vec3::unitY() || point != Vec3{4.5, -1.5, 3.25})
+            overlap != 0.25 || normal != Vec3::unitY() || point != Vec3{4.5, -1.625, 3.25})
         {
             return __LINE__;
         }
@@ -289,7 +289,7 @@ namespace fundem::test
         // A grid many cells from its local zero must preserve the sphere's subcell displacement.
         const Real axial[8]{0, 1, 0, 1, 0, 1, 0, 1};
         const Vec3 origin{-256, 0, 0};
-        const cuda::std::array<int, 3> counts{258, 2, 2};
+        const FixedArray<int, 3> counts{258, 2, 2};
         int corners[8];
         Vec3 fraction;
         for (int step = -1; step <= 1; ++step)

@@ -12,14 +12,16 @@
 #include "material/storage/LinearContactMaterialStorage.h"
 #include "material/storage/ParticleMaterialStorage.h"
 #include "math/Constants.h"
+#include "math/FixedArray.h"
 #include "math/Quaternion.h"
 #include "math/Vec3.h"
 #include "particle/storage/LevelSetParticleStorage.h"
 #include "particle/storage/SphereStorage.h"
 #include "spatialGrid/storage/SpatialGridStorage.h"
 
-#include <cuda/std/array>
+#if FUNDEMGAMMA_HAS_CUDA
 #include <cuda_runtime_api.h>
+#endif
 
 #include <cstddef>
 #include <filesystem>
@@ -105,6 +107,7 @@ namespace fundem
         HostDeviceStorage<t_particle>* particles_{nullptr};
     };
 
+#if FUNDEMGAMMA_HAS_CUDA
     /// Borrows writable device kinematics before grid mapping and contact search.
     /// @tparam t_particleStorage Device-backed particle storage with all four kinematic fields.
     template <class t_particleStorage>
@@ -170,6 +173,7 @@ namespace fundem
         MotionFields motion_;
         LoadFields loads_;
     };
+#endif
 
     /// Selects where particle motion and interactions are evaluated.
     enum class ExecutionMode
@@ -185,7 +189,6 @@ namespace fundem
         Configurating, ///< The model can be configured and needs its working tables prepared.
         Stepping,      ///< The initialized model can advance through integration steps.
         Finalizing,    ///< Results are being made available on the host.
-        OutputPending, ///< A completed step is on the host and awaits its scheduled output.
     };
 
     /// Owns the model and its working tables for CPU and single-device execution.
@@ -197,12 +200,13 @@ namespace fundem
         virtual ~Solver() = default;
         /// Defines the model using this solver's protected configuration and storage accessors.
         virtual void configure() = 0;
-        /// Builds the host tables and uploads the tables used by the selected GPU path.
+        /// Builds the host tables, uploads the selected GPU tables, and writes the fixed State model.
         void initialize();
         /// Publishes device results on the host and unlocks model additions and solve settings for the next run.
         void finalize();
         /// Refreshes loads after initialization, advances to the stopping step and writes scheduled output.
-        /// Retries pending output before advancing. Returns when configured with no steps left to advance.
+        /// Finalizes the completed step and propagates a scheduled output failure.
+        /// Returns with no steps left to advance in Configurating or Finalizing.
         void run();
         /// Returns the current lifecycle state of this solver.
         SolverState state() const noexcept
@@ -262,8 +266,10 @@ namespace fundem
         /// Selects host-only execution and sets the positive OpenMP thread count.
         void setExecutionCpu(int cpuThreadCount);
         /// Selects the specified CUDA device and sets the OpenMP thread count to one.
+        /// @throws std::logic_error if the build does not support CUDA execution.
         void setExecutionGpu(int gpuDeviceId);
         /// Selects the specified CUDA device and sets the positive OpenMP thread count for host work.
+        /// @throws std::logic_error if the build does not support CUDA execution.
         void setExecutionHybrid(int cpuThreadCount, int gpuDeviceId);
         /// The domain, time step and gravity are locked until finalize().
         /// Sets the minimum and maximum world-space bounds of the search domain [m].
@@ -320,6 +326,7 @@ namespace fundem
             const HostParticleMotion<LevelSetParticle>& levelSetParticleMotion,
             std::size_t evaluationStep);
 
+#if FUNDEMGAMMA_HAS_CUDA
         /// Prescribes device particle motion on the supplied stream before contact search.
         virtual void applyPrescribedMotionGpu(
             const DeviceParticleMotion<SphereStorage>& sphereMotion,
@@ -344,6 +351,7 @@ namespace fundem
             const LevelSetInteractionStorage& levelSetLevelSetInteractions,
             std::size_t evaluationStep,
             cudaStream_t stream);
+#endif
 
         /// Applies external loads to both host particle populations in CPU mode.
         virtual void applyExternalLoadsCpu(
@@ -354,6 +362,7 @@ namespace fundem
             const LevelSetInteractionStorage& levelSetLevelSetInteractions,
             std::size_t evaluationStep);
 
+#if FUNDEMGAMMA_HAS_CUDA
         /// Applies external loads to device spheres on the stream and to host level-set particles in Hybrid mode.
         /// Reads level-set–level-set interactions through a host-only view.
         /// The default implementation calls the CPU and GPU callbacks with their respective particle views.
@@ -365,43 +374,58 @@ namespace fundem
             const LevelSetInteractionStorage::ConstHostView& levelSetLevelSetInteractions,
             std::size_t evaluationStep,
             cudaStream_t stream);
+#endif
 
     private:
+        /// Validates the positive finite period of each enabled axis before building the grids.
+        void validatePeriodicDomainLengths() const;
+        /// Validates the contact search reach against each period after building the grids.
+        void validatePeriodicContactSearchReach() const;
+
         /// Prepares particle loads and contact histories at the current time without advancing the springs.
         void initializeParticleLoads();
 
-        /// Writes the scheduled state snapshot to the directory prepared by initialize().
+        /// Writes the scheduled State snapshot from synchronized host rows.
         void writeState();
-        /// Writes the scheduled animation frame for the completed current step.
-        void writeAnimationFrame();
+        /// Writes a scheduled animation frame and prepares the geometry library for the first frame of its run.
+        /// @param firstCompletedStep First step considered for output in this run.
+        void writeAnimationFrame(std::size_t firstCompletedStep);
 
         /// Updates the sphere and level-set mappings from the current positions on the active backend.
         void updateParticleGridCellMappingsCpu();
+#if FUNDEMGAMMA_HAS_CUDA
         /// Enqueues both particle-to-cell mapping updates on the supplied device stream.
         void updateParticleGridCellMappingsGpu(cudaStream_t stream);
         /// Updates the sphere mapping on the GPU and shares the host level-set mapping with the GPU.
         void updateParticleGridCellMappingsHybrid(cudaStream_t stream);
+#endif
 
         /// Updates host interaction loads, applies external loads and saves contact history.
         void updateParticleLoadsCpu(Real historyTimeStep);
+#if FUNDEMGAMMA_HAS_CUDA
         /// Updates device interaction loads, applies external loads and saves contact history on the stream.
         void updateParticleLoadsGpu(Real historyTimeStep, cudaStream_t stream);
         /// Updates hybrid interaction loads, applies external loads on both backends and saves contact history.
         void updateParticleLoadsHybrid(Real historyTimeStep, cudaStream_t stream);
+#endif
 
         /// Advances host particle velocities and angular velocities over the supplied interval [s].
         void launchIntegrateVelocitiesCpu(Real timeStep);
+#if FUNDEMGAMMA_HAS_CUDA
         /// Enqueues the velocity and angular velocity update for both populations on the device stream.
         void launchIntegrateVelocitiesGpu(Real timeStep, cudaStream_t stream);
         /// Advances sphere velocities on the supplied device stream and level-set velocities on the CPU.
         void launchIntegrateVelocitiesHybrid(Real timeStep, cudaStream_t stream);
+#endif
 
         /// Advances host particle positions and orientations over the supplied interval [s].
         void launchIntegratePosesCpu(Real timeStep);
+#if FUNDEMGAMMA_HAS_CUDA
         /// Enqueues the position and orientation update for both populations on the device stream.
         void launchIntegratePosesGpu(Real timeStep, cudaStream_t stream);
         /// Advances sphere poses on the supplied device stream and level-set poses on the CPU.
         void launchIntegratePosesHybrid(Real timeStep, cudaStream_t stream);
+#endif
 
         SphereStorage spheres_;
         LevelSetParticleStorage levelSetParticles_;
@@ -420,7 +444,7 @@ namespace fundem
         ExecutionMode executionMode_{ExecutionMode::Cpu}; ///< Mode selected during configuration.
         Vec3 minimumBoundary_{0, 0, 0};
         Vec3 maximumBoundary_{0, 0, 1};
-        cuda::std::array<bool, 3> periodicAxes_{}; ///< Axes using periodic images in the configured domain.
+        FixedArray<bool, 3> periodicAxes_{}; ///< Axes using periodic images in the configured domain.
         Vec3 gravity_{0, 0, -9.81}; ///< World acceleration used by the velocity integrator [m/s²].
         Real timeStep_{1.e-6};
         std::size_t totalSteps_{0};
@@ -432,7 +456,6 @@ namespace fundem
         std::filesystem::path stateInitializationDirectory_{}; ///< Directory of the current fixed model and snapshots.
         bool hasEnteredInitialization_{false}; ///< True from the first entry into initialize(), when execution and output settings are locked.
         std::size_t initializationIndex_{0}; ///< Sequence number of the last successful initialization.
-        bool outputRetryPending_{false}; ///< A completed step still needs output after finalization.
         std::size_t stepIndex_{0};
         Real time_{0};
         SolverState state_{SolverState::Configurating};

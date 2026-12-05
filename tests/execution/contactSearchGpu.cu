@@ -420,7 +420,8 @@ namespace
                     contact.overlap() == 0.25 && contact.effectiveRadius() == 0.5 &&
                     contact.effectiveMass() == (row == 0 ? 2 : 4) &&
                     contact.normal() == (row == 0 ? Vec3::unitY() : Vec3::unitX()) &&
-                    contact.point() == particles.host(row).position(), "mixed world geometry or fixed-pair rule");
+                    contact.point() == (row == 0 ? Vec3{0, -0.125, 0} : Vec3{7.875, 0, 0}),
+                    "mixed world geometry or fixed-pair rule");
         }
     }
 

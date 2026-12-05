@@ -24,10 +24,12 @@ namespace fundem
             const SpatialGridStorage& grid,
             const t_particleStorage& particles,
             const Vec3& domainLength,
-            const cuda::std::array<bool, 3>& periodicAxes)
+            const FixedArray<bool, 3>& periodicAxes)
         {
+#if FUNDEMGAMMA_HAS_CUDA
             cells.invalidateDeviceRows();
             sortedParticles.invalidateDeviceRows();
+#endif
             const Vec3& minimumBoundary = grid.minimumBoundary();
             const int gridLevelCount = grid.gridLevelCount();
             for (int gridLevelIndex = 0; gridLevelIndex < gridLevelCount; ++gridLevelIndex)
@@ -113,7 +115,7 @@ namespace fundem
         SpatialGridStorage& sphereGrid,
         const SphereStorage& spheres,
         const Vec3& domainLength,
-        const cuda::std::array<bool, 3>& periodicAxes)
+        const FixedArray<bool, 3>& periodicAxes)
     {
         launchUpdateParticleGridCellMapping<true>(
             sphereGrid.cells_, sphereGrid.sortedParticles_, sphereGrid.gridLevels_,
@@ -124,7 +126,7 @@ namespace fundem
         SpatialGridStorage& levelSetGrid,
         const LevelSetParticleStorage& levelSetParticles,
         const Vec3& domainLength,
-        const cuda::std::array<bool, 3>& periodicAxes)
+        const FixedArray<bool, 3>& periodicAxes)
     {
         launchUpdateParticleGridCellMapping<true>(
             levelSetGrid.cells_, levelSetGrid.sortedParticles_, levelSetGrid.gridLevels_,

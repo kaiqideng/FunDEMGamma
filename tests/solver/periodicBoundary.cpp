@@ -1,9 +1,11 @@
 /// @file periodicBoundary.cpp
-#include "data/CudaStatus.h"
 #include "geometry/types/myLevelsetGeometry.h"
 #include "solver/Solver.h"
 
+#if FUNDEMGAMMA_HAS_CUDA
+#include "data/CudaStatus.h"
 #include <cuda_runtime_api.h>
+#endif
 
 #include <array>
 #include <chrono>
@@ -47,6 +49,7 @@ namespace
         const fs::path path;
     };
 
+#if FUNDEMGAMMA_HAS_CUDA
     /// Reads the total from the current GPU scan on the stream supplied to the Solver callback.
     int deviceCount(const NeighborRangeStorage& ranges, cudaStream_t stream)
     {
@@ -61,6 +64,7 @@ namespace
         throwOnCudaError(cudaStreamSynchronize(stream));
         return count;
     }
+#endif
 
     enum class Scene
     {
@@ -268,6 +272,7 @@ namespace
             contactCounts_.at(step) = {ss.contactCount(), sl.contactCount(), ll.contactCount()};
         }
 
+#if FUNDEMGAMMA_HAS_CUDA
         void applyExternalLoadsGpu(
             const DeviceParticleStates<SphereStorage>&, const DeviceParticleStates<LevelSetParticleStorage>&,
             const SphereRelatedInteractionStorage& ss, const SphereRelatedInteractionStorage& sl,
@@ -285,6 +290,7 @@ namespace
             contactCounts_.at(step) = {deviceCount(ss.contactRanges(), stream), deviceCount(sl.contactRanges(), stream),
                                        ll.contactCount()};
         }
+#endif
 
         ExecutionMode mode_;
         Scene scene_;

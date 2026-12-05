@@ -5,10 +5,9 @@
 #include "geometry/types/SurfaceNode.h"
 #include "geometry/types/SurfaceTriangle.h"
 #include "math/Constants.h"
+#include "math/FixedArray.h"
 #include "math/Mat3.h"
 #include "math/Vec3.h"
-
-#include <cuda/std/array>
 
 #include <vector>
 
@@ -22,7 +21,7 @@ namespace fundem
         /// Returns the first grid node in the geometry frame [m].
         const Vec3& gridOrigin() const noexcept;
         /// Returns the grid node counts along x, y and z.
-        const cuda::std::array<int, 3>& gridNodeCountsPerAxis() const noexcept;
+        const FixedArray<int, 3>& gridNodeCountsPerAxis() const noexcept;
         /// Returns the physical spacing between adjacent grid nodes [m].
         Real gridSpacing() const noexcept;
         /// Returns the solid volume used to compute particle mass [m³].
@@ -40,7 +39,7 @@ namespace fundem
         /// @param gridOrigin Local position of the first node [m].
         /// @param gridNodeCountsPerAxis Number of grid nodes along x, y and z.
         /// @param gridSpacing Physical distance between adjacent nodes [m].
-        void setGrid(const Vec3& gridOrigin, const cuda::std::array<int, 3>& gridNodeCountsPerAxis, Real gridSpacing) noexcept;
+        void setGrid(const Vec3& gridOrigin, const FixedArray<int, 3>& gridNodeCountsPerAxis, Real gridSpacing) noexcept;
 
         /// Sets the solid volume used to compute mass.
         /// @param volume Solid volume [m³].
@@ -58,7 +57,7 @@ namespace fundem
 
     private:
         Vec3 gridOrigin_{};                               ///< Local position of the first grid node [m].
-        cuda::std::array<int, 3> gridNodeCountsPerAxis_{};       ///< Node counts along x, y and z.
+        FixedArray<int, 3> gridNodeCountsPerAxis_{};       ///< Node counts along x, y and z.
         Real gridSpacing_{};                              ///< Uniform grid spacing [m].
         Real volume_{};                                   ///< Solid volume [m³].
         Mat3 unitDensityInertiaTensor_{};                 ///< Centroidal inertia per unit density [m⁵].

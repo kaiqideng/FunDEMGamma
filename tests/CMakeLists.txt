@@ -34,32 +34,34 @@ foreach(test_source IN ITEMS
     fundemgamma_add_test("${test_source}" CPU)
 endforeach()
 
-foreach(test_source IN ITEMS
-    data/storageGpu.cu
-    execution/bondFractureThresholdGpu.cu
-    execution/bondFunctionsGpu.cu
-    execution/contactDetectionGpu.cu
-    execution/contactFunctionsGpu.cu
-    execution/contactSearchGpu.cu
-    execution/interactionForceAssemblyGpu.cu
-    execution/levelSetSearchBoundsGpu.cu
-    execution/motionIntegrationGpu.cu
-    geometry/geometryGpu.cu
-    geometry/geometryStorageGpu.cu
-    interaction/bondGpu.cu
-    interaction/contactGpu.cu
-    interaction/contactHistoryGpu.cu
-    interaction/interactionStorageGpu.cu
-    interaction/neighborRangeGpu.cu
-    material/bondMaterialGpu.cu
-    material/contactMaterialGpu.cu
-    material/particleMaterialGpu.cu
-    math/mathGpu.cu
-    particle/particleGpu.cu
-    spatialGrid/spatialGridGpu.cu
-)
-    fundemgamma_add_test("${test_source}" GPU)
-endforeach()
+if(FUNDEMGAMMA_ENABLE_CUDA)
+    foreach(test_source IN ITEMS
+        data/storageGpu.cu
+        execution/bondFractureThresholdGpu.cu
+        execution/bondFunctionsGpu.cu
+        execution/contactDetectionGpu.cu
+        execution/contactFunctionsGpu.cu
+        execution/contactSearchGpu.cu
+        execution/interactionForceAssemblyGpu.cu
+        execution/levelSetSearchBoundsGpu.cu
+        execution/motionIntegrationGpu.cu
+        geometry/geometryGpu.cu
+        geometry/geometryStorageGpu.cu
+        interaction/bondGpu.cu
+        interaction/contactGpu.cu
+        interaction/contactHistoryGpu.cu
+        interaction/interactionStorageGpu.cu
+        interaction/neighborRangeGpu.cu
+        material/bondMaterialGpu.cu
+        material/contactMaterialGpu.cu
+        material/particleMaterialGpu.cu
+        math/mathGpu.cu
+        particle/particleGpu.cu
+        spatialGrid/spatialGridGpu.cu
+    )
+        fundemgamma_add_test("${test_source}" GPU)
+    endforeach()
+endif()
 
 set_target_properties(solver PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS NO)
 
@@ -70,9 +72,11 @@ foreach(test_name IN ITEMS periodicBoundary periodicContactHistory)
     target_compile_options("${test_name}" PRIVATE -UNDEBUG)
     add_test(NAME "${test_name}Cpu" COMMAND "${test_name}" cpu)
     set_tests_properties("${test_name}Cpu" PROPERTIES LABELS CPU)
-    add_test(NAME "${test_name}Gpu" COMMAND "${test_name}" gpu)
-    add_test(NAME "${test_name}Hybrid" COMMAND "${test_name}" hybrid)
-    set_tests_properties("${test_name}Gpu" "${test_name}Hybrid" PROPERTIES LABELS GPU)
+    if(FUNDEMGAMMA_ENABLE_CUDA)
+        add_test(NAME "${test_name}Gpu" COMMAND "${test_name}" gpu)
+        add_test(NAME "${test_name}Hybrid" COMMAND "${test_name}" hybrid)
+        set_tests_properties("${test_name}Gpu" "${test_name}Hybrid" PROPERTIES LABELS GPU)
+    endif()
 endforeach()
 
 if(TARGET FunDEMGamma::output)
@@ -81,7 +85,9 @@ if(TARGET FunDEMGamma::output)
 
     add_test(NAME solverOutputCpu COMMAND solver cpu)
     set_tests_properties(solverOutputCpu PROPERTIES LABELS CPU)
-    add_test(NAME solverOutputGpu COMMAND solver gpu)
-    add_test(NAME solverOutputHybrid COMMAND solver hybrid)
-    set_tests_properties(solverOutputGpu solverOutputHybrid PROPERTIES LABELS GPU)
+    if(FUNDEMGAMMA_ENABLE_CUDA)
+        add_test(NAME solverOutputGpu COMMAND solver gpu)
+        add_test(NAME solverOutputHybrid COMMAND solver hybrid)
+        set_tests_properties(solverOutputGpu solverOutputHybrid PROPERTIES LABELS GPU)
+    endif()
 endif()

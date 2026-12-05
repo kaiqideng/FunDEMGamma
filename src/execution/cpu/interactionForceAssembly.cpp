@@ -91,7 +91,7 @@ namespace fundem
             const LinearContactMaterialStorage& contactMaterials,
             const Vec3& minimumBoundary,
             const Vec3& domainLength,
-            const cuda::std::array<bool, 3>& periodicAxes,
+            const FixedArray<bool, 3>& periodicAxes,
             Real timeStep)
         {
             const bool usesPeriodicBoundaries = periodicAxes[0] || periodicAxes[1] || periodicAxes[2];
@@ -133,7 +133,7 @@ namespace fundem
                 Vec3 slaveContactPosition = slave.position();
                 if (usesPeriodicBoundaries)
                 {
-                    cuda::std::array<int, 3> slaveImageIndex;
+                    FixedArray<int, 3> slaveImageIndex;
                     slaveContactPosition = computePeriodicSlavePosition(
                         slaveImageIndex, master.position(), slave.position(),
                         minimumBoundary, domainLength, periodicAxes);
@@ -315,7 +315,7 @@ namespace fundem
         const BondMaterialStorage& bondMaterials,
         const Vec3& minimumBoundary,
         const Vec3& domainLength,
-        const cuda::std::array<bool, 3>& periodicAxes,
+        const FixedArray<bool, 3>& periodicAxes,
         Real timeStep)
     {
         launchAssembleSphereRelatedContacts(
@@ -349,7 +349,7 @@ namespace fundem
         const BondMaterialStorage& bondMaterials,
         const Vec3& minimumBoundary,
         const Vec3& domainLength,
-        const cuda::std::array<bool, 3>& periodicAxes,
+        const FixedArray<bool, 3>& periodicAxes,
         Real timeStep)
     {
         launchAssembleSphereRelatedContacts(
@@ -379,7 +379,7 @@ namespace fundem
         const BondMaterialStorage& bondMaterials,
         const Vec3& minimumBoundary,
         const Vec3& domainLength,
-        const cuda::std::array<bool, 3>& periodicAxes,
+        const FixedArray<bool, 3>& periodicAxes,
         Real timeStep)
     {
         const bool usesPeriodicBoundaries = periodicAxes[0] || periodicAxes[1] || periodicAxes[2];
@@ -410,7 +410,7 @@ namespace fundem
             Vec3 slaveContactPosition = slave.position();
             if (usesPeriodicBoundaries)
             {
-                cuda::std::array<int, 3> slaveImageIndex;
+                FixedArray<int, 3> slaveImageIndex;
                 slaveContactPosition = computePeriodicSlavePosition(
                     slaveImageIndex, master.position(), slave.position(), minimumBoundary, domainLength, periodicAxes);
             }

@@ -1,1 +1,3 @@
 add_subdirectory(sphereBounce)
+add_subdirectory(bondCantilever)
+add_subdirectory(externalComparison)

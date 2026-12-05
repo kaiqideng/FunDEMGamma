@@ -2,13 +2,12 @@
 #pragma once
 
 #include "interaction/storage/LevelSetInteractionStorage.h"
+#include "math/FixedArray.h"
 #include "interaction/storage/SphereRelatedInteractionStorage.h"
 #include "material/storage/BondMaterialStorage.h"
 #include "material/storage/LevelSetContactMaterialStorage.h"
 #include "material/storage/LinearContactMaterialStorage.h"
 #include "material/storage/ParticleMaterialStorage.h"
-
-#include <cuda/std/array>
 
 namespace fundem
 {
@@ -44,7 +43,7 @@ namespace fundem
         const BondMaterialStorage& bondMaterials,
         const Vec3& minimumBoundary,
         const Vec3& domainLength,
-        const cuda::std::array<bool, 3>& periodicAxes,
+        const FixedArray<bool, 3>& periodicAxes,
         Real timeStep);
 
     /// Evaluates mixed contacts and bonds and adds their current loads to the spheres and level-set particles.
@@ -74,7 +73,7 @@ namespace fundem
         const BondMaterialStorage& bondMaterials,
         const Vec3& minimumBoundary,
         const Vec3& domainLength,
-        const cuda::std::array<bool, 3>& periodicAxes,
+        const FixedArray<bool, 3>& periodicAxes,
         Real timeStep);
 
     /// Evaluates nodal contacts and particle bonds and adds their current loads to both level-set particles.
@@ -99,6 +98,6 @@ namespace fundem
         const BondMaterialStorage& bondMaterials,
         const Vec3& minimumBoundary,
         const Vec3& domainLength,
-        const cuda::std::array<bool, 3>& periodicAxes,
+        const FixedArray<bool, 3>& periodicAxes,
         Real timeStep);
 } // namespace fundem

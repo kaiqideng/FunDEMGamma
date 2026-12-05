@@ -1,0 +1,38 @@
+# LAMMPS and PFC benchmark comparison
+
+This suite reproduces the 35 registered LAMMPS and three registered PFC cases from FunDEMBeta. It runs each FunDEMGamma scene on one CPU thread at the source time step and at half that time step, with the same physical duration. The PFC sweep covers all 16 damping ratios for the Md = 0 row. The two singled-out damping ratios are also run as separate fixtures.
+
+FunDEMBeta's initial particle states, material-pair coefficients, gravitational loading and wall grid sampling are carried over. The compatibility mapping evaluates the source harmonic restitution at the material pair, where FunDEMGamma stores damping. Wall sampling uses FunDEMGamma's level-set storage, and all trajectories are evaluated using the regular FunDEMGamma Solver loop. The drag fixture uses the Solver's external-load callback.
+
+Each LAMMPS trajectory is sampled at every integration step. The PFC traces have a fixed 0.1 ms sampling interval at both integration step sizes. The callback finishes the velocity-Verlet kick on its sample copies because integration finishes the second kick after the callback returns. Saved pointwise discrepancies, original physical acceptance criteria and the half-step comparison are tracked separately.
+
+The LAMMPS comparisons use the saved reference observations and original acceptance rules retained with the FunDEMBeta cases. The [LAMMPS granular model documentation](https://docs.lammps.org/pair_granular.html) describes the relevant model conventions. PFC restitution uses the [Itasca PFC 7.0 Md = 0 reference](https://docs.itascacg.com/pfc700/pfc/docproject/source/manual/examples/verification/linear_contact_model/cmlinear_restitution.html). These are FunDEMGamma calculations against reference evidence from the two comparison engines.
+
+## Reproduction
+
+Run from the FunDEMGamma source root. This example assumes the FunDEMBeta checkout is its sibling. The output directory must be new. The terminal should have Gnuplot for vector and 600 dpi process figures and Python with ReportLab and pypdf for the PDF report and figure atlas.
+
+~~~sh
+build_dir=../.build/FunDEMGamma/external-comparison-release
+cmake -S . -B "$build_dir" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+  -DFUNDEMGAMMA_BUILD_VALIDATIONS=ON
+cmake --build "$build_dir" --target externalComparison --parallel
+
+run_dir="$(mktemp -d /tmp/fundem-external-XXXXXX)/runs"
+python3 validation/externalComparison/runCampaign.py \
+  "$build_dir/validation/externalComparison/externalComparison" "$run_dir"
+python3 validation/externalComparison/pfcMetrics.py "$run_dir"
+python3 validation/externalComparison/writeProvenance.py \
+  "$run_dir" --build-dir "$build_dir" --beta-root ../FunDEMBeta
+python3 validation/externalComparison/report/evaluateComparison.py \
+  --run "$run_dir" --beta ../FunDEMBeta --output "$run_dir/publication"
+python3 validation/externalComparison/report/buildReport.py "$run_dir/publication"
+~~~
+
+The run manifest lists the individual durations and execution status. Each case directory retains its trajectory, contact samples, original numerical checks and completion summary. Each fixture is defined in `cases/<case-id>/<case-id>.cpp`. The publication folder contains the synthesis report, one short report per fixture in `case-reports/`, the comparison and checkpoint error tables, and vector PDF and 600 dpi PNG process figures. Process figures show the physical response, and the error measures are reported in tables. The source and reference manifests identify the exact build inputs and the retained comparisons.
+
+## Results
+
+With the sphere–level-set contact point placed at the midpoint of the penetration segment, all 76 FunDEMGamma simulations completed. All 35 LAMMPS cases pass the original declared physical criteria at both integration steps. The nominal-step endpoint velocity errors for the Mindlin sliding-to-rolling cases with friction coefficients of 0.4 and 0.2 are 0.6532% and 0.6547%, respectively. Both are within the 1% criterion and change by less than 0.000002 percentage points when the step is halved.
+
+The PFC Md = 0 cases pass all 36 first-apex restitution comparisons and all 12 supplementary late-time equilibrium checks. The greatest absolute first-apex restitution differences at the nominal and refined steps are 0.008267 and 0.007996, respectively. Both occur at a critical damping ratio of 0.8.

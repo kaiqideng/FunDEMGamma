@@ -1,7 +1,10 @@
 /// @file Solver.cpp
 #include "Solver.h"
 
+#if FUNDEMGAMMA_HAS_CUDA
 #include "data/CudaStatus.h"
+#include <cuda_runtime_api.h>
+#endif
 #include "execution/sharedCore/periodicBoundary.h"
 #if defined(FUNDEMGAMMA_SOLVER_HAS_HDF5)
 #include "data/StateOutput.h"
@@ -12,7 +15,6 @@
 #include <utility>
 #endif
 
-#include <cuda_runtime_api.h>
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -26,6 +28,8 @@ namespace fundem
 {
     namespace
     {
+        constexpr const char* k_axisNames[] = {"X", "Y", "Z"};
+
         /// Bounds the reach of all eligible periodic pairs using the existing grid-level radii [m].
         Real computePeriodicPairSearchReach(const SpatialGridStorage& masterGrid, const SpatialGridStorage& slaveGrid)
         {
@@ -168,7 +172,7 @@ namespace fundem
 
     void Solver::addSteps(std::size_t stepCount)
     {
-        if (state_ != SolverState::Configurating && state_ != SolverState::OutputPending)
+        if (state_ != SolverState::Configurating)
         {
             throw std::logic_error("Solver settings are locked until finalize().");
         }
@@ -197,6 +201,7 @@ namespace fundem
 
     void Solver::setExecutionGpu(int gpuDeviceId)
     {
+#if FUNDEMGAMMA_HAS_CUDA
         if (hasEnteredInitialization_)
         {
             throw std::logic_error("Execution settings are locked after the first call to initialize().");
@@ -216,10 +221,15 @@ namespace fundem
         omp_set_num_threads(1);
 #endif
         executionMode_ = ExecutionMode::Gpu;
+#else
+        (void)gpuDeviceId;
+        throw std::logic_error("GPU execution requires a FunDEMGamma build with CUDA support.");
+#endif
     }
 
     void Solver::setExecutionHybrid(int cpuThreadCount, int gpuDeviceId)
     {
+#if FUNDEMGAMMA_HAS_CUDA
         if (hasEnteredInitialization_)
         {
             throw std::logic_error("Execution settings are locked after the first call to initialize().");
@@ -243,6 +253,11 @@ namespace fundem
         omp_set_num_threads(cpuThreadCount);
 #endif
         executionMode_ = ExecutionMode::Hybrid;
+#else
+        (void)cpuThreadCount;
+        (void)gpuDeviceId;
+        throw std::logic_error("Hybrid execution requires a FunDEMGamma build with CUDA support.");
+#endif
     }
 
     void Solver::setDomain(const Vec3& minimumBoundary, const Vec3& maximumBoundary)
@@ -280,7 +295,7 @@ namespace fundem
         {
             throw std::logic_error("Solver settings are locked until finalize().");
         }
-        const cuda::std::array<bool, 3> periodicAxes{periodicX, periodicY, periodicZ};
+        const FixedArray<bool, 3> periodicAxes{periodicX, periodicY, periodicZ};
         if (periodicAxes_ == periodicAxes)
         {
             return;
@@ -366,6 +381,46 @@ namespace fundem
         animationOutputFields_ = AnimationOutputFields{extraFields};
     }
 
+    void Solver::validatePeriodicDomainLengths() const
+    {
+        if (!hasPeriodicAxes(periodicAxes_))
+        {
+            return;
+        }
+        const Vec3 domainLength = maximumBoundary_ - minimumBoundary_;
+        for (std::size_t axis = 0; axis < Vec3::size(); ++axis)
+        {
+            if (periodicAxes_[axis] && (!isFinite(domainLength[axis]) || domainLength[axis] <= 0))
+            {
+                throw std::invalid_argument(
+                    std::string("Periodic domain length must be positive and finite on axis ") +
+                    k_axisNames[axis]);
+            }
+        }
+    }
+
+    void Solver::validatePeriodicContactSearchReach() const
+    {
+        if (!hasPeriodicAxes(periodicAxes_))
+        {
+            return;
+        }
+        const Vec3 domainLength = maximumBoundary_ - minimumBoundary_;
+        const Real periodicPairReach = std::max({
+            computePeriodicPairSearchReach(sphereGrid_, sphereGrid_),
+            computePeriodicPairSearchReach(sphereGrid_, levelSetGrid_),
+            computePeriodicPairSearchReach(levelSetGrid_, levelSetGrid_)});
+        for (std::size_t axis = 0; axis < Vec3::size(); ++axis)
+        {
+            if (periodicAxes_[axis] && periodicPairReach >= 0.5 * domainLength[axis])
+            {
+                throw std::invalid_argument(
+                    std::string("Contact search reach must be less than half the period on axis ") +
+                    k_axisNames[axis]);
+            }
+        }
+    }
+
     void Solver::initialize()
     {
         if (state_ != SolverState::Configurating)
@@ -376,45 +431,17 @@ namespace fundem
 
         try
         {
-            const bool usesPeriodicBoundary = hasPeriodicAxes(periodicAxes_);
-            const Vec3 domainLength = maximumBoundary_ - minimumBoundary_;
-            constexpr const char* k_axisNames[] = {"X", "Y", "Z"};
-            if (usesPeriodicBoundary)
-            {
-                for (std::size_t axis = 0; axis < Vec3::size(); ++axis)
-                {
-                    if (periodicAxes_[axis] && (!isFinite(domainLength[axis]) || domainLength[axis] <= 0))
-                    {
-                        throw std::invalid_argument(
-                            std::string("Periodic domain length must be positive and finite on axis ") +
-                            k_axisNames[axis]);
-                    }
-                }
-            }
+            validatePeriodicDomainLengths();
             linearContactMaterials_.ensureParticleMaterialCount(particleMaterials_.size());
             levelSetContactMaterials_.ensureParticleMaterialCount(particleMaterials_.size());
             sphereGrid_.build(spheres_, minimumBoundary_, maximumBoundary_);
             levelSetGrid_.build(levelSetParticles_, geometries_, minimumBoundary_, maximumBoundary_);
-            if (usesPeriodicBoundary)
-            {
-                const Real periodicPairReach = std::max({
-                    computePeriodicPairSearchReach(sphereGrid_, sphereGrid_),
-                    computePeriodicPairSearchReach(sphereGrid_, levelSetGrid_),
-                    computePeriodicPairSearchReach(levelSetGrid_, levelSetGrid_)});
-                for (std::size_t axis = 0; axis < Vec3::size(); ++axis)
-                {
-                    if (periodicAxes_[axis] && periodicPairReach >= 0.5 * domainLength[axis])
-                    {
-                        throw std::invalid_argument(
-                            std::string("Contact search reach must be less than half the period on axis ") +
-                            k_axisNames[axis]);
-                    }
-                }
-            }
+            validatePeriodicContactSearchReach();
             sphereSphereInteractions_.build(spheres_);
             sphereLevelSetInteractions_.build(spheres_);
             levelSetLevelSetInteractions_.build(levelSetParticles_, geometries_);
 
+#if FUNDEMGAMMA_HAS_CUDA
             const cudaStream_t stream = cudaStreamPerThread;
             switch (executionMode_)
             {
@@ -446,16 +473,10 @@ namespace fundem
                 sphereLevelSetInteractions_.upload(stream);
                 break;
             }
+#endif
 
             std::size_t initializationIndex = initializationIndex_ + 1;
 #if defined(FUNDEMGAMMA_SOLVER_HAS_HDF5)
-            const auto animationDirectory = std::filesystem::path(outputDirectory_) / "animation";
-            if (initializationIndex_ == 0)
-            {
-                std::filesystem::remove_all(animationDirectory);
-            }
-            writeGeometryLibrary(animationDirectory / "geometry.vtkhdf", geometries_);
-
             const auto stateDirectory = std::filesystem::path(outputDirectory_) / "state";
             std::filesystem::path initializationDirectory;
             while (true)
@@ -500,6 +521,7 @@ namespace fundem
             throw std::logic_error("Solver::finalize() requires SolverState::Finalizing.");
         }
 
+#if FUNDEMGAMMA_HAS_CUDA
         try
         {
             const cudaStream_t stream = cudaStreamPerThread;
@@ -520,87 +542,78 @@ namespace fundem
                 sphereLevelSetInteractions_.download(stream);
                 break;
             }
-            state_ = outputRetryPending_ ? SolverState::OutputPending : SolverState::Configurating;
         }
         catch (...)
         {
             state_ = SolverState::Finalizing;
             throw;
         }
+#endif
+        state_ = SolverState::Configurating;
     }
 
     void Solver::run()
     {
-        if (state_ == SolverState::Configurating && stepIndex_ >= totalSteps_)
+        if (state_ != SolverState::Stepping && stepIndex_ >= totalSteps_)
         {
             return;
         }
-        const bool retryingOutput = state_ == SolverState::OutputPending;
-        if (!retryingOutput)
+        const std::size_t previousInitializationIndex = initializationIndex_;
+        initialize();
+        initializeParticleLoads();
+        // A resumed run advances before output, even if the previous run stopped at step zero.
+        if (previousInitializationIndex != 0)
         {
-            initialize();
-            initializeParticleLoads();
+            step();
         }
 
-        bool completedStepPending = retryingOutput || stepIndex_ == 0;
-        while (completedStepPending || stepIndex_ < totalSteps_)
-        {
-            if (!completedStepPending)
-            {
-                step();
-            }
-            completedStepPending = false;
-
 #if defined(FUNDEMGAMMA_SOLVER_HAS_HDF5)
-            // The output intervals have positive defaults and their setters enforce positive values.
+        const std::size_t firstCompletedStep = stepIndex_;
+#endif
+        while (true)
+        {
+#if defined(FUNDEMGAMMA_SOLVER_HAS_HDF5)
             const bool stateOutputDue = stepIndex_ % stateOutputIntervalSteps_ == 0;
             const bool animationOutputDue = stepIndex_ % animationOutputIntervalSteps_ == 0;
 
             try
             {
-                bool animationCanReuseHostRows = false;
+                if (stepIndex_ == 0)
+                {
+                    std::filesystem::remove_all(std::filesystem::path(outputDirectory_) / "animation");
+                }
+#if FUNDEMGAMMA_HAS_CUDA
+                if ((stateOutputDue || animationOutputDue) && executionMode_ != ExecutionMode::Cpu)
+                {
+                    const cudaStream_t stream = cudaStreamPerThread;
+                    spheres_.download(stream);
+                    sphereSphereInteractions_.contactRanges().download(stream);
+                    sphereSphereInteractions_.contacts().download(stream);
+                    sphereSphereInteractions_.bonds().download(stream);
+                    sphereLevelSetInteractions_.contactRanges().download(stream);
+                    sphereLevelSetInteractions_.contacts().download(stream);
+                    sphereLevelSetInteractions_.bonds().download(stream);
+                    if (executionMode_ == ExecutionMode::Gpu)
+                    {
+                        levelSetParticles_.download(stream);
+                        levelSetLevelSetInteractions_.nodeContactRanges().download(stream);
+                        levelSetLevelSetInteractions_.contacts().download(stream);
+                        levelSetLevelSetInteractions_.bonds().download(stream);
+                    }
+                }
+#endif
+
                 if (stateOutputDue)
                 {
-                    if (animationOutputDue && state_ == SolverState::Stepping &&
-                        executionMode_ != ExecutionMode::Cpu)
-                    {
-                        std::ostringstream directoryName;
-                        directoryName << "step_" << std::setfill('0') << std::setw(12) << stepIndex_;
-                        // Writing an existing snapshot skips its download.
-                        animationCanReuseHostRows =
-                            !std::filesystem::exists(stateInitializationDirectory_ / directoryName.str());
-                    }
                     writeState();
                 }
-
                 if (animationOutputDue)
                 {
-                    if (animationCanReuseHostRows)
-                    {
-                        std::ostringstream frameName;
-                        frameName << "frame_step_" << std::setfill('0') << std::setw(12) << stepIndex_ << ".vtkhdf";
-                        const auto framePath = std::filesystem::path(outputDirectory_) / "animation" / frameName.str();
-                        if (!std::filesystem::exists(framePath))
-                        {
-                            fundem::writeAnimationFrame(
-                                framePath, spheres_, levelSetParticles_, sphereSphereInteractions_,
-                                sphereLevelSetInteractions_, levelSetLevelSetInteractions_, stepIndex_, time_,
-                                timeStep_, animationOutputFields_);
-                        }
-                    }
-                    else
-                    {
-                        writeAnimationFrame();
-                    }
+                    writeAnimationFrame(firstCompletedStep);
                 }
             }
             catch (...)
             {
-                if (state_ == SolverState::OutputPending)
-                {
-                    throw;
-                }
-                outputRetryPending_ = true;
                 state_ = SolverState::Finalizing;
                 std::string finalizationError;
                 try
@@ -618,18 +631,12 @@ namespace fundem
                 }
                 throw;
             }
-
-            if (state_ == SolverState::OutputPending)
-            {
-                outputRetryPending_ = false;
-                if (stepIndex_ >= totalSteps_)
-                {
-                    state_ = SolverState::Configurating;
-                    return;
-                }
-                state_ = SolverState::Stepping;
-            }
 #endif
+            if (stepIndex_ >= totalSteps_)
+            {
+                break;
+            }
+            step();
         }
 
         state_ = SolverState::Finalizing;
@@ -646,12 +653,13 @@ namespace fundem
         const Real halfTimeStep = 0.5 * timeStep_;
         const std::size_t previousStep = stepIndex_;
         const Real previousTime = time_;
+#if FUNDEMGAMMA_HAS_CUDA
         const cudaStream_t stream = cudaStreamPerThread;
+#endif
         try
         {
-            switch (executionMode_)
+            if (executionMode_ == ExecutionMode::Cpu)
             {
-            case ExecutionMode::Cpu:
                 launchIntegrateVelocitiesCpu(halfTimeStep);
                 launchIntegratePosesCpu(timeStep_);
                 ++stepIndex_;
@@ -659,8 +667,10 @@ namespace fundem
                 updateParticleGridCellMappingsCpu();
                 updateParticleLoadsCpu(timeStep_);
                 launchIntegrateVelocitiesCpu(halfTimeStep);
-                break;
-            case ExecutionMode::Gpu:
+            }
+#if FUNDEMGAMMA_HAS_CUDA
+            else if (executionMode_ == ExecutionMode::Gpu)
+            {
                 launchIntegrateVelocitiesGpu(halfTimeStep, stream);
                 launchIntegratePosesGpu(timeStep_, stream);
                 ++stepIndex_;
@@ -668,8 +678,9 @@ namespace fundem
                 updateParticleGridCellMappingsGpu(stream);
                 updateParticleLoadsGpu(timeStep_, stream);
                 launchIntegrateVelocitiesGpu(halfTimeStep, stream);
-                break;
-            case ExecutionMode::Hybrid:
+            }
+            else if (executionMode_ == ExecutionMode::Hybrid)
+            {
                 launchIntegrateVelocitiesHybrid(halfTimeStep, stream);
                 launchIntegratePosesHybrid(timeStep_, stream);
                 ++stepIndex_;
@@ -677,20 +688,22 @@ namespace fundem
                 updateParticleGridCellMappingsHybrid(stream);
                 updateParticleLoadsHybrid(timeStep_, stream);
                 launchIntegrateVelocitiesHybrid(halfTimeStep, stream);
-                break;
             }
 
             if (executionMode_ != ExecutionMode::Cpu)
             {
                 throwOnCudaError(cudaStreamSynchronize(stream));
             }
+#endif
         }
         catch (...)
         {
+#if FUNDEMGAMMA_HAS_CUDA
             if (executionMode_ != ExecutionMode::Cpu)
             {
                 cudaStreamSynchronize(stream);
             }
+#endif
             stepIndex_ = previousStep;
             time_ = previousTime;
             throw;
@@ -713,25 +726,6 @@ namespace fundem
             return;
         }
 
-        if (state_ == SolverState::Stepping && executionMode_ != ExecutionMode::Cpu)
-        {
-            const cudaStream_t stream = cudaStreamPerThread;
-            spheres_.download(stream);
-            sphereSphereInteractions_.contactRanges().download(stream);
-            sphereSphereInteractions_.contacts().download(stream);
-            sphereSphereInteractions_.bonds().download(stream);
-            sphereLevelSetInteractions_.contactRanges().download(stream);
-            sphereLevelSetInteractions_.contacts().download(stream);
-            sphereLevelSetInteractions_.bonds().download(stream);
-            if (executionMode_ == ExecutionMode::Gpu)
-            {
-                levelSetParticles_.download(stream);
-                levelSetLevelSetInteractions_.nodeContactRanges().download(stream);
-                levelSetLevelSetInteractions_.contacts().download(stream);
-                levelSetLevelSetInteractions_.bonds().download(stream);
-            }
-        }
-
         writeStateSnapshot(
             stepDirectory, spheres_, levelSetParticles_, sphereSphereInteractions_, sphereLevelSetInteractions_,
             levelSetLevelSetInteractions_, stepIndex_, time_, timeStep_);
@@ -740,7 +734,7 @@ namespace fundem
 #endif
     }
 
-    void Solver::writeAnimationFrame()
+    void Solver::writeAnimationFrame(std::size_t firstCompletedStep)
     {
 #if defined(FUNDEMGAMMA_SOLVER_HAS_HDF5)
         if (initializationIndex_ == 0)
@@ -749,6 +743,11 @@ namespace fundem
         }
 
         const auto animationDirectory = std::filesystem::path(outputDirectory_) / "animation";
+        if (stepIndex_ - firstCompletedStep < animationOutputIntervalSteps_)
+        {
+            writeGeometryLibrary(animationDirectory / "geometry.vtkhdf", geometries_);
+        }
+
         std::ostringstream frameName;
         frameName << "frame_step_" << std::setfill('0') << std::setw(12) << stepIndex_ << ".vtkhdf";
         const auto framePath = animationDirectory / frameName.str();
@@ -757,65 +756,53 @@ namespace fundem
             return;
         }
 
-        if (state_ == SolverState::Stepping && executionMode_ != ExecutionMode::Cpu)
-        {
-            const cudaStream_t stream = cudaStreamPerThread;
-            spheres_.download(stream);
-            sphereSphereInteractions_.contactRanges().download(stream);
-            sphereSphereInteractions_.contacts().download(stream);
-            sphereSphereInteractions_.bonds().download(stream);
-            sphereLevelSetInteractions_.contactRanges().download(stream);
-            sphereLevelSetInteractions_.contacts().download(stream);
-            sphereLevelSetInteractions_.bonds().download(stream);
-            if (executionMode_ == ExecutionMode::Gpu)
-            {
-                levelSetParticles_.download(stream);
-                levelSetLevelSetInteractions_.nodeContactRanges().download(stream);
-                levelSetLevelSetInteractions_.contacts().download(stream);
-                levelSetLevelSetInteractions_.bonds().download(stream);
-            }
-        }
-
         fundem::writeAnimationFrame(
             framePath, spheres_, levelSetParticles_, sphereSphereInteractions_, sphereLevelSetInteractions_,
             levelSetLevelSetInteractions_, stepIndex_, time_, timeStep_, animationOutputFields_);
 #else
+        (void)firstCompletedStep;
         throw std::logic_error("Solver::writeAnimationFrame() requires HDF5 output support.");
 #endif
     }
 
     void Solver::initializeParticleLoads()
     {
+#if FUNDEMGAMMA_HAS_CUDA
         const cudaStream_t stream = cudaStreamPerThread;
+#endif
         try
         {
-            switch (executionMode_)
+            if (executionMode_ == ExecutionMode::Cpu)
             {
-            case ExecutionMode::Cpu:
                 updateParticleGridCellMappingsCpu();
                 updateParticleLoadsCpu(0);
-                break;
-            case ExecutionMode::Gpu:
+            }
+#if FUNDEMGAMMA_HAS_CUDA
+            else if (executionMode_ == ExecutionMode::Gpu)
+            {
                 updateParticleGridCellMappingsGpu(stream);
                 updateParticleLoadsGpu(0, stream);
-                break;
-            case ExecutionMode::Hybrid:
+            }
+            else if (executionMode_ == ExecutionMode::Hybrid)
+            {
                 updateParticleGridCellMappingsHybrid(stream);
                 updateParticleLoadsHybrid(0, stream);
-                break;
             }
 
             if (executionMode_ != ExecutionMode::Cpu)
             {
                 throwOnCudaError(cudaStreamSynchronize(stream));
             }
+#endif
         }
         catch (...)
         {
+#if FUNDEMGAMMA_HAS_CUDA
             if (executionMode_ != ExecutionMode::Cpu)
             {
                 cudaStreamSynchronize(stream);
             }
+#endif
             throw;
         }
     }
@@ -827,6 +814,7 @@ namespace fundem
     {
     }
 
+#if FUNDEMGAMMA_HAS_CUDA
     void Solver::applyPrescribedMotionGpu(
         const DeviceParticleMotion<SphereStorage>&,
         const DeviceParticleMotion<LevelSetParticleStorage>&,
@@ -855,6 +843,7 @@ namespace fundem
         cudaStream_t)
     {
     }
+#endif
 
     void Solver::applyExternalLoadsCpu(
         const HostParticleStates<Sphere>&,
@@ -866,6 +855,7 @@ namespace fundem
     {
     }
 
+#if FUNDEMGAMMA_HAS_CUDA
     void Solver::applyExternalLoadsHybrid(
         const DeviceParticleStates<SphereStorage>& sphereStates,
         const HostParticleStates<LevelSetParticle>& levelSetParticleStates,
@@ -882,4 +872,5 @@ namespace fundem
             sphereStates, DeviceParticleStates<LevelSetParticleStorage>{}, sphereSphereInteractions,
             sphereLevelSetInteractions, levelSetLevelSetInteractions_, evaluationStep, stream);
     }
+#endif
 } // namespace fundem

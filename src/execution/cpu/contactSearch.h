@@ -2,12 +2,11 @@
 #pragma once
 
 #include "geometry/storage/GeometryStorage.h"
+#include "math/FixedArray.h"
 #include "interaction/storage/LevelSetInteractionStorage.h"
 #include "interaction/storage/SphereRelatedInteractionStorage.h"
 #include "math/Indexing.h"
 #include "spatialGrid/storage/SpatialGridStorage.h"
-
-#include <cuda/std/array>
 
 #include <algorithm>
 #include <array>
@@ -29,7 +28,7 @@ namespace fundem
         const SphereStorage& spheres,
         const SpatialGridStorage& sphereGrid,
         const Vec3& domainLength,
-        const cuda::std::array<bool, 3>& periodicAxes);
+        const FixedArray<bool, 3>& periodicAxes);
 
     /// Samples each sphere center against candidate host level sets, with the sphere as master.
     /// @param[in,out] interactions Separate host sphere-to-level-set batch with one range per sphere.
@@ -49,7 +48,7 @@ namespace fundem
         const GeometryStorage& geometries,
         const SpatialGridStorage& levelSetGrid,
         const Vec3& domainLength,
-        const cuda::std::array<bool, 3>& periodicAxes);
+        const FixedArray<bool, 3>& periodicAxes);
 
     /// Finds host particle candidates and samples each master's nodes against the candidate distance fields.
     /// @param[in,out] interactions Host batch built for the current particle-to-geometry bindings.
@@ -67,7 +66,7 @@ namespace fundem
         const GeometryStorage& geometries,
         const SpatialGridStorage& levelSetGrid,
         const Vec3& domainLength,
-        const cuda::std::array<bool, 3>& periodicAxes);
+        const FixedArray<bool, 3>& periodicAxes);
 
     /// Returns the first grid level to query for a mobile particle in its own grid, using its physical bounding radius.
     int findParticleSearchGridLevel(const SpatialGridStorage& grid, Real particleRadius);

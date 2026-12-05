@@ -2,8 +2,7 @@
 #pragma once
 
 #include "spatialGrid/storage/SpatialGridStorage.h"
-
-#include <cuda/std/array>
+#include "math/FixedArray.h"
 
 namespace fundem
 {
@@ -24,7 +23,7 @@ namespace fundem
         SpatialGridStorage& sphereGrid,
         const SphereStorage& spheres,
         const Vec3& domainLength,
-        const cuda::std::array<bool, 3>& periodicAxes);
+        const FixedArray<bool, 3>& periodicAxes);
 
     /// Maps host level-set particle positions after wrapping the enabled axes into the domain.
     /// Particle positions are unchanged. Other axes use the ordinary boundary-cell mapping.
@@ -32,5 +31,5 @@ namespace fundem
         SpatialGridStorage& levelSetGrid,
         const LevelSetParticleStorage& levelSetParticles,
         const Vec3& domainLength,
-        const cuda::std::array<bool, 3>& periodicAxes);
+        const FixedArray<bool, 3>& periodicAxes);
 } // namespace fundem

@@ -95,6 +95,7 @@ namespace fundem
         }
     } // namespace
 
+#if FUNDEMGAMMA_HAS_CUDA
     void SpatialGridStorage::upload(cudaStream_t stream)
     {
         cells_.upload(stream);
@@ -105,6 +106,7 @@ namespace fundem
         }
         particleIndicesByGridLevel_.upload(stream);
     }
+#endif
 
     const GridCellStorage& SpatialGridStorage::cells() const noexcept
     {
@@ -208,6 +210,7 @@ namespace fundem
         return gridLevel.cellRowBegin + static_cast<int>(occupiedCellsEnd - firstGridCell);
     }
 
+#if FUNDEMGAMMA_HAS_CUDA
     SpatialGridStorage::SpatialGridView SpatialGridStorage::readOnlyDevice() const
     {
         SpatialGridView view{cells_.readOnlyDevice(), sortedParticles_.readOnlyDevice(),
@@ -215,6 +218,7 @@ namespace fundem
         std::copy_n(gridLevels_, gridLevelCount_, view.gridLevels);
         return view;
     }
+#endif
 
     template <class t_particleStorage, class t_readParticleRadii>
     void SpatialGridStorage::buildAdaptiveGridLevels(

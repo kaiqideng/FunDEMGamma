@@ -1,5 +1,3 @@
-find_package(CCCL CONFIG REQUIRED COMPONENTS libcudacxx HINTS "${CUDAToolkit_LIBRARY_DIR}/cmake/cccl")
-
 add_library(
     FunDEMGamma_geometry STATIC
     storage/GeometryStorage.cpp
@@ -32,7 +30,6 @@ target_link_libraries(
     FunDEMGamma_geometry
     PUBLIC
         FunDEMGamma::data
-        CCCL::libcudacxx
         FunDEMGamma::math
 )
 

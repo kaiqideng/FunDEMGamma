@@ -1,11 +1,10 @@
 /// @file myLevelsetGeometry.cpp
 #include "myLevelsetGeometry.h"
+#include "math/FixedArray.h"
 
 #include "geometry/types/SignedDistance.h"
 #include "geometry/types/SurfaceNode.h"
 #include "math/Mat3.h"
-
-#include <cuda/std/array>
 
 #ifdef _OPENMP
 #include <omp.h>
@@ -208,7 +207,7 @@ namespace fundem
         const Vec3 center = minimumSamplingPosition + halfExtent;
         const Real paddingLength = paddingNodeCountPerSide * gridSpacing;
         Vec3 gridOriginInSourceFrame;
-        cuda::std::array<int, 3> gridNodeCountsPerAxis{};
+        FixedArray<int, 3> gridNodeCountsPerAxis{};
         std::size_t gridNodeCount = 1;
         for (std::size_t axis = 0; axis < gridNodeCountsPerAxis.size(); ++axis)
         {

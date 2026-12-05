@@ -1,6 +1,7 @@
 /// @file CudaStatus.h
 #pragma once
 
+#if FUNDEMGAMMA_HAS_CUDA
 #include <cuda_runtime_api.h>
 
 #include <stdexcept>
@@ -16,3 +17,4 @@ namespace fundem
         }
     }
 } // namespace fundem
+#endif

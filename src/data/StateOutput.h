@@ -6,8 +6,7 @@
 #include "material/storage/LevelSetContactMaterialStorage.h"
 #include "material/storage/LinearContactMaterialStorage.h"
 #include "material/storage/ParticleMaterialStorage.h"
-
-#include <cuda/std/array>
+#include "math/FixedArray.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -262,7 +261,7 @@ namespace fundem
         std::size_t stepIndex,
         Real time,
         Real timeStep,
-        cuda::std::array<bool, 3> periodicAxes = {})
+        FixedArray<bool, 3> periodicAxes = {})
     {
         using stateOutputDetail::writeBondModel;
         using stateOutputDetail::writeGeometryState;

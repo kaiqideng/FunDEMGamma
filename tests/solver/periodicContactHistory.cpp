@@ -2,7 +2,10 @@
 #include "geometry/types/myLevelsetGeometry.h"
 #include "solver/Solver.h"
 
+#if FUNDEMGAMMA_HAS_CUDA
+#include "data/CudaStatus.h"
 #include <cuda_runtime_api.h>
+#endif
 
 #include <chrono>
 #include <cstdio>
@@ -66,6 +69,7 @@ namespace
         }
     }
 
+#if FUNDEMGAMMA_HAS_CUDA
     /// Clears the GPU loads without touching the stored contact or motion fields.
     /// @tparam t_particleStorage Particle storage type present in the device callback.
     template <class t_particleStorage>
@@ -120,6 +124,7 @@ namespace
         require(master == 0 && slave == 1, "Periodic contact changed its original particle indices.");
         return spring;
     }
+#endif
 
     /// Runs an overlapping pair with constant slip while the periodic master crosses an x face.
     class HistorySolver final : public Solver
@@ -259,6 +264,7 @@ namespace
             clearLoads(levelSetParticleStates);
         }
 
+#if FUNDEMGAMMA_HAS_CUDA
         /// Records the relevant device spring on the stream that assembled its force.
         void applyExternalLoadsGpu(
             const DeviceParticleStates<SphereStorage>& sphereStates,
@@ -307,6 +313,7 @@ namespace
             clearLoads(sphereStates, stream);
             clearLoads(levelSetParticleStates);
         }
+#endif
 
     private:
         /// Records exactly one spring for each accepted evaluation.
@@ -329,6 +336,7 @@ namespace
             record(contact.tangentialSpringDeformation(), evaluationStep);
         }
 
+#if FUNDEMGAMMA_HAS_CUDA
         /// Verifies that the device search produced one contact from master 0 to slave 1.
         void recordDeviceSphereSpring(
             const SphereRelatedInteractionStorage& interactions, std::size_t evaluationStep, cudaStream_t stream)
@@ -339,6 +347,7 @@ namespace
                        interactions.contacts(), 0, stream),
                    evaluationStep);
         }
+#endif
 
         fs::path outputDirectory_;
         ExecutionMode mode_;

@@ -11,11 +11,14 @@ add_library(
     types/LevelSetContactHistory.cpp
     types/LevelSetParticleNeighbor.cpp
     types/NeighborRange.cpp
-    types/NeighborRange.cu
     types/SphereRelatedContact.cpp
     types/SphereRelatedContactHistory.cpp
 )
 add_library(FunDEMGamma::interaction ALIAS FunDEMGamma_interaction)
+
+if(FUNDEMGAMMA_ENABLE_CUDA)
+    target_sources(FunDEMGamma_interaction PRIVATE types/NeighborRange.cu)
+endif()
 
 target_sources(
     FunDEMGamma_interaction

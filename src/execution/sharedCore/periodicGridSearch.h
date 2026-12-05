@@ -3,8 +3,7 @@
 
 #include "math/Indexing.h"
 #include "math/Vec3.h"
-
-#include <cuda/std/array>
+#include "math/FixedArray.h"
 
 namespace fundem
 {
@@ -12,7 +11,7 @@ namespace fundem
     FUNDEM_MATH_HD constexpr Real periodicQueryRoundoff(
         const Vec3& minimumBoundary,
         const Vec3& domainLength,
-        const cuda::std::array<bool, 3>& periodicAxes,
+        const FixedArray<bool, 3>& periodicAxes,
         Real reach) noexcept
     {
         Real coordinateScale = reach;
@@ -33,12 +32,12 @@ namespace fundem
     /// Finds the inclusive slave image indices whose queries can touch the periodic seams.
     /// An index of -1 means the slave shifts by -L and the folded query shifts by +L.
     FUNDEM_MATH_HD inline void computePeriodicQueryImageBounds(
-        cuda::std::array<int, 3>& minimumSlaveImageIndex,
-        cuda::std::array<int, 3>& maximumSlaveImageIndex,
+        FixedArray<int, 3>& minimumSlaveImageIndex,
+        FixedArray<int, 3>& maximumSlaveImageIndex,
         const Vec3& foldedMasterPosition,
         const Vec3& minimumBoundary,
         const Vec3& domainLength,
-        const cuda::std::array<bool, 3>& periodicAxes,
+        const FixedArray<bool, 3>& periodicAxes,
         Real reach) noexcept
     {
         const Real expandedReach = reach + periodicQueryRoundoff(minimumBoundary, domainLength, periodicAxes, reach);

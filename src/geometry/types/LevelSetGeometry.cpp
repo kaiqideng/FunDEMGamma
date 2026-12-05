@@ -13,7 +13,7 @@ namespace fundem
     namespace
     {
         /// Checks that at least one interpolation cell fits along each grid axis.
-        bool hasGridCells(const cuda::std::array<int, 3>& gridNodeCountsPerAxis) noexcept
+        bool hasGridCells(const FixedArray<int, 3>& gridNodeCountsPerAxis) noexcept
         {
             return gridNodeCountsPerAxis[0] >= 2 && gridNodeCountsPerAxis[1] >= 2 && gridNodeCountsPerAxis[2] >= 2;
         }
@@ -21,7 +21,7 @@ namespace fundem
 
     void LevelSetGeometry::setGrid(
         const Vec3& gridOrigin,
-        const cuda::std::array<int, 3>& gridNodeCountsPerAxis,
+        const FixedArray<int, 3>& gridNodeCountsPerAxis,
         Real gridSpacing) noexcept
     {
         gridOrigin_ = gridOrigin;

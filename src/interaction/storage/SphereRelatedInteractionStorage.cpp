@@ -1,7 +1,9 @@
 /// @file SphereRelatedInteractionStorage.cpp
 #include "SphereRelatedInteractionStorage.h"
 
+#if FUNDEMGAMMA_HAS_CUDA
 #include <cuda_runtime_api.h>
+#endif
 
 #include <cstddef>
 #include <limits>
@@ -10,6 +12,7 @@
 
 namespace fundem
 {
+#if FUNDEMGAMMA_HAS_CUDA
     void SphereRelatedInteractionStorage::upload(cudaStream_t stream)
     {
         const auto sphereCount = contactRanges_.size();
@@ -105,6 +108,7 @@ namespace fundem
         contactHistories_.resizeDeviceRows(activeContactCount, stream);
         contactHistoryRanges_.resizeDeviceRows(currentContactRangeOffsetEnds.size, stream);
     }
+#endif
 
     NeighborRangeStorage& SphereRelatedInteractionStorage::contactRanges() noexcept
     {
@@ -209,6 +213,7 @@ namespace fundem
         return ownerCount == 0 ? 0 : contactRanges_.host(ownerCount - 1).endOffset();
     }
 
+#if FUNDEMGAMMA_HAS_CUDA
     int SphereRelatedInteractionStorage::readDeviceContactCount(cudaStream_t stream) const
     {
         const auto endOffsets = contactRanges_.device<NeighborRange::EndOffsetField>();
@@ -234,4 +239,5 @@ namespace fundem
         }
         return activeContactCount;
     }
+#endif
 } // namespace fundem

@@ -4,7 +4,9 @@
 #include "data/DeviceLayout.h"
 #include "math/Constants.h"
 
+#if FUNDEMGAMMA_HAS_CUDA
 #include <cuda_runtime_api.h>
+#endif
 
 #include <vector>
 
@@ -59,10 +61,12 @@ namespace fundem
         /// Throws std::invalid_argument for a negative count or std::length_error for overflow before writing offsets.
         static int computeEndOffsets(std::vector<NeighborRange>& ranges);
 
+#if FUNDEMGAMMA_HAS_CUDA
         /// Enqueues the inclusive scan for all rows on the supplied stream.
         /// A negative count or a sum above INT_MAX sets this and all later end offsets to -1.
         /// Check the final end offset before using the ranges to address device rows.
         /// @param[in,out] ranges Aligned device rows containing the current counts.
         static void launchComputePrefixSumOnDevice(Storage& ranges, cudaStream_t stream);
+#endif
     };
 } // namespace fundem
