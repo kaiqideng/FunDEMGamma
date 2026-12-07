@@ -1,6 +1,6 @@
 /// @file gombocDrop.cpp
 #include "geometry/types/myLevelsetGeometry.h"
-#include "solver/Solver.h"
+#include "solver/DEMSolver.h"
 
 #include <charconv>
 #include <exception>
@@ -17,7 +17,7 @@ namespace
     constexpr std::size_t k_stepCount = 2400000;
 
     /// Sets up the Gömböc and the fixed floor from FunDEMSoftware Example 1.
-    class GombocDrop final : public Solver
+    class GombocDrop final : public DEMSolver
     {
     public:
         /// Sets the OBJ path, output directory and number of steps for this run.
@@ -93,9 +93,9 @@ namespace
 /// Runs Tutorial 2, with an optional step count for a short trial.
 int main(int argc, char** argv)
 {
-    if (argc != 3 && argc != 4)
+    if (argc != 1 && argc != 3 && argc != 4)
     {
-        std::cerr << "Usage: gombocDrop Gomboc.obj OUTPUT_DIRECTORY [STEPS]\n";
+        std::cerr << "Usage: gombocDrop [Gomboc.obj OUTPUT_DIRECTORY [STEPS]]\n";
         return 1;
     }
 
@@ -113,9 +113,12 @@ int main(int argc, char** argv)
             }
         }
 
-        const auto outputDirectory = std::filesystem::absolute(argv[2]);
+        const auto tutorialDirectory = std::filesystem::absolute(argv[0]).parent_path();
+        const std::string objPath = argc == 1 ? (tutorialDirectory / "Gomboc.obj").string() : argv[1];
+        const auto outputDirectory = argc == 1 ? tutorialDirectory / "gombocDrop-output"
+                                               : std::filesystem::absolute(argv[2]);
         std::cout << "Animation output: " << (outputDirectory / "animation") << std::endl;
-        GombocDrop solver(outputDirectory, argv[1], stepCount);
+        GombocDrop solver(outputDirectory, objPath.c_str(), stepCount);
         solver.configure();
         solver.run();
         std::cout << "Completed " << stepCount << " CPU steps.\n";

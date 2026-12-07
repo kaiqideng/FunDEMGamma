@@ -1,5 +1,5 @@
-/// @file SolverCpu.cpp
-#include "Solver.h"
+/// @file DEMSolverCpu.cpp
+#include "DEMSolver.h"
 
 #include "execution/cpu/contactSearch.h"
 #include "execution/cpu/interactionForceAssembly.h"
@@ -9,12 +9,12 @@
 
 namespace fundem
 {
-    void Solver::updateParticleGridCellMappingsCpu()
+    void DEMSolver::updateParticleGridCellMappingsCpu()
     {
-        HostParticleMotion<Sphere> sphereMotion;
+        DEMHostParticleMotion<Sphere> sphereMotion;
         sphereMotion.particles_ = &spheres_;
         sphereMotion.size = spheres_.size();
-        HostParticleMotion<LevelSetParticle> levelSetParticleMotion;
+        DEMHostParticleMotion<LevelSetParticle> levelSetParticleMotion;
         levelSetParticleMotion.particles_ = &levelSetParticles_;
         levelSetParticleMotion.size = levelSetParticles_.size();
         applyPrescribedMotionCpu(sphereMotion, levelSetParticleMotion, stepIndex_);
@@ -32,7 +32,7 @@ namespace fundem
         }
     }
 
-    void Solver::updateParticleLoadsCpu(Real historyTimeStep)
+    void DEMSolver::updateParticleLoadsCpu(Real historyTimeStep)
     {
         const bool usesPeriodicBoundary = hasPeriodicAxes(periodicAxes_);
         const Vec3 domainLength = maximumBoundary_ - minimumBoundary_;
@@ -80,10 +80,10 @@ namespace fundem
                 bondMaterials_, historyTimeStep);
         }
 
-        HostParticleStates<Sphere> sphereStates;
+        DEMHostParticleStates<Sphere> sphereStates;
         sphereStates.particles_ = &spheres_;
         sphereStates.size = spheres_.size();
-        HostParticleStates<LevelSetParticle> levelSetStates;
+        DEMHostParticleStates<LevelSetParticle> levelSetStates;
         levelSetStates.particles_ = &levelSetParticles_;
         levelSetStates.size = levelSetParticles_.size();
         applyExternalLoadsCpu(
@@ -95,13 +95,13 @@ namespace fundem
         levelSetLevelSetInteractions_.captureContactHistory();
     }
 
-    void Solver::launchIntegrateVelocitiesCpu(Real timeStep)
+    void DEMSolver::launchIntegrateVelocitiesCpu(Real timeStep)
     {
         launchIntegrateParticleVelocities(spheres_, gravity_, timeStep);
         launchIntegrateParticleVelocities(levelSetParticles_, gravity_, timeStep);
     }
 
-    void Solver::launchIntegratePosesCpu(Real timeStep)
+    void DEMSolver::launchIntegratePosesCpu(Real timeStep)
     {
         launchIntegrateParticlePoses(spheres_, timeStep);
         launchIntegrateParticlePoses(levelSetParticles_, timeStep);

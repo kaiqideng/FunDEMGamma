@@ -1,6 +1,6 @@
 /// @file periodicContactHistory.cpp
 #include "geometry/types/myLevelsetGeometry.h"
-#include "solver/Solver.h"
+#include "solver/DEMSolver.h"
 
 #if FUNDEMGAMMA_HAS_CUDA
 #include "data/CudaStatus.h"
@@ -26,7 +26,7 @@ namespace
     constexpr std::size_t k_steps = 5;
     constexpr std::size_t k_seamCrossingStep = 2;
 
-    /// Fails the current Solver regression with the supplied diagnostic.
+    /// Fails the current DEMSolver regression with the supplied diagnostic.
     void require(bool condition, const char* message)
     {
         if (!condition)
@@ -59,7 +59,7 @@ namespace
     /// Clears the loads after observing the spring so both particles keep their prescribed initial velocities.
     /// @tparam t_particle Particle type present in the host callback.
     template <class t_particle>
-    void clearLoads(const HostParticleStates<t_particle>& states)
+    void clearLoads(const DEMHostParticleStates<t_particle>& states)
     {
         for (std::size_t row = 0; row < states.size; ++row)
         {
@@ -73,7 +73,7 @@ namespace
     /// Clears the GPU loads without touching the stored contact or motion fields.
     /// @tparam t_particleStorage Particle storage type present in the device callback.
     template <class t_particleStorage>
-    void clearLoads(const DeviceParticleStates<t_particleStorage>& states, cudaStream_t stream)
+    void clearLoads(const DEMDeviceParticleStates<t_particleStorage>& states, cudaStream_t stream)
     {
         if (states.size != 0)
         {
@@ -127,10 +127,10 @@ namespace
 #endif
 
     /// Runs an overlapping pair with constant slip while the periodic master crosses an x face.
-    class HistorySolver final : public Solver
+    class HistorySolver final : public DEMSolver
     {
     public:
-        HistorySolver(fs::path outputDirectory, ExecutionMode mode, bool periodic, bool useLevelSets)
+        HistorySolver(fs::path outputDirectory, DEMExecutionMode mode, bool periodic, bool useLevelSets)
             : outputDirectory_(std::move(outputDirectory)), mode_(mode), periodic_(periodic),
               useLevelSets_(useLevelSets)
         {
@@ -141,13 +141,13 @@ namespace
         {
             switch (mode_)
             {
-            case ExecutionMode::Cpu:
+            case DEMExecutionMode::Cpu:
                 setExecutionCpu(2);
                 break;
-            case ExecutionMode::Gpu:
+            case DEMExecutionMode::Gpu:
                 setExecutionGpu(0);
                 break;
-            case ExecutionMode::Hybrid:
+            case DEMExecutionMode::Hybrid:
                 setExecutionHybrid(2, 0);
                 break;
             }
@@ -241,8 +241,8 @@ namespace
     protected:
         /// Records host springs after force assembly and before their history is captured.
         void applyExternalLoadsCpu(
-            const HostParticleStates<Sphere>& sphereStates,
-            const HostParticleStates<LevelSetParticle>& levelSetParticleStates,
+            const DEMHostParticleStates<Sphere>& sphereStates,
+            const DEMHostParticleStates<LevelSetParticle>& levelSetParticleStates,
             const SphereRelatedInteractionStorage& sphereSphereInteractions,
             const SphereRelatedInteractionStorage&,
             const LevelSetInteractionStorage& levelSetLevelSetInteractions,
@@ -267,8 +267,8 @@ namespace
 #if FUNDEMGAMMA_HAS_CUDA
         /// Records the relevant device spring on the stream that assembled its force.
         void applyExternalLoadsGpu(
-            const DeviceParticleStates<SphereStorage>& sphereStates,
-            const DeviceParticleStates<LevelSetParticleStorage>& levelSetParticleStates,
+            const DEMDeviceParticleStates<SphereStorage>& sphereStates,
+            const DEMDeviceParticleStates<LevelSetParticleStorage>& levelSetParticleStates,
             const SphereRelatedInteractionStorage& sphereSphereInteractions,
             const SphereRelatedInteractionStorage&,
             const LevelSetInteractionStorage& levelSetLevelSetInteractions,
@@ -294,8 +294,8 @@ namespace
 
         /// Reads device sphere contacts and host level-set contacts from the Hybrid backend.
         void applyExternalLoadsHybrid(
-            const DeviceParticleStates<SphereStorage>& sphereStates,
-            const HostParticleStates<LevelSetParticle>& levelSetParticleStates,
+            const DEMDeviceParticleStates<SphereStorage>& sphereStates,
+            const DEMHostParticleStates<LevelSetParticle>& levelSetParticleStates,
             const SphereRelatedInteractionStorage& sphereSphereInteractions,
             const SphereRelatedInteractionStorage&,
             const LevelSetInteractionStorage::ConstHostView& levelSetLevelSetInteractions,
@@ -350,7 +350,7 @@ namespace
 #endif
 
         fs::path outputDirectory_;
-        ExecutionMode mode_;
+        DEMExecutionMode mode_;
         bool periodic_;
         bool useLevelSets_;
         std::size_t masterSurfaceNode_{static_cast<std::size_t>(-1)};
@@ -358,7 +358,7 @@ namespace
     };
 
     /// Compares a cross-seam history with the same motion translated entirely into the ordinary domain.
-    void compareHistories(const fs::path& directory, ExecutionMode mode, bool useLevelSets)
+    void compareHistories(const fs::path& directory, DEMExecutionMode mode, bool useLevelSets)
     {
         HistorySolver reference(directory / "reference", mode, false, useLevelSets);
         reference.configure();
@@ -370,7 +370,7 @@ namespace
         const auto& expected = reference.springs();
         const auto& actual = periodic.springs();
         require(expected.size() == k_steps + 1 && actual.size() == expected.size(),
-                "The Solver did not report every contact evaluation.");
+                "The DEMSolver did not report every contact evaluation.");
         require(periodic.finalMasterX() > 8, "The periodic master did not cross the seam.");
         require(norm(actual[k_seamCrossingStep - 1]) > 1e-5 &&
                     norm(actual[k_seamCrossingStep]) > norm(actual[k_seamCrossingStep - 1]) + 1e-5,
@@ -393,18 +393,18 @@ int main(int argc, char* argv[])
     {
         require(argc == 2, "Usage: periodicContactHistory cpu|gpu|hybrid");
         const std::string_view modeArgument(argv[1]);
-        ExecutionMode mode;
+        DEMExecutionMode mode;
         if (modeArgument == "cpu")
         {
-            mode = ExecutionMode::Cpu;
+            mode = DEMExecutionMode::Cpu;
         }
         else if (modeArgument == "gpu")
         {
-            mode = ExecutionMode::Gpu;
+            mode = DEMExecutionMode::Gpu;
         }
         else if (modeArgument == "hybrid")
         {
-            mode = ExecutionMode::Hybrid;
+            mode = DEMExecutionMode::Hybrid;
         }
         else
         {

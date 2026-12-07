@@ -28,7 +28,7 @@ foreach(test_source IN ITEMS
     material/particleMaterialCpu.cpp
     math/mathCpu.cpp
     particle/particleCpu.cpp
-    solver/solver.cpp
+    solver/DEMSolver.cpp
     spatialGrid/spatialGridCpu.cpp
 )
     fundemgamma_add_test("${test_source}" CPU)
@@ -63,7 +63,7 @@ if(FUNDEMGAMMA_ENABLE_CUDA)
     endforeach()
 endif()
 
-set_target_properties(solver PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS NO)
+set_target_properties(DEMSolver PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS NO)
 
 foreach(test_name IN ITEMS periodicBoundary periodicContactHistory)
     add_executable("${test_name}" "solver/${test_name}.cpp")
@@ -80,15 +80,15 @@ foreach(test_name IN ITEMS periodicBoundary periodicContactHistory)
 endforeach()
 
 if(TARGET FunDEMGamma::output)
-    target_link_libraries(solver PRIVATE FunDEMGamma::output)
-    target_compile_definitions(solver PRIVATE FUNDEMGAMMA_TEST_HAS_HDF5)
+    target_link_libraries(DEMSolver PRIVATE FunDEMGamma::output)
+    target_compile_definitions(DEMSolver PRIVATE FUNDEMGAMMA_TEST_HAS_HDF5)
 
-    add_test(NAME solverOutputCpu COMMAND solver cpu)
-    set_tests_properties(solverOutputCpu PROPERTIES LABELS CPU)
+    add_test(NAME DEMSolverOutputCpu COMMAND DEMSolver cpu)
+    set_tests_properties(DEMSolverOutputCpu PROPERTIES LABELS CPU)
     if(FUNDEMGAMMA_ENABLE_CUDA)
-        add_test(NAME solverOutputGpu COMMAND solver gpu)
-        add_test(NAME solverOutputHybrid COMMAND solver hybrid)
-        set_tests_properties(solverOutputGpu solverOutputHybrid PROPERTIES LABELS GPU)
+        add_test(NAME DEMSolverOutputGpu COMMAND DEMSolver gpu)
+        add_test(NAME DEMSolverOutputHybrid COMMAND DEMSolver hybrid)
+        set_tests_properties(DEMSolverOutputGpu DEMSolverOutputHybrid PROPERTIES LABELS GPU)
     endif()
 endif()
 

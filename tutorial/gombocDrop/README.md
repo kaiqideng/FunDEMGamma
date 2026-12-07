@@ -30,12 +30,13 @@ mesh importer samples the signed distance at 0.0023125 m spacing,
 computes volume and inertia, and centers the geometry at its computed
 center of mass.
 
-Pass the output directory after the OBJ path. The project README example saves
-files to `$build_dir/gombocDrop-run1/animation/`. The executable prints
-the absolute path at startup.
+Run `./tutorial/gombocDrop/gombocDrop` from the build directory. CMake copies
+`Gomboc.obj` beside the executable, which writes to `gombocDrop-output/` in the
+same directory and prints the absolute animation path at startup.
 
-The optional step count changes only the duration of the run. With 10,000
-steps the solver writes 11 animation frames from 0 to 0.5 s, covering the
-initial drop and impact. The full 120 s configuration is the default.
+To choose an OBJ or output directory, use `gombocDrop OBJ_PATH OUTPUT_DIRECTORY [STEPS]`.
+The optional step count changes only the duration. With 10,000 steps the solver
+writes 11 animation frames from 0 to 0.5 s, covering the initial drop and impact.
+The full 120 s configuration is the default.
 
 Open `animation.pvsm` with **File → Load State** in ParaView 6.1 to play the full geometry.

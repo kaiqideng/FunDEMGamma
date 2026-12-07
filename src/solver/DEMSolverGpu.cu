@@ -1,5 +1,5 @@
-/// @file SolverGpu.cu
-#include "Solver.h"
+/// @file DEMSolverGpu.cu
+#include "DEMSolver.h"
 
 #include "data/CudaStatus.h"
 #include "execution/gpu/contactSearchKernel.h"
@@ -12,7 +12,7 @@
 
 namespace fundem
 {
-    void Solver::updateParticleGridCellMappingsGpu(cudaStream_t stream)
+    void DEMSolver::updateParticleGridCellMappingsGpu(cudaStream_t stream)
     {
         applyPrescribedMotionGpu(
             spheres_.device<
@@ -37,7 +37,7 @@ namespace fundem
         throwOnCudaError(cudaGetLastError());
     }
 
-    void Solver::updateParticleLoadsGpu(Real historyTimeStep, cudaStream_t stream)
+    void DEMSolver::updateParticleLoadsGpu(Real historyTimeStep, cudaStream_t stream)
     {
         const bool usesPeriodicBoundary = hasPeriodicAxes(periodicAxes_);
         const Vec3 domainLength = maximumBoundary_ - minimumBoundary_;
@@ -87,12 +87,12 @@ namespace fundem
         }
         throwOnCudaError(cudaGetLastError());
 
-        const DeviceParticleStates<SphereStorage> sphereStates{
+        const DEMDeviceParticleStates<SphereStorage> sphereStates{
             std::as_const(spheres_).device<
                 PointMass::PositionField, RigidBody::OrientationField,
                 PointMass::VelocityField, RigidBody::AngularVelocityField>(),
             spheres_.device<PointMass::ForceField, RigidBody::TorqueField>()};
-        const DeviceParticleStates<LevelSetParticleStorage> levelSetStates{
+        const DEMDeviceParticleStates<LevelSetParticleStorage> levelSetStates{
             std::as_const(levelSetParticles_).device<
                 PointMass::PositionField, RigidBody::OrientationField,
                 PointMass::VelocityField, RigidBody::AngularVelocityField>(),
@@ -106,14 +106,14 @@ namespace fundem
         levelSetLevelSetInteractions_.captureContactHistory(stream);
     }
 
-    void Solver::launchIntegrateVelocitiesGpu(Real timeStep, cudaStream_t stream)
+    void DEMSolver::launchIntegrateVelocitiesGpu(Real timeStep, cudaStream_t stream)
     {
         launchIntegrateParticleVelocities(spheres_, gravity_, timeStep, stream);
         launchIntegrateParticleVelocities(levelSetParticles_, gravity_, timeStep, stream);
         throwOnCudaError(cudaGetLastError());
     }
 
-    void Solver::launchIntegratePosesGpu(Real timeStep, cudaStream_t stream)
+    void DEMSolver::launchIntegratePosesGpu(Real timeStep, cudaStream_t stream)
     {
         launchIntegrateParticlePoses(spheres_, timeStep, stream);
         launchIntegrateParticlePoses(levelSetParticles_, timeStep, stream);

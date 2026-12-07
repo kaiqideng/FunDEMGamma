@@ -1,4 +1,4 @@
-/// @file Solver.h
+/// @file DEMSolver.h
 #pragma once
 
 #include "data/AnimationOutput.h"
@@ -34,7 +34,7 @@ namespace fundem
     /// Borrows the kinematic fields available before grid mapping and contact search.
     /// @tparam t_particle Host particle record supplying the four kinematic fields.
     template <class t_particle>
-    class HostParticleMotion
+    class DEMHostParticleMotion
     {
     public:
         /// References one particle's writable kinematics.
@@ -63,7 +63,7 @@ namespace fundem
         }
 
     private:
-        friend class Solver;
+        friend class DEMSolver;
         HostDeviceStorage<t_particle>* particles_{nullptr};
     };
 
@@ -71,7 +71,7 @@ namespace fundem
     /// Row references remain valid for the callback while the owning host table stays unchanged.
     /// @tparam t_particle Host particle record exposing the position, orientation, velocities and loads.
     template <class t_particle>
-    class HostParticleStates
+    class DEMHostParticleStates
     {
     public:
         /// References the kinematics and editable loads of one particle in the borrowed host table.
@@ -103,7 +103,7 @@ namespace fundem
         }
 
     private:
-        friend class Solver;
+        friend class DEMSolver;
         HostDeviceStorage<t_particle>* particles_{nullptr};
     };
 
@@ -111,13 +111,13 @@ namespace fundem
     /// Borrows writable device kinematics before grid mapping and contact search.
     /// @tparam t_particleStorage Device-backed particle storage with all four kinematic fields.
     template <class t_particleStorage>
-    using DeviceParticleMotion = typename t_particleStorage::template FieldView<
+    using DEMDeviceParticleMotion = typename t_particleStorage::template FieldView<
         PointMass::PositionField, RigidBody::OrientationField, PointMass::VelocityField, RigidBody::AngularVelocityField>;
 
     /// Borrows read-only device kinematics and writable device loads after force assembly.
     /// @tparam t_particleStorage Device-backed particle storage with kinematics and load columns.
     template <class t_particleStorage>
-    class DeviceParticleStates
+    class DEMDeviceParticleStates
     {
         using MotionFields = typename t_particleStorage::template ConstFieldView<
             PointMass::PositionField, RigidBody::OrientationField,
@@ -126,15 +126,15 @@ namespace fundem
             PointMass::ForceField, RigidBody::TorqueField>;
 
     public:
-        using Row = typename t_particleStorage::template FieldRow<DeviceParticleStates>;
+        using Row = typename t_particleStorage::template FieldRow<DEMDeviceParticleStates>;
 
         std::size_t size{0}; ///< Number of particles available in the callback.
 
         /// Constructs an empty view when this backend handles no particles of this type.
-        DeviceParticleStates() = default;
+        DEMDeviceParticleStates() = default;
 
         /// Borrows kinematic and load columns belonging to the same particle rows.
-        DeviceParticleStates(const MotionFields& motion, const LoadFields& loads) noexcept
+        DEMDeviceParticleStates(const MotionFields& motion, const LoadFields& loads) noexcept
             : size(loads.size), motion_(motion), loads_(loads)
         {
         }
@@ -176,40 +176,42 @@ namespace fundem
 #endif
 
     /// Selects where particle motion and interactions are evaluated.
-    enum class ExecutionMode
+    enum class DEMExecutionMode
     {
         Cpu,    ///< Runs both particle populations and their interactions on the host.
         Gpu,    ///< Runs both particle populations and their interactions on one GPU.
         Hybrid  ///< Integrates spheres on the GPU and level-set particles on the CPU.
     };
 
-    /// Tracks the solver's configuration, integration and finalization phases.
-    enum class SolverState
+    /// Tracks whether the solver can be configured or is ready to step or finalize.
+    enum class DEMSolverState
     {
         Configurating, ///< The model can be configured and needs its working tables prepared.
-        Stepping,      ///< The initialized model can advance through integration steps.
-        Finalizing,    ///< Results are being made available on the host.
+        Stepping,      ///< The initialized model can advance or finalize.
     };
 
     /// Owns the model and its working tables for CPU and single-device execution.
     /// Configuration and table sizes are fixed between initialization and finalization.
-    class Solver
+    class DEMSolver
     {
     public:
         /// Releases the model and its working storage, including for derived solvers.
-        virtual ~Solver() = default;
+        virtual ~DEMSolver() = default;
         /// Defines the model using this solver's protected configuration and storage accessors.
         virtual void configure() = 0;
-        /// Builds the host tables, uploads the selected GPU tables, and writes the fixed State model.
+        /// Builds the host tables, uploads the selected GPU tables, and prepares the current particle loads.
+        /// In HDF5 builds, clears the output directory on the first initialization and writes the geometry library and fixed State model.
+        /// Writes the initial snapshot and animation frame if integration is scheduled for the first run.
         void initialize();
-        /// Publishes device results on the host and unlocks model additions and solve settings for the next run.
+        /// Publishes device results on the host and returns from Stepping to Configurating.
+        /// Unlocks model additions and ordinary solve settings after downloading succeeds.
         void finalize();
-        /// Refreshes loads after initialization, advances to the stopping step and writes scheduled output.
+        /// Initializes the solver, advances to the stopping step and writes scheduled output.
         /// Finalizes the completed step and propagates a scheduled output failure.
-        /// Returns with no steps left to advance in Configurating or Finalizing.
+        /// Returns in Configurating when there are no steps left to advance.
         void run();
         /// Returns the current lifecycle state of this solver.
-        SolverState state() const noexcept
+        DEMSolverState state() const noexcept
         {
             return state_;
         }
@@ -322,30 +324,30 @@ namespace fundem
 
         /// Prescribes host particle motion before contact search at evaluationStep.
         virtual void applyPrescribedMotionCpu(
-            const HostParticleMotion<Sphere>& sphereMotion,
-            const HostParticleMotion<LevelSetParticle>& levelSetParticleMotion,
+            const DEMHostParticleMotion<Sphere>& sphereMotion,
+            const DEMHostParticleMotion<LevelSetParticle>& levelSetParticleMotion,
             std::size_t evaluationStep);
 
 #if FUNDEMGAMMA_HAS_CUDA
         /// Prescribes device particle motion on the supplied stream before contact search.
         virtual void applyPrescribedMotionGpu(
-            const DeviceParticleMotion<SphereStorage>& sphereMotion,
-            const DeviceParticleMotion<LevelSetParticleStorage>& levelSetParticleMotion,
+            const DEMDeviceParticleMotion<SphereStorage>& sphereMotion,
+            const DEMDeviceParticleMotion<LevelSetParticleStorage>& levelSetParticleMotion,
             std::size_t evaluationStep,
             cudaStream_t stream);
 
         /// Prescribes device sphere and host level-set motion before contact search in Hybrid mode.
         /// The default implementation invokes the corresponding CPU and GPU hooks.
         virtual void applyPrescribedMotionHybrid(
-            const DeviceParticleMotion<SphereStorage>& sphereMotion,
-            const HostParticleMotion<LevelSetParticle>& levelSetParticleMotion,
+            const DEMDeviceParticleMotion<SphereStorage>& sphereMotion,
+            const DEMHostParticleMotion<LevelSetParticle>& levelSetParticleMotion,
             std::size_t evaluationStep,
             cudaStream_t stream);
 
         /// Applies external loads to both device particle populations on the supplied stream in GPU mode.
         virtual void applyExternalLoadsGpu(
-            const DeviceParticleStates<SphereStorage>& sphereStates,
-            const DeviceParticleStates<LevelSetParticleStorage>& levelSetParticleStates,
+            const DEMDeviceParticleStates<SphereStorage>& sphereStates,
+            const DEMDeviceParticleStates<LevelSetParticleStorage>& levelSetParticleStates,
             const SphereRelatedInteractionStorage& sphereSphereInteractions,
             const SphereRelatedInteractionStorage& sphereLevelSetInteractions,
             const LevelSetInteractionStorage& levelSetLevelSetInteractions,
@@ -355,8 +357,8 @@ namespace fundem
 
         /// Applies external loads to both host particle populations in CPU mode.
         virtual void applyExternalLoadsCpu(
-            const HostParticleStates<Sphere>& sphereStates,
-            const HostParticleStates<LevelSetParticle>& levelSetParticleStates,
+            const DEMHostParticleStates<Sphere>& sphereStates,
+            const DEMHostParticleStates<LevelSetParticle>& levelSetParticleStates,
             const SphereRelatedInteractionStorage& sphereSphereInteractions,
             const SphereRelatedInteractionStorage& sphereLevelSetInteractions,
             const LevelSetInteractionStorage& levelSetLevelSetInteractions,
@@ -367,8 +369,8 @@ namespace fundem
         /// Reads level-set–level-set interactions through a host-only view.
         /// The default implementation calls the CPU and GPU callbacks with their respective particle views.
         virtual void applyExternalLoadsHybrid(
-            const DeviceParticleStates<SphereStorage>& sphereStates,
-            const HostParticleStates<LevelSetParticle>& levelSetParticleStates,
+            const DEMDeviceParticleStates<SphereStorage>& sphereStates,
+            const DEMHostParticleStates<LevelSetParticle>& levelSetParticleStates,
             const SphereRelatedInteractionStorage& sphereSphereInteractions,
             const SphereRelatedInteractionStorage& sphereLevelSetInteractions,
             const LevelSetInteractionStorage::ConstHostView& levelSetLevelSetInteractions,
@@ -378,7 +380,7 @@ namespace fundem
 
     private:
 #if FUNDEMGAMMA_HAS_CUDA
-        /// Downloads the rows needed for output, including interaction histories when finalizing.
+        /// Downloads the rows needed for scheduled State and animation output.
         void download(cudaStream_t stream);
 #endif
 
@@ -393,9 +395,8 @@ namespace fundem
         /// Writes the scheduled State snapshot from synchronized host rows.
         /// @param initializationStep Step at which the current fixed model was written.
         void writeState(std::size_t initializationStep);
-        /// Writes a scheduled animation frame and prepares the geometry library for the first frame of its run.
-        /// @param firstCompletedStep First step considered for output in this run.
-        void writeAnimationFrame(std::size_t firstCompletedStep);
+        /// Writes the scheduled animation frame and updates the ParaView scene.
+        void writeAnimationFrame();
 
         /// Updates the sphere and level-set mappings from the current positions on the active backend.
         void updateParticleGridCellMappingsCpu();
@@ -447,7 +448,7 @@ namespace fundem
         LevelSetContactMaterialStorage levelSetContactMaterials_;
         BondMaterialStorage bondMaterials_;
 
-        ExecutionMode executionMode_{ExecutionMode::Cpu}; ///< Mode selected during configuration.
+        DEMExecutionMode executionMode_{DEMExecutionMode::Cpu}; ///< Mode selected during configuration.
         Vec3 minimumBoundary_{0, 0, 0};
         Vec3 maximumBoundary_{0, 0, 1};
         FixedArray<bool, 3> periodicAxes_{}; ///< Axes using periodic images in the configured domain.
@@ -456,13 +457,13 @@ namespace fundem
         std::size_t totalSteps_{0};
         std::size_t stateOutputIntervalSteps_{1'000'000};
         std::size_t animationOutputIntervalSteps_{1'000'000};
-        std::string outputDirectory_{"."};
+        std::string outputDirectory_{"output"};
         AnimationOutputFields animationOutputFields_{};
 
         bool hasEnteredInitialization_{false}; ///< True from the first entry into initialize(), when execution and output settings are locked.
         std::size_t initializationIndex_{0}; ///< Sequence number of the last successful initialization.
         std::size_t stepIndex_{0};
         Real time_{0};
-        SolverState state_{SolverState::Configurating};
+        DEMSolverState state_{DEMSolverState::Configurating};
     };
 } // namespace fundem
