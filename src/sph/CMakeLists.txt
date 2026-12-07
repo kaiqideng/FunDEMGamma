@@ -1,7 +1,7 @@
 add_library(
     FunDEMGamma_sph STATIC
     ../execution/cpu/SPHNeighborhood.cpp
-    ../solver/SPHSolver.cpp
+    ../solver/SPHSolverCpu.cpp
 )
 add_library(FunDEMGamma::sph ALIAS FunDEMGamma_sph)
 
@@ -17,7 +17,7 @@ target_sources(
             ../particle/storage/SPHParticleStorage.h
             ../particle/types/SPHParameters.h
             ../particle/types/SPHParticle.h
-            ../solver/SPHSolver.h
+            ../solver/SPHSolverCpu.h
 )
 
 target_link_libraries(

@@ -1,4 +1,4 @@
-/// @file SPHSolver.h
+/// @file SPHSolverCpu.h
 #pragma once
 
 #include "execution/cpu/SPHNeighborhood.h"
@@ -12,7 +12,7 @@
 namespace fundem
 {
     /// Standalone CPU solver for weakly compressible SPH with per-particle fluid properties.
-    class SPHSolver
+    class SPHSolverCpu
     {
     public:
         struct TimeStepLimits

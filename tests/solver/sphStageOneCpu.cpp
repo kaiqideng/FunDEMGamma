@@ -1,5 +1,5 @@
 /// @file sphStageOneCpu.cpp
-#include "solver/SPHSolver.h"
+#include "solver/SPHSolverCpu.h"
 
 #include <algorithm>
 #include <cmath>
@@ -42,7 +42,7 @@ namespace
         return parameters;
     }
 
-    void configure(SPHSolver& fluid, const Vec3& gravity = {})
+    void configure(SPHSolverCpu& fluid, const Vec3& gravity = {})
     {
         fluid.setDomain({-0.25, -0.25, -0.25}, {0.25, 0.25, 0.25});
         fluid.setGravity(gravity);
@@ -58,7 +58,7 @@ namespace
 
     void checkUniformStationaryLattice()
     {
-        SPHSolver fluid;
+        SPHSolverCpu fluid;
         configure(fluid);
         const auto parameters = water();
         constexpr int halfWidth = 3;
@@ -110,7 +110,7 @@ namespace
 
     void checkUniformGravity()
     {
-        SPHSolver fluid;
+        SPHSolverCpu fluid;
         const Vec3 gravity{1.2, -2.1, -9.81};
         configure(fluid, gravity);
         const auto parameters = water();
@@ -140,7 +140,7 @@ namespace
 
     void checkGlobalAcousticLimit()
     {
-        SPHSolver fluid;
+        SPHSolverCpu fluid;
         configure(fluid);
         auto narrow = water();
         narrow.smoothingLength = 0.013;
@@ -162,7 +162,7 @@ namespace
         std::cout << "Mixed h and c acoustic limit: " << fluid.time() << " s.\n";
     }
 
-    void checkPublishedTimeStepLimits(const SPHSolver& fluid, const SPHSolver::TimeStepLimits& expected)
+    void checkPublishedTimeStepLimits(const SPHSolverCpu& fluid, const SPHSolverCpu::TimeStepLimits& expected)
     {
         const Real time = fluid.time();
         for (int query = 0; query < 2; ++query)
@@ -181,7 +181,7 @@ namespace
         constexpr Real gravityX = 100;
         constexpr Real firstInitialSpeed = 2.90;
         constexpr Real secondInitialSpeed = 2.40;
-        SPHSolver fluid;
+        SPHSolverCpu fluid;
         configure(fluid, {gravityX, 0, 0});
         auto narrow = water();
         auto wide = water();
@@ -214,7 +214,7 @@ namespace
                                                 accelerationSpeed});
             const Real advectionSpeed = std::max({Real{1}, firstSpeed, secondSpeed, accelerationSpeed, viscousSpeed});
             // Acoustic speed is at least a positive sound speed; the reference speed keeps advection speed positive.
-            const SPHSolver::TimeStepLimits expected{0.6 * hMin / acousticSpeed, 0.25 * hMin / advectionSpeed};
+            const SPHSolverCpu::TimeStepLimits expected{0.6 * hMin / acousticSpeed, 0.25 * hMin / advectionSpeed};
             checkPublishedTimeStepLimits(fluid, expected);
             return expected;
         };
@@ -245,7 +245,7 @@ namespace
 
     void checkAsymmetricSupportAndPressure()
     {
-        SPHSolver fluid;
+        SPHSolverCpu fluid;
         configure(fluid);
         auto narrow = water();
         narrow.referenceDensity = 980;
@@ -331,7 +331,7 @@ namespace
     void checkAcousticHalfSteps(
         Real initialLeftVx, Real initialRightVx, bool separatesAfterKick, bool checkCarriedTimeStep = false)
     {
-        SPHSolver fluid;
+        SPHSolverCpu fluid;
         configure(fluid);
         constexpr Real carrierReferenceSpeed = 0.05;
         if (checkCarriedTimeStep)
@@ -484,7 +484,7 @@ namespace
 
     TangentialResult runTangentialPair(Real leftViscosity, Real rightViscosity)
     {
-        SPHSolver fluid;
+        SPHSolverCpu fluid;
         configure(fluid);
         auto leftParameters = water();
         leftParameters.dynamicViscosity = leftViscosity;
@@ -534,7 +534,7 @@ namespace
 
     void checkAcousticPropagation()
     {
-        SPHSolver fluid;
+        SPHSolverCpu fluid;
         configure(fluid);
         const auto parameters = water();
         constexpr int halfLength = 12;

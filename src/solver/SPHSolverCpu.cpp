@@ -1,5 +1,5 @@
-/// @file SPHSolver.cpp
-#include "solver/SPHSolver.h"
+/// @file SPHSolverCpu.cpp
+#include "solver/SPHSolverCpu.h"
 
 #include "execution/sharedCore/sphFluidFunction.h"
 
@@ -40,7 +40,7 @@ namespace fundem
         }
     } // namespace
 
-    void SPHSolver::requireConfiguration() const
+    void SPHSolverCpu::requireConfiguration() const
     {
         if (initialized_)
         {
@@ -48,7 +48,7 @@ namespace fundem
         }
     }
 
-    void SPHSolver::setDomain(const Vec3& minimum, const Vec3& maximum)
+    void SPHSolverCpu::setDomain(const Vec3& minimum, const Vec3& maximum)
     {
         requireConfiguration();
         if (!hasIncreasingBounds(minimum, maximum))
@@ -59,7 +59,7 @@ namespace fundem
         maximum_ = maximum;
     }
 
-    void SPHSolver::setGravity(const Vec3& gravity)
+    void SPHSolverCpu::setGravity(const Vec3& gravity)
     {
         requireConfiguration();
         if (!isFinite(gravity))
@@ -69,7 +69,7 @@ namespace fundem
         gravity_ = gravity;
     }
 
-    void SPHSolver::setReferenceVelocity(Real referenceVelocity)
+    void SPHSolverCpu::setReferenceVelocity(Real referenceVelocity)
     {
         requireConfiguration();
         if (!isFinite(referenceVelocity) || referenceVelocity < 0)
@@ -79,7 +79,7 @@ namespace fundem
         referenceVelocity_ = referenceVelocity;
     }
 
-    std::size_t SPHSolver::addParticle(const SPHParticle& particle)
+    std::size_t SPHSolverCpu::addParticle(const SPHParticle& particle)
     {
         requireConfiguration();
         if (!particle.isValid())
@@ -89,7 +89,7 @@ namespace fundem
         return particles_.add(particle);
     }
 
-    void SPHSolver::initialize()
+    void SPHSolverCpu::initialize()
     {
         if (initialized_)
         {
@@ -147,7 +147,7 @@ namespace fundem
         initialized_ = true;
     }
 
-    void SPHSolver::TimeStepSignals::include(const SPHParticle& particle, const Vec3& carriedForce) noexcept
+    void SPHSolverCpu::TimeStepSignals::include(const SPHParticle& particle, const Vec3& carriedForce) noexcept
     {
         const Real speed = norm(particle.velocity());
         acousticVelocity = std::max(acousticVelocity, particle.soundSpeed() + speed);
@@ -156,7 +156,7 @@ namespace fundem
             normSquared(particle.inverseMass() * carriedForce));
     }
 
-    SPHSolver::TimeStepLimits SPHSolver::computeTimeStepLimits(const TimeStepSignals& signals) const noexcept
+    SPHSolverCpu::TimeStepLimits SPHSolverCpu::computeTimeStepLimits(const TimeStepSignals& signals) const noexcept
     {
         const Real h = minimumSmoothingLength_;
         // The maximum squared acceleration is nonnegative. Take its roots after the reduction.
@@ -171,7 +171,7 @@ namespace fundem
         return {acousticLimit, advectionLimit};
     }
 
-    Real SPHSolver::step(Real maximumTimeStep)
+    Real SPHSolverCpu::step(Real maximumTimeStep)
     {
         const bool refreshAdvection = advectionTimeRemaining_ <= std::numeric_limits<Real>::epsilon() * time_;
         if (refreshAdvection)
@@ -194,7 +194,7 @@ namespace fundem
         return timeStep;
     }
 
-    void SPHSolver::advanceTo(Real targetTime)
+    void SPHSolverCpu::advanceTo(Real targetTime)
     {
         if (!initialized_)
         {
@@ -215,7 +215,7 @@ namespace fundem
         }
     }
 
-    void SPHSolver::prepareAdvection()
+    void SPHSolverCpu::prepareAdvection()
     {
         // Reserve before replacing the held forces or stencil.
         acousticPairs_.reserve(neighborhood_.pairs().size());
@@ -261,7 +261,7 @@ namespace fundem
         timeStepLimits_ = computeTimeStepLimits(signals);
     }
 
-    void SPHSolver::advancePressureHalf(Real timeStep)
+    void SPHSolverCpu::advancePressureHalf(Real timeStep)
     {
         const Real halfStep = 0.5 * timeStep;
         for (std::size_t index = 0; index < particles_.size(); ++index)
@@ -301,7 +301,7 @@ namespace fundem
         }
     }
 
-    SPHSolver::TimeStepLimits SPHSolver::advanceDensityHalf(Real timeStep)
+    SPHSolverCpu::TimeStepLimits SPHSolverCpu::advanceDensityHalf(Real timeStep)
     {
         const Real halfStep = 0.5 * timeStep;
         for (std::size_t index = 0; index < stageParticles_.size(); ++index)
@@ -351,7 +351,7 @@ namespace fundem
         return computeTimeStepLimits(signals);
     }
 
-    void SPHSolver::advanceAcousticStep(Real timeStep)
+    void SPHSolverCpu::advanceAcousticStep(Real timeStep)
     {
         // Like the CK displacement buffer, these drifts leave the advection geometry and volumes fixed.
         advancePressureHalf(timeStep);
@@ -369,7 +369,7 @@ namespace fundem
         timeStepLimits_ = nextLimits;
     }
 
-    void SPHSolver::updateDiagnostics(SPHParticleStorage& particles, const SPHNeighborhood& neighborhood,
+    void SPHSolverCpu::updateDiagnostics(SPHParticleStorage& particles, const SPHNeighborhood& neighborhood,
         const std::vector<Vec3>& carriedDissipation, std::vector<Real>& densitySummation) const
     {
         // Public forces and gradient sums describe the published positions. The acoustic halves use their
