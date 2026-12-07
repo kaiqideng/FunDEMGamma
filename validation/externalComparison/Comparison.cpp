@@ -183,8 +183,8 @@ namespace fundem::validation
     }
 
     void ComparisonSolver::applyExternalLoadsCpu(
-        const HostParticleStates<Sphere>& sphereStates,
-        const HostParticleStates<LevelSetParticle>&,
+        const DEMHostParticleStates<Sphere>& sphereStates,
+        const DEMHostParticleStates<LevelSetParticle>&,
         const SphereRelatedInteractionStorage& sphereSphere,
         const SphereRelatedInteractionStorage& sphereLevelSet,
         const LevelSetInteractionStorage&,

@@ -1,6 +1,6 @@
 /// @file periodicBoundary.cpp
 #include "geometry/types/myLevelsetGeometry.h"
-#include "solver/Solver.h"
+#include "solver/DEMSolver.h"
 
 #if FUNDEMGAMMA_HAS_CUDA
 #include "data/CudaStatus.h"
@@ -38,7 +38,7 @@ namespace
             : path(fs::temp_directory_path() / ("fundemgamma-periodic-" +
                    std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())))
         {
-            require(fs::create_directory(path), "Could not create the periodic Solver test directory.");
+            require(fs::create_directory(path), "Could not create the periodic DEMSolver test directory.");
         }
         ~TemporaryDirectory()
         {
@@ -50,7 +50,7 @@ namespace
     };
 
 #if FUNDEMGAMMA_HAS_CUDA
-    /// Reads the total from the current GPU scan on the stream supplied to the Solver callback.
+    /// Reads the total from the current GPU scan on the stream supplied to the DEMSolver callback.
     int deviceCount(const NeighborRangeStorage& ranges, cudaStream_t stream)
     {
         const auto ends = ranges.device<NeighborRange::EndOffsetField>();
@@ -71,10 +71,10 @@ namespace
         MixedContacts, CoarseGrid
     };
 
-    class PeriodicSolver final : public Solver
+    class PeriodicSolver final : public DEMSolver
     {
     public:
-        PeriodicSolver(ExecutionMode mode, Scene scene, bool periodic, fs::path directory)
+        PeriodicSolver(DEMExecutionMode mode, Scene scene, bool periodic, fs::path directory)
             : mode_(mode), scene_(scene), periodic_(periodic), length_(scene == Scene::CoarseGrid ? 2.0 : 8.0),
               directory_(std::move(directory))
         {
@@ -84,9 +84,9 @@ namespace
         {
             switch (mode_)
             {
-            case ExecutionMode::Cpu: setExecutionCpu(2); break;
-            case ExecutionMode::Gpu: setExecutionGpu(0); break;
-            case ExecutionMode::Hybrid: setExecutionHybrid(2, 0); break;
+            case DEMExecutionMode::Cpu: setExecutionCpu(2); break;
+            case DEMExecutionMode::Gpu: setExecutionGpu(0); break;
+            case DEMExecutionMode::Hybrid: setExecutionHybrid(2, 0); break;
             }
             const Real minimumX = periodic_ ? 0 : -0.5 * length_;
             const bool periodicZ = periodic_ && scene_ == Scene::MixedContacts;
@@ -154,7 +154,7 @@ namespace
 
         void compareWith(const PeriodicSolver& ordinary) const
         {
-            require(stepIndex() == 2 && ordinary.stepIndex() == 2, "Solver did not finish both steps.");
+            require(stepIndex() == 2 && ordinary.stepIndex() == 2, "DEMSolver did not finish both steps.");
             for (std::size_t step = 0; step < contactCounts_.size(); ++step)
             {
                 const auto& counts = contactCounts_[step];
@@ -265,7 +265,7 @@ namespace
         }
 
         void applyExternalLoadsCpu(
-            const HostParticleStates<Sphere>&, const HostParticleStates<LevelSetParticle>&,
+            const DEMHostParticleStates<Sphere>&, const DEMHostParticleStates<LevelSetParticle>&,
             const SphereRelatedInteractionStorage& ss, const SphereRelatedInteractionStorage& sl,
             const LevelSetInteractionStorage& ll, std::size_t step) override
         {
@@ -274,7 +274,7 @@ namespace
 
 #if FUNDEMGAMMA_HAS_CUDA
         void applyExternalLoadsGpu(
-            const DeviceParticleStates<SphereStorage>&, const DeviceParticleStates<LevelSetParticleStorage>&,
+            const DEMDeviceParticleStates<SphereStorage>&, const DEMDeviceParticleStates<LevelSetParticleStorage>&,
             const SphereRelatedInteractionStorage& ss, const SphereRelatedInteractionStorage& sl,
             const LevelSetInteractionStorage& ll, std::size_t step, cudaStream_t stream) override
         {
@@ -283,7 +283,7 @@ namespace
         }
 
         void applyExternalLoadsHybrid(
-            const DeviceParticleStates<SphereStorage>&, const HostParticleStates<LevelSetParticle>&,
+            const DEMDeviceParticleStates<SphereStorage>&, const DEMHostParticleStates<LevelSetParticle>&,
             const SphereRelatedInteractionStorage& ss, const SphereRelatedInteractionStorage& sl,
             const LevelSetInteractionStorage::ConstHostView& ll, std::size_t step, cudaStream_t stream) override
         {
@@ -292,7 +292,7 @@ namespace
         }
 #endif
 
-        ExecutionMode mode_;
+        DEMExecutionMode mode_;
         Scene scene_;
         bool periodic_;
         Real length_;
@@ -306,11 +306,11 @@ int main(int argc, char** argv)
 {
     try
     {
-        require(argc == 2, "Select a Solver backend (cpu, gpu, hybrid).");
+        require(argc == 2, "Select a DEMSolver backend (cpu, gpu, hybrid).");
         const std::string_view backend(argv[1]);
-        require(backend == "cpu" || backend == "gpu" || backend == "hybrid", "Unknown Solver backend.");
-        const ExecutionMode mode = backend == "cpu" ? ExecutionMode::Cpu :
-            (backend == "gpu" ? ExecutionMode::Gpu : ExecutionMode::Hybrid);
+        require(backend == "cpu" || backend == "gpu" || backend == "hybrid", "Unknown DEMSolver backend.");
+        const DEMExecutionMode mode = backend == "cpu" ? DEMExecutionMode::Cpu :
+            (backend == "gpu" ? DEMExecutionMode::Gpu : DEMExecutionMode::Hybrid);
         const TemporaryDirectory temporary;
         for (const Scene scene : {Scene::MixedContacts, Scene::CoarseGrid})
         {
@@ -326,7 +326,7 @@ int main(int argc, char** argv)
     }
     catch (const std::exception& error)
     {
-        std::fprintf(stderr, "Periodic Solver test failed: %s\n", error.what());
+        std::fprintf(stderr, "Periodic DEMSolver test failed: %s\n", error.what());
         return 1;
     }
 }

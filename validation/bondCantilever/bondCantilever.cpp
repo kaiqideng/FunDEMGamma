@@ -1,6 +1,6 @@
 /// @file bondCantilever.cpp
 #include "data/AnimationOutput.h"
-#include "solver/Solver.h"
+#include "solver/DEMSolver.h"
 
 #include <algorithm>
 #include <array>
@@ -49,10 +49,10 @@ namespace
     }
 
     /// Runs the inherited eleven-sphere cantilever with fixed-end rotation and translation.
-    class BondCantilever final : public Solver
+    class BondCantilever final : public DEMSolver
     {
     public:
-        /// Sets the directory for Solver outputs.
+        /// Sets the directory for DEMSolver outputs.
         explicit BondCantilever(const std::filesystem::path& outputDirectory)
         {
             setOutputDirectory(outputDirectory.string());
@@ -114,8 +114,8 @@ namespace
     private:
         /// Adds the ramped vertical load and damps each particle's resultant force and torque.
         void applyExternalLoadsCpu(
-            const HostParticleStates<Sphere>& sphereStates,
-            const HostParticleStates<LevelSetParticle>&,
+            const DEMHostParticleStates<Sphere>& sphereStates,
+            const DEMHostParticleStates<LevelSetParticle>&,
             const SphereRelatedInteractionStorage&,
             const SphereRelatedInteractionStorage&,
             const LevelSetInteractionStorage&,
@@ -147,7 +147,7 @@ namespace
     }
 
     /// Extracts the free-end Z displacement and the static beam reference at every saved step.
-    void writeTipDisplacementCsv(const std::filesystem::path& initializationDirectory,
+    void writeTipDisplacementCsv(const std::filesystem::path& stateDirectory,
                                  const std::filesystem::path& csvPath)
     {
         std::ofstream csv(csvPath);
@@ -161,7 +161,7 @@ namespace
         {
             std::ostringstream stepDirectoryName;
             stepDirectoryName << "step_" << std::setfill('0') << std::setw(12) << step;
-            const auto spheresPath = initializationDirectory / stepDirectoryName.str() / "spheres.h5";
+            const auto spheresPath = stateDirectory / stepDirectoryName.str() / "spheres.h5";
             const outputDetail::File spheres{H5Fopen(spheresPath.string().c_str(), H5F_ACC_RDONLY, H5P_DEFAULT)};
             const outputDetail::Dataset positionsDataset{H5Dopen2(spheres.id(), "position", H5P_DEFAULT)};
             const outputDetail::DataSpace shape{H5Dget_space(positionsDataset.id())};
@@ -212,7 +212,7 @@ namespace
     }
 } // namespace
 
-/// Runs the beam or extracts the displacement curve from a saved State initialization.
+/// Runs the beam or extracts the displacement curve from a saved State series.
 int main(int argc, char** argv)
 {
     try
@@ -230,7 +230,7 @@ int main(int argc, char** argv)
             return 0;
         }
         std::cerr << "Usage: bondCantilever OUTPUT_DIRECTORY\n"
-                  << "       bondCantilever --extract STATE_INITIALIZATION_DIRECTORY CSV_PATH\n";
+                  << "       bondCantilever --extract STATE_DIRECTORY CSV_PATH\n";
     }
     catch (const std::exception& error)
     {

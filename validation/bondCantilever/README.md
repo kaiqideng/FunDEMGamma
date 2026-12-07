@@ -28,13 +28,13 @@ case_bin=../.build/FunDEMGamma/wsl-debug/validation/bondCantilever/bondCantileve
 run_dir=$(mktemp -d /tmp/fundem-bond-cantilever.XXXXXX)
 
 "$case_bin" "$run_dir"
-"$case_bin" --extract "$run_dir/state/init_000001_step_000000000000" "$run_dir/tipDisplacement.csv"
+"$case_bin" --extract "$run_dir/state" "$run_dir/tipDisplacement.csv"
 gnuplot -c validation/bondCantilever/plotTipDisplacement.gp \
   "$run_dir/tipDisplacement.csv" "$run_dir/tipDisplacement.png"
 ~~~
 
-The extraction command reads the saved State step, time and sphere positions. It checks the fixed center and compares the final displacement with the static reference.
+The extraction command reads the saved step, time and sphere positions from `state/step_<step>/spheres.h5`. It checks the fixed center and compares the final displacement with the static reference.
 
 ## Recorded result
 
-The CPU Solver produced 2,001 State snapshots. The free-end displacement at 1 s was +8.518032 mm. The peak sampled displacement was +8.610080 mm at 1.010 s. At 10 s the displacement was +8.488224 mm, compared with +8.488264 mm for the static reference.
+The CPU `DEMSolver` produced 2,001 State snapshots. The free-end displacement at 1 s was +8.518032 mm. The peak sampled displacement was +8.610080 mm at 1.010 s. At 10 s the displacement was +8.488224 mm, compared with +8.488264 mm for the static reference.

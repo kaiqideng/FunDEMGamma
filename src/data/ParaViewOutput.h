@@ -2,8 +2,10 @@
 #pragma once
 
 #include "math/Vec3.h"
+#include "particle/storage/LevelSetParticleStorage.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -15,9 +17,9 @@
 
 namespace fundem
 {
-    /// Writes a ParaView 6.1 scene for all committed VTKHDF frames in the animation directory.
-    inline void writeAnimationScene(const std::filesystem::path& animationDirectory,
-                                    const Vec3& minimumBoundary, const Vec3& maximumBoundary, bool hasLevelSetParticles)
+    /// Writes a ParaView 6.1 scene with independent particle and ground displays.
+    inline void writeAnimationScene(const std::filesystem::path& animationDirectory, const Vec3& minimumBoundary,
+                                    const Vec3& maximumBoundary, const LevelSetParticleStorage& levelSetParticles)
     {
         std::vector<std::string> frameNames;
         if (std::filesystem::is_directory(animationDirectory))
@@ -53,6 +55,18 @@ namespace fundem
         }
 #endif
 
+        const bool hasLevelSetParticles = levelSetParticles.size() != 0;
+        std::vector<std::size_t> groundRows;
+        // Animation frames write Level Set points in storage order, and new particles are appended.
+        for (std::size_t particleRow = 0; particleRow < levelSetParticles.size(); ++particleRow)
+        {
+            if (levelSetParticles.host(particleRow).inverseMass() == 0)
+            {
+                groundRows.push_back(particleRow);
+            }
+        }
+        const bool hasGround = !groundRows.empty();
+
         constexpr std::string_view k_surfaceScript = R"py(
 from math import atan2, degrees, sqrt
 from vtkmodules.vtkCommonDataModel import vtkCompositeDataSet
@@ -69,7 +83,7 @@ def named_blocks(dataset):
 particles = named_blocks(self.GetInputDataObject(0, 0))
 surfaces = vtkAppendPolyData()
 spheres = particles.get("spheres")
-if spheres and spheres.GetNumberOfPoints():
+if not ground_only and spheres and spheres.GetNumberOfPoints():
     unit_sphere = vtkSphereSource()
     unit_sphere.SetRadius(1)
     unit_sphere.SetThetaResolution(16)
@@ -89,6 +103,8 @@ if level_sets and level_sets.GetNumberOfPoints():
     geometry_ids = level_sets.GetPointData().GetArray("geometry_id")
     orientations = level_sets.GetPointData().GetArray("orientation")
     for row in range(level_sets.GetNumberOfPoints()):
+        if (row in ground_rows) != ground_only:
+            continue
         geometry_id = int(geometry_ids.GetTuple1(row))
         pose = vtkTransform()
         pose.Translate(*level_sets.GetPoint(row))
@@ -139,6 +155,14 @@ if surfaces.GetNumberOfInputConnections(0):
                 }
             };
 
+            const auto writeVectorProperty = [&](const char* name, const Vec3& value)
+            {
+                scene << "    <Property name=\"" << name << "\" number_of_elements=\"3\">"
+                      << "<Element index=\"0\" value=\"" << value.x << "\"/>"
+                      << "<Element index=\"1\" value=\"" << value.y << "\"/>"
+                      << "<Element index=\"2\" value=\"" << value.z << "\"/></Property>\n";
+            };
+
             scene << R"xml(<GenericParaViewApplication>
 <ServerManagerState version="6.1.0">
   <Proxy group="sources" type="HDFReader" id="1" servers="1">
@@ -159,44 +183,57 @@ if surfaces.GetNumberOfInputConnections(0):
                 scene << "\"/>\n    </Property>\n  </Proxy>\n";
             }
 
-            scene << R"xml(  <Proxy group="filters" type="ProgrammableFilter" id="3" servers="1">
-    <Property name="Input" number_of_elements=")xml" << (hasLevelSetParticles ? 2 : 1) << "\">\n"
-                  << "      <Proxy value=\"1\" output_port=\"0\"/>\n";
-            if (hasLevelSetParticles)
+            const auto writeSurfaceDisplay = [&](int filterId, int representationId, bool groundOnly, const Vec3& color)
             {
-                scene << "      <Proxy value=\"2\" output_port=\"0\"/>\n";
-            }
-            scene << R"xml(    </Property>
+                scene << R"xml(  <Proxy group="filters" type="ProgrammableFilter" id=")xml" << filterId
+                      << R"xml(" servers="1">
+    <Property name="Input" number_of_elements=")xml" << (hasLevelSetParticles ? 2 : 1) << "\">\n"
+                      << "      <Proxy value=\"1\" output_port=\"0\"/>\n";
+                if (hasLevelSetParticles)
+                {
+                    scene << "      <Proxy value=\"2\" output_port=\"0\"/>\n";
+                }
+                scene << R"xml(    </Property>
     <Property name="OutputDataSetType" number_of_elements="1"><Element index="0" value="0"/></Property>
-    <Property name="Script" number_of_elements="1"><Element index="0" value=")xml";
-            writeAttribute(k_surfaceScript);
-            scene << R"xml("/></Property>
+    <Property name="Script" number_of_elements="1"><Element index="0" value=")xml"
+                      << "ground_only = " << (groundOnly ? "True" : "False") << "&#10;ground_rows = set((";
+                for (const std::size_t particleRow : groundRows)
+                {
+                    scene << particleRow << ',';
+                }
+                scene << "))";
+                writeAttribute(k_surfaceScript);
+                scene << R"xml("/></Property>
   </Proxy>
-  <Proxy group="representations" type="GeometryRepresentation" id="4" servers="21">
-    <Property name="Input" number_of_elements="1"><Proxy value="3" output_port="0"/></Property>
+  <Proxy group="representations" type="GeometryRepresentation" id=")xml" << representationId
+                      << R"xml(" servers="21">
+    <Property name="Input" number_of_elements="1"><Proxy value=")xml" << filterId << R"xml(" output_port="0"/></Property>
     <Property name="Visibility" number_of_elements="1"><Element index="0" value="1"/></Property>
     <Property name="Representation" number_of_elements="1"><Element index="0" value="Surface"/></Property>
-    <Property name="DiffuseColor" number_of_elements="3">
-      <Element index="0" value="0.90"/><Element index="1" value="0.52"/><Element index="2" value="0.30"/>
-    </Property>
-  </Proxy>
-  <Proxy group="views" type="RenderView" id="5" servers="21">
-    <Property name="Representations" number_of_elements="1"><Proxy value="4"/></Property>
-    <Property name="CameraParallelProjection" number_of_elements="1"><Element index="0" value="1"/></Property>
+)xml";
+                writeVectorProperty("DiffuseColor", color);
+                scene << "  </Proxy>\n";
+            };
+            writeSurfaceDisplay(3, 4, false, {0.90, 0.52, 0.30});
+            if (hasGround)
+            {
+                writeSurfaceDisplay(10, 11, true, {0.68, 0.73, 0.79});
+            }
+            scene << R"xml(  <Proxy group="views" type="RenderView" id="5" servers="21">
+    <Property name="Representations" number_of_elements=")xml" << (hasGround ? 2 : 1) << "\"><Proxy value=\"4\"/>";
+            if (hasGround)
+            {
+                scene << "<Proxy value=\"11\"/>";
+            }
+            scene << "</Property>\n";
+            scene << R"xml(    <Property name="CameraParallelProjection" number_of_elements="1"><Element index="0" value="0"/></Property>
     <Property name="CameraViewUp" number_of_elements="3">
       <Element index="0" value="0"/><Element index="1" value="0"/><Element index="2" value="1"/>
     </Property>
 )xml";
-            const auto writeViewVector = [&](const char* name, const Vec3& value)
-            {
-                scene << "    <Property name=\"" << name << "\" number_of_elements=\"3\">"
-                      << "<Element index=\"0\" value=\"" << value.x << "\"/>"
-                      << "<Element index=\"1\" value=\"" << value.y << "\"/>"
-                      << "<Element index=\"2\" value=\"" << value.z << "\"/></Property>\n";
-            };
-            writeViewVector("CameraPosition", camera);
-            writeViewVector("CameraFocalPoint", center);
-            writeViewVector("CenterOfRotation", center);
+            writeVectorProperty("CameraPosition", camera);
+            writeVectorProperty("CameraFocalPoint", center);
+            writeVectorProperty("CenterOfRotation", center);
             scene << "    <Property name=\"CameraParallelScale\" number_of_elements=\"1\">"
                   << "<Element index=\"0\" value=\"" << length * 0.65 << "\"/></Property>\n";
             scene << R"xml(  </Proxy>
@@ -225,9 +262,20 @@ if surfaces.GetNumberOfInputConnections(0):
             {
                 scene << "    <Item id=\"2\" name=\"Geometry library\"/>\n";
             }
-            scene << R"xml(    <Item id="3" name="Particle surfaces"/>
-  </ProxyCollection>
-  <ProxyCollection name="representations"><Item id="4" name="ParticleRepresentation"/></ProxyCollection>
+            scene << "    <Item id=\"3\" name=\"Particle surfaces\"/>\n";
+            if (hasGround)
+            {
+                scene << "    <Item id=\"10\" name=\"Ground surfaces\"/>\n";
+            }
+            scene << R"xml(  </ProxyCollection>
+  <ProxyCollection name="representations">
+    <Item id="4" name="ParticleRepresentation"/>
+)xml";
+            if (hasGround)
+            {
+                scene << "    <Item id=\"11\" name=\"GroundRepresentation\"/>\n";
+            }
+            scene << R"xml(  </ProxyCollection>
   <ProxyCollection name="views"><Item id="5" name="RenderView1"/></ProxyCollection>
   <ProxyCollection name="layouts"><Item id="6" name="Layout #1"/></ProxyCollection>
   <ProxyCollection name="timekeeper"><Item id="7" name="TimeKeeper1"/></ProxyCollection>

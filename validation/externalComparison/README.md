@@ -2,7 +2,7 @@
 
 This suite reproduces the 35 registered LAMMPS and three registered PFC cases from FunDEMBeta. It runs each FunDEMGamma scene on one CPU thread at the source time step and at half that time step, with the same physical duration. The PFC sweep covers all 16 damping ratios for the Md = 0 row. The two singled-out damping ratios are also run as separate fixtures.
 
-FunDEMBeta's initial particle states, material-pair coefficients, gravitational loading and wall grid sampling are carried over. The compatibility mapping evaluates the source harmonic restitution at the material pair, where FunDEMGamma stores damping. Wall sampling uses FunDEMGamma's level-set storage, and all trajectories are evaluated using the regular FunDEMGamma Solver loop. The drag fixture uses the Solver's external-load callback.
+FunDEMBeta's initial particle states, material-pair coefficients, gravitational loading and wall grid sampling are carried over. The compatibility mapping evaluates the source harmonic restitution at the material pair, where FunDEMGamma stores damping. Wall sampling uses FunDEMGamma's level-set storage, and all trajectories are evaluated using the regular FunDEMGamma `DEMSolver` loop. The drag fixture uses the `DEMSolver` external-load callback.
 
 Each LAMMPS trajectory is sampled at every integration step. The PFC traces have a fixed 0.1 ms sampling interval at both integration step sizes. The callback finishes the velocity-Verlet kick on its sample copies because integration finishes the second kick after the callback returns. Saved pointwise discrepancies, original physical acceptance criteria and the half-step comparison are tracked separately.
 

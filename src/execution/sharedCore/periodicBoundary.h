@@ -17,7 +17,7 @@ namespace fundem
     }
 
     /// Folds enabled coordinates into the half-open primary domain for grid queries.
-    /// Solver initialization guarantees a positive length for each enabled axis.
+    /// DEMSolver initialization guarantees a positive length for each enabled axis.
     FUNDEM_MATH_HD inline Vec3 wrapPeriodicPosition(
         const Vec3& position,
         const Vec3& minimumBoundary,

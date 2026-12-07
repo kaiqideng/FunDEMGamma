@@ -1,6 +1,6 @@
 /// @file sphereBounce.cpp
 #include "geometry/types/myLevelsetGeometry.h"
-#include "solver/Solver.h"
+#include "solver/DEMSolver.h"
 
 #include <filesystem>
 #include <iostream>
@@ -9,7 +9,7 @@ namespace
 {
     using namespace fundem;
 
-    class SphereBounce final : public Solver
+    class SphereBounce final : public DEMSolver
     {
     public:
         /// Sets the animation output directory.
@@ -67,13 +67,15 @@ namespace
 /// Runs the sphere rebound and writes the animation to the requested directory.
 int main(int argc, char** argv)
 {
-    if (argc != 2)
+    if (argc != 1 && argc != 2)
     {
-        std::cerr << "Usage: sphereBounce OUTPUT_DIRECTORY\n";
+        std::cerr << "Usage: sphereBounce [OUTPUT_DIRECTORY]\n";
         return 1;
     }
 
-    const auto outputDirectory = std::filesystem::absolute(argv[1]);
+    const auto tutorialDirectory = std::filesystem::absolute(argv[0]).parent_path();
+    const auto outputDirectory = argc == 1 ? tutorialDirectory / "sphereBounce-output"
+                                           : std::filesystem::absolute(argv[1]);
     std::cout << "Animation output: " << (outputDirectory / "animation") << std::endl;
     SphereBounce solver(outputDirectory);
     solver.configure();

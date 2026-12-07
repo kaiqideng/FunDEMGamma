@@ -1,5 +1,5 @@
-/// @file Solver.cpp
-#include "Solver.h"
+/// @file DEMSolver.cpp
+#include "DEMSolver.h"
 
 #if FUNDEMGAMMA_HAS_CUDA
 #include "data/CudaStatus.h"
@@ -63,27 +63,27 @@ namespace fundem
         }
     } // namespace
 
-    std::size_t Solver::add(const ParticleMaterial& particleMaterial)
+    std::size_t DEMSolver::add(const ParticleMaterial& particleMaterial)
     {
-        if (state_ != SolverState::Configurating)
+        if (state_ != DEMSolverState::Configurating)
         {
             throw std::logic_error("Model additions are locked until finalize().");
         }
         return particleMaterials_.add(particleMaterial);
     }
 
-    std::size_t Solver::add(const BondMaterial& bondMaterial)
+    std::size_t DEMSolver::add(const BondMaterial& bondMaterial)
     {
-        if (state_ != SolverState::Configurating)
+        if (state_ != DEMSolverState::Configurating)
         {
             throw std::logic_error("Model additions are locked until finalize().");
         }
         return bondMaterials_.add(bondMaterial);
     }
 
-    std::size_t Solver::add(const LinearContactMaterial& contactMaterial)
+    std::size_t DEMSolver::add(const LinearContactMaterial& contactMaterial)
     {
-        if (state_ != SolverState::Configurating)
+        if (state_ != DEMSolverState::Configurating)
         {
             throw std::logic_error("Model additions are locked until finalize().");
         }
@@ -93,9 +93,9 @@ namespace fundem
         return linearContactMaterials_.add(contactMaterial);
     }
 
-    std::size_t Solver::add(const LevelSetContactMaterial& contactMaterial)
+    std::size_t DEMSolver::add(const LevelSetContactMaterial& contactMaterial)
     {
-        if (state_ != SolverState::Configurating)
+        if (state_ != DEMSolverState::Configurating)
         {
             throw std::logic_error("Model additions are locked until finalize().");
         }
@@ -104,18 +104,18 @@ namespace fundem
         return levelSetContactMaterials_.add(contactMaterial);
     }
 
-    int Solver::add(const GeometryInput& geometry)
+    int DEMSolver::add(const GeometryInput& geometry)
     {
-        if (state_ != SolverState::Configurating)
+        if (state_ != DEMSolverState::Configurating)
         {
             throw std::logic_error("Model additions are locked until finalize().");
         }
         return geometries_.add(geometry);
     }
 
-    std::size_t Solver::add(const Sphere& sphere)
+    std::size_t DEMSolver::add(const Sphere& sphere)
     {
-        if (state_ != SolverState::Configurating)
+        if (state_ != DEMSolverState::Configurating)
         {
             throw std::logic_error("Model additions are locked until finalize().");
         }
@@ -123,9 +123,9 @@ namespace fundem
         return spheres_.add(sphere);
     }
 
-    std::size_t Solver::add(const LevelSetParticle& particle)
+    std::size_t DEMSolver::add(const LevelSetParticle& particle)
     {
-        if (state_ != SolverState::Configurating)
+        if (state_ != DEMSolverState::Configurating)
         {
             throw std::logic_error("Model additions are locked until finalize().");
         }
@@ -134,9 +134,9 @@ namespace fundem
         return levelSetParticles_.add(particle);
     }
 
-    std::size_t Solver::add(const Bond& bond)
+    std::size_t DEMSolver::add(const Bond& bond)
     {
-        if (state_ != SolverState::Configurating)
+        if (state_ != DEMSolverState::Configurating)
         {
             throw std::logic_error("Model additions are locked until finalize().");
         }
@@ -172,11 +172,11 @@ namespace fundem
         return bonds->add(bond);
     }
 
-    void Solver::addSteps(std::size_t stepCount)
+    void DEMSolver::addSteps(std::size_t stepCount)
     {
-        if (state_ != SolverState::Configurating)
+        if (state_ != DEMSolverState::Configurating)
         {
-            throw std::logic_error("Solver settings are locked until finalize().");
+            throw std::logic_error("DEMSolver settings are locked until finalize().");
         }
         if (stepCount > std::numeric_limits<std::size_t>::max() - stepIndex_)
         {
@@ -185,7 +185,7 @@ namespace fundem
         totalSteps_ = stepIndex_ + stepCount;
     }
 
-    void Solver::setExecutionCpu(int cpuThreadCount)
+    void DEMSolver::setExecutionCpu(int cpuThreadCount)
     {
         if (hasEnteredInitialization_)
         {
@@ -198,10 +198,10 @@ namespace fundem
 #ifdef _OPENMP
         omp_set_num_threads(cpuThreadCount);
 #endif
-        executionMode_ = ExecutionMode::Cpu;
+        executionMode_ = DEMExecutionMode::Cpu;
     }
 
-    void Solver::setExecutionGpu(int gpuDeviceId)
+    void DEMSolver::setExecutionGpu(int gpuDeviceId)
     {
 #if FUNDEMGAMMA_HAS_CUDA
         if (hasEnteredInitialization_)
@@ -222,14 +222,14 @@ namespace fundem
 #ifdef _OPENMP
         omp_set_num_threads(1);
 #endif
-        executionMode_ = ExecutionMode::Gpu;
+        executionMode_ = DEMExecutionMode::Gpu;
 #else
         (void)gpuDeviceId;
         throw std::logic_error("GPU execution requires a FunDEMGamma build with CUDA support.");
 #endif
     }
 
-    void Solver::setExecutionHybrid(int cpuThreadCount, int gpuDeviceId)
+    void DEMSolver::setExecutionHybrid(int cpuThreadCount, int gpuDeviceId)
     {
 #if FUNDEMGAMMA_HAS_CUDA
         if (hasEnteredInitialization_)
@@ -254,7 +254,7 @@ namespace fundem
 #ifdef _OPENMP
         omp_set_num_threads(cpuThreadCount);
 #endif
-        executionMode_ = ExecutionMode::Hybrid;
+        executionMode_ = DEMExecutionMode::Hybrid;
 #else
         (void)cpuThreadCount;
         (void)gpuDeviceId;
@@ -262,11 +262,11 @@ namespace fundem
 #endif
     }
 
-    void Solver::setDomain(const Vec3& minimumBoundary, const Vec3& maximumBoundary)
+    void DEMSolver::setDomain(const Vec3& minimumBoundary, const Vec3& maximumBoundary)
     {
-        if (state_ != SolverState::Configurating)
+        if (state_ != DEMSolverState::Configurating)
         {
-            throw std::logic_error("Solver settings are locked until finalize().");
+            throw std::logic_error("DEMSolver settings are locked until finalize().");
         }
         if (!isFinite(minimumBoundary) || !isFinite(maximumBoundary) ||
             minimumBoundary.x > maximumBoundary.x || minimumBoundary.y > maximumBoundary.y ||
@@ -291,11 +291,11 @@ namespace fundem
         maximumBoundary_ = maximumBoundary;
     }
 
-    void Solver::setPeriodicAxes(bool periodicX, bool periodicY, bool periodicZ)
+    void DEMSolver::setPeriodicAxes(bool periodicX, bool periodicY, bool periodicZ)
     {
-        if (state_ != SolverState::Configurating)
+        if (state_ != DEMSolverState::Configurating)
         {
-            throw std::logic_error("Solver settings are locked until finalize().");
+            throw std::logic_error("DEMSolver settings are locked until finalize().");
         }
         const FixedArray<bool, 3> periodicAxes{periodicX, periodicY, periodicZ};
         if (periodicAxes_ == periodicAxes)
@@ -309,11 +309,11 @@ namespace fundem
         periodicAxes_ = periodicAxes;
     }
 
-    void Solver::setTimeStep(Real timeStep)
+    void DEMSolver::setTimeStep(Real timeStep)
     {
-        if (state_ != SolverState::Configurating)
+        if (state_ != DEMSolverState::Configurating)
         {
-            throw std::logic_error("Solver settings are locked until finalize().");
+            throw std::logic_error("DEMSolver settings are locked until finalize().");
         }
         if (!isFinite(timeStep) || timeStep <= 0)
         {
@@ -322,11 +322,11 @@ namespace fundem
         timeStep_ = timeStep;
     }
 
-    void Solver::setGravity(const Vec3& gravity)
+    void DEMSolver::setGravity(const Vec3& gravity)
     {
-        if (state_ != SolverState::Configurating)
+        if (state_ != DEMSolverState::Configurating)
         {
-            throw std::logic_error("Solver settings are locked until finalize().");
+            throw std::logic_error("DEMSolver settings are locked until finalize().");
         }
         if (!isFinite(gravity))
         {
@@ -335,7 +335,7 @@ namespace fundem
         gravity_ = gravity;
     }
 
-    void Solver::setOutputDirectory(const std::string& directory)
+    void DEMSolver::setOutputDirectory(const std::string& directory)
     {
         if (hasEnteredInitialization_)
         {
@@ -348,7 +348,7 @@ namespace fundem
         outputDirectory_ = directory;
     }
 
-    void Solver::setStateOutputIntervalSteps(std::size_t intervalSteps)
+    void DEMSolver::setStateOutputIntervalSteps(std::size_t intervalSteps)
     {
         if (hasEnteredInitialization_)
         {
@@ -361,7 +361,7 @@ namespace fundem
         stateOutputIntervalSteps_ = intervalSteps;
     }
 
-    void Solver::setAnimationOutputIntervalSteps(std::size_t intervalSteps)
+    void DEMSolver::setAnimationOutputIntervalSteps(std::size_t intervalSteps)
     {
         if (hasEnteredInitialization_)
         {
@@ -374,7 +374,7 @@ namespace fundem
         animationOutputIntervalSteps_ = intervalSteps;
     }
 
-    void Solver::setAnimationOutputFields(const AnimationOutputFields& extraFields)
+    void DEMSolver::setAnimationOutputFields(const AnimationOutputFields& extraFields)
     {
         if (hasEnteredInitialization_)
         {
@@ -383,7 +383,7 @@ namespace fundem
         animationOutputFields_ = AnimationOutputFields{extraFields};
     }
 
-    void Solver::validatePeriodicDomainLengths() const
+    void DEMSolver::validatePeriodicDomainLengths() const
     {
         if (!hasPeriodicAxes(periodicAxes_))
         {
@@ -401,7 +401,7 @@ namespace fundem
         }
     }
 
-    void Solver::validatePeriodicContactSearchReach() const
+    void DEMSolver::validatePeriodicContactSearchReach() const
     {
         if (!hasPeriodicAxes(periodicAxes_))
         {
@@ -423,13 +423,16 @@ namespace fundem
         }
     }
 
-    void Solver::initialize()
+    void DEMSolver::initialize()
     {
-        if (state_ != SolverState::Configurating)
+        if (state_ != DEMSolverState::Configurating)
         {
-            throw std::logic_error("Solver::initialize() requires SolverState::Configurating.");
+            throw std::logic_error("DEMSolver::initialize() requires DEMSolverState::Configurating.");
         }
         hasEnteredInitialization_ = true;
+#if defined(FUNDEMGAMMA_SOLVER_HAS_HDF5)
+        const bool isFirstInitialization = initializationIndex_ == 0;
+#endif
 
         try
         {
@@ -447,9 +450,9 @@ namespace fundem
             const cudaStream_t stream = cudaStreamPerThread;
             switch (executionMode_)
             {
-            case ExecutionMode::Cpu:
+            case DEMExecutionMode::Cpu:
                 break;
-            case ExecutionMode::Gpu:
+            case DEMExecutionMode::Gpu:
                 particleMaterials_.upload(stream);
                 linearContactMaterials_.upload(stream);
                 bondMaterials_.upload(stream);
@@ -463,7 +466,7 @@ namespace fundem
                 levelSetGrid_.upload(stream);
                 levelSetLevelSetInteractions_.upload(stream);
                 break;
-            case ExecutionMode::Hybrid:
+            case DEMExecutionMode::Hybrid:
                 particleMaterials_.upload(stream);
                 linearContactMaterials_.upload(stream);
                 bondMaterials_.upload(stream);
@@ -477,72 +480,97 @@ namespace fundem
             }
 #endif
 
-            std::size_t initializationIndex = initializationIndex_ + 1;
 #if defined(FUNDEMGAMMA_SOLVER_HAS_HDF5)
-            const auto stateDirectory = std::filesystem::path(outputDirectory_) / "state";
-            std::filesystem::path initializationDirectory;
-            while (true)
+            const std::filesystem::path outputDirectory(outputDirectory_);
+            if (isFirstInitialization)
             {
-                std::ostringstream directoryName;
-                directoryName << "init_" << std::setfill('0') << std::setw(6) << initializationIndex
-                              << "_step_" << std::setw(12) << stepIndex_;
-                initializationDirectory = stateDirectory / directoryName.str();
-                if (!std::filesystem::exists(initializationDirectory))
+                const auto resolvedOutputDirectory = std::filesystem::weakly_canonical(
+                    std::filesystem::absolute(outputDirectory));
+                if (resolvedOutputDirectory == resolvedOutputDirectory.root_path())
                 {
-                    break;
+                    throw std::invalid_argument("The solver output directory must be below the filesystem root.");
                 }
-                ++initializationIndex;
+                std::filesystem::create_directories(outputDirectory);
+                for (const auto& entry : std::filesystem::directory_iterator(outputDirectory))
+                {
+                    std::filesystem::remove_all(entry.path());
+                }
             }
 
-            stateOutputDetail::writeStateDirectory(
-                initializationDirectory, [&](const std::filesystem::path& directory)
-                {
-                    writeStateModel(
-                        directory / "model", particleMaterials_, bondMaterials_, linearContactMaterials_,
-                        levelSetContactMaterials_, geometries_, spheres_, levelSetParticles_,
-                        sphereSphereInteractions_.bonds(), sphereLevelSetInteractions_.bonds(),
-                        levelSetLevelSetInteractions_.bonds(), minimumBoundary_, maximumBoundary_, gravity_,
-                        stepIndex_, time_, timeStep_, periodicAxes_);
-                });
+            writeGeometryLibrary(outputDirectory / "animation" / "geometry.vtkhdf", geometries_);
+            std::ostringstream modelDirectoryName;
+            modelDirectoryName << "init_" << std::setfill('0') << std::setw(6) << (initializationIndex_ + 1)
+                               << "_step_" << std::setw(12) << stepIndex_;
+            writeModel(
+                outputDirectory / "model" / modelDirectoryName.str(),
+                particleMaterials_, bondMaterials_, linearContactMaterials_, levelSetContactMaterials_,
+                geometries_, spheres_, levelSetParticles_, sphereSphereInteractions_.bonds(),
+                sphereLevelSetInteractions_.bonds(), levelSetLevelSetInteractions_.bonds(),
+                minimumBoundary_, maximumBoundary_, gravity_, stepIndex_, time_, timeStep_, periodicAxes_);
 #endif
-            initializationIndex_ = initializationIndex;
-            state_ = SolverState::Stepping;
+            initializationIndex_++;
+            state_ = DEMSolverState::Stepping;
         }
         catch (...)
         {
-            state_ = SolverState::Configurating;
+            state_ = DEMSolverState::Configurating;
             throw;
         }
+
+        if (stepIndex_ >= totalSteps_)
+        {
+            return;
+        }
+        initializeParticleLoads();
+
+#if defined(FUNDEMGAMMA_SOLVER_HAS_HDF5)
+        if (isFirstInitialization)
+        {
+            try
+            {
+#if FUNDEMGAMMA_HAS_CUDA
+                download(cudaStreamPerThread);
+#endif
+                writeState(0);
+                writeAnimationFrame();
+            }
+            catch (...)
+            {
+                std::string finalizationError;
+                try
+                {
+                    finalize();
+                }
+                catch (const std::exception& error)
+                {
+                    finalizationError = std::string("Finalization failed after a solver output error: ") + error.what();
+                }
+                if (!finalizationError.empty())
+                {
+                    std::throw_with_nested(std::runtime_error(finalizationError));
+                }
+                throw;
+            }
+        }
+#endif
     }
 
 #if FUNDEMGAMMA_HAS_CUDA
-    void Solver::download(cudaStream_t stream)
+    void DEMSolver::download(cudaStream_t stream)
     {
-        if (executionMode_ == ExecutionMode::Cpu)
+        if (executionMode_ == DEMExecutionMode::Cpu)
         {
             return;
         }
 
         spheres_.download(stream);
-        if (state_ == SolverState::Finalizing)
-        {
-            sphereSphereInteractions_.download(stream);
-            sphereLevelSetInteractions_.download(stream);
-            if (executionMode_ == ExecutionMode::Gpu)
-            {
-                levelSetParticles_.download(stream);
-                levelSetLevelSetInteractions_.download(stream);
-            }
-            return;
-        }
-
         sphereSphereInteractions_.contactRanges().download(stream);
         sphereSphereInteractions_.contacts().download(stream);
         sphereSphereInteractions_.bonds().download(stream);
         sphereLevelSetInteractions_.contactRanges().download(stream);
         sphereLevelSetInteractions_.contacts().download(stream);
         sphereLevelSetInteractions_.bonds().download(stream);
-        if (executionMode_ == ExecutionMode::Gpu)
+        if (executionMode_ == DEMExecutionMode::Gpu)
         {
             levelSetParticles_.download(stream);
             levelSetLevelSetInteractions_.nodeContactRanges().download(stream);
@@ -552,57 +580,58 @@ namespace fundem
     }
 #endif
 
-    void Solver::finalize()
+    void DEMSolver::finalize()
     {
-        if (state_ != SolverState::Finalizing)
+        if (state_ != DEMSolverState::Stepping)
         {
-            throw std::logic_error("Solver::finalize() requires SolverState::Finalizing.");
+            throw std::logic_error("DEMSolver::finalize() requires DEMSolverState::Stepping.");
         }
 
 #if FUNDEMGAMMA_HAS_CUDA
-        download(cudaStreamPerThread);
+        if (executionMode_ != DEMExecutionMode::Cpu)
+        {
+            const cudaStream_t stream = cudaStreamPerThread;
+            spheres_.download(stream);
+            sphereSphereInteractions_.download(stream);
+            sphereLevelSetInteractions_.download(stream);
+            if (executionMode_ == DEMExecutionMode::Gpu)
+            {
+                levelSetParticles_.download(stream);
+                levelSetLevelSetInteractions_.download(stream);
+            }
+        }
 #endif
-        state_ = SolverState::Configurating;
+        state_ = DEMSolverState::Configurating;
     }
 
-    void Solver::run()
+    void DEMSolver::run()
     {
-        if (state_ != SolverState::Stepping && stepIndex_ >= totalSteps_)
+        if (state_ != DEMSolverState::Stepping && stepIndex_ >= totalSteps_)
         {
             return;
         }
-        const std::size_t previousInitializationIndex = initializationIndex_;
+
 #if defined(FUNDEMGAMMA_SOLVER_HAS_HDF5)
         const std::size_t initializationStep = stepIndex_;
 #endif
         initialize();
-        initializeParticleLoads();
-        // A resumed run advances before output, even if the previous run stopped at step zero.
-        if (previousInitializationIndex != 0)
+
+        while (stepIndex_ < totalSteps_)
         {
             step();
-        }
-
-#if defined(FUNDEMGAMMA_SOLVER_HAS_HDF5)
-        const std::size_t firstCompletedStep = stepIndex_;
-#endif
-        while (true)
-        {
 #if defined(FUNDEMGAMMA_SOLVER_HAS_HDF5)
             const bool stateOutputDue = stepIndex_ % stateOutputIntervalSteps_ == 0;
             const bool animationOutputDue = stepIndex_ % animationOutputIntervalSteps_ == 0;
 
+            if (!stateOutputDue && !animationOutputDue)
+            {
+                continue;
+            }
+
             try
             {
-                if (stepIndex_ == 0)
-                {
-                    std::filesystem::remove_all(std::filesystem::path(outputDirectory_) / "animation");
-                }
 #if FUNDEMGAMMA_HAS_CUDA
-                if (stateOutputDue || animationOutputDue)
-                {
-                    download(cudaStreamPerThread);
-                }
+                download(cudaStreamPerThread);
 #endif
 
                 if (stateOutputDue)
@@ -611,12 +640,11 @@ namespace fundem
                 }
                 if (animationOutputDue)
                 {
-                    writeAnimationFrame(firstCompletedStep);
+                    writeAnimationFrame();
                 }
             }
             catch (...)
             {
-                state_ = SolverState::Finalizing;
                 std::string finalizationError;
                 try
                 {
@@ -624,36 +652,29 @@ namespace fundem
                 }
                 catch (const std::exception& error)
                 {
-                    finalizationError = error.what();
+                    finalizationError = std::string("Finalization failed after a solver output error: ") + error.what();
                 }
-                if (state_ == SolverState::Finalizing)
+                if (!finalizationError.empty())
                 {
-                    std::throw_with_nested(std::runtime_error(
-                        "Finalization failed after a solver output error: " + finalizationError));
+                    std::throw_with_nested(std::runtime_error(finalizationError));
                 }
                 throw;
             }
 #endif
-            if (stepIndex_ >= totalSteps_)
-            {
-                break;
-            }
-            step();
         }
 
-        state_ = SolverState::Finalizing;
         finalize();
 #if defined(FUNDEMGAMMA_SOLVER_HAS_HDF5)
         writeAnimationScene(std::filesystem::path(outputDirectory_) / "animation", minimumBoundary_, maximumBoundary_,
-                            levelSetParticles_.size() != 0);
+                            levelSetParticles_);
 #endif
     }
 
-    void Solver::step()
+    void DEMSolver::step()
     {
-        if (state_ != SolverState::Stepping)
+        if (state_ != DEMSolverState::Stepping)
         {
-            throw std::logic_error("Solver::step() requires SolverState::Stepping.");
+            throw std::logic_error("DEMSolver::step() requires DEMSolverState::Stepping.");
         }
 
         const Real halfTimeStep = 0.5 * timeStep_;
@@ -664,7 +685,7 @@ namespace fundem
 #endif
         try
         {
-            if (executionMode_ == ExecutionMode::Cpu)
+            if (executionMode_ == DEMExecutionMode::Cpu)
             {
                 launchIntegrateVelocitiesCpu(halfTimeStep);
                 launchIntegratePosesCpu(timeStep_);
@@ -675,7 +696,7 @@ namespace fundem
                 launchIntegrateVelocitiesCpu(halfTimeStep);
             }
 #if FUNDEMGAMMA_HAS_CUDA
-            else if (executionMode_ == ExecutionMode::Gpu)
+            else if (executionMode_ == DEMExecutionMode::Gpu)
             {
                 launchIntegrateVelocitiesGpu(halfTimeStep, stream);
                 launchIntegratePosesGpu(timeStep_, stream);
@@ -685,7 +706,7 @@ namespace fundem
                 updateParticleLoadsGpu(timeStep_, stream);
                 launchIntegrateVelocitiesGpu(halfTimeStep, stream);
             }
-            else if (executionMode_ == ExecutionMode::Hybrid)
+            else if (executionMode_ == DEMExecutionMode::Hybrid)
             {
                 launchIntegrateVelocitiesHybrid(halfTimeStep, stream);
                 launchIntegratePosesHybrid(timeStep_, stream);
@@ -696,7 +717,7 @@ namespace fundem
                 launchIntegrateVelocitiesHybrid(halfTimeStep, stream);
             }
 
-            if (executionMode_ != ExecutionMode::Cpu)
+            if (executionMode_ != DEMExecutionMode::Cpu)
             {
                 throwOnCudaError(cudaStreamSynchronize(stream));
             }
@@ -705,7 +726,7 @@ namespace fundem
         catch (...)
         {
 #if FUNDEMGAMMA_HAS_CUDA
-            if (executionMode_ != ExecutionMode::Cpu)
+            if (executionMode_ != DEMExecutionMode::Cpu)
             {
                 cudaStreamSynchronize(stream);
             }
@@ -716,42 +737,40 @@ namespace fundem
         }
     }
 
-    void Solver::writeState(std::size_t initializationStep)
+    void DEMSolver::writeState(std::size_t initializationStep)
     {
 #if defined(FUNDEMGAMMA_SOLVER_HAS_HDF5)
-        std::ostringstream directoryName;
-        directoryName << "init_" << std::setfill('0') << std::setw(6) << initializationIndex_
-                      << "_step_" << std::setw(12) << initializationStep
-                      << "/step_" << std::setw(12) << stepIndex_;
-        const auto stepDirectory = std::filesystem::path(outputDirectory_) / "state" / directoryName.str();
+        std::ostringstream stepDirectoryName;
+        stepDirectoryName << "step_" << std::setfill('0') << std::setw(12) << stepIndex_;
+        const auto stepDirectory = std::filesystem::path(outputDirectory_) / "state" / stepDirectoryName.str();
         if (std::filesystem::exists(stepDirectory))
         {
             return;
         }
 
+        std::ostringstream modelDirectoryName;
+        modelDirectoryName << "init_" << std::setfill('0') << std::setw(6) << initializationIndex_
+                           << "_step_" << std::setw(12) << initializationStep;
+        const auto relativeModelDirectory = std::filesystem::path("model") / modelDirectoryName.str();
         writeStateSnapshot(
-            stepDirectory, spheres_, levelSetParticles_, sphereSphereInteractions_, sphereLevelSetInteractions_,
-            levelSetLevelSetInteractions_, stepIndex_, time_, timeStep_);
+            stepDirectory, relativeModelDirectory, spheres_, levelSetParticles_,
+            sphereSphereInteractions_, sphereLevelSetInteractions_, levelSetLevelSetInteractions_,
+            stepIndex_, time_, timeStep_);
 #else
         (void)initializationStep;
-        throw std::logic_error("Solver::writeState() requires HDF5 output support.");
+        throw std::logic_error("DEMSolver::writeState() requires HDF5 output support.");
 #endif
     }
 
-    void Solver::writeAnimationFrame(std::size_t firstCompletedStep)
+    void DEMSolver::writeAnimationFrame()
     {
 #if defined(FUNDEMGAMMA_SOLVER_HAS_HDF5)
         if (initializationIndex_ == 0)
         {
-            throw std::logic_error("Solver::writeAnimationFrame() requires a successfully initialized model.");
+            throw std::logic_error("DEMSolver::writeAnimationFrame() requires a successfully initialized model.");
         }
 
         const auto animationDirectory = std::filesystem::path(outputDirectory_) / "animation";
-        if (stepIndex_ - firstCompletedStep < animationOutputIntervalSteps_)
-        {
-            writeGeometryLibrary(animationDirectory / "geometry.vtkhdf", geometries_);
-        }
-
         std::ostringstream frameName;
         frameName << "frame_step_" << std::setfill('0') << std::setw(12) << stepIndex_ << ".vtkhdf";
         const auto framePath = animationDirectory / frameName.str();
@@ -763,39 +782,39 @@ namespace fundem
         fundem::writeAnimationFrame(
             framePath, spheres_, levelSetParticles_, sphereSphereInteractions_, sphereLevelSetInteractions_,
             levelSetLevelSetInteractions_, stepIndex_, time_, timeStep_, animationOutputFields_);
+        writeAnimationScene(animationDirectory, minimumBoundary_, maximumBoundary_, levelSetParticles_);
         std::cout << "[FunDEM Animation] Step " << stepIndex_ << '/' << totalSteps_ << ", time " << time_ << " s, "
                   << framePath.filename().string() << std::endl;
 #else
-        (void)firstCompletedStep;
-        throw std::logic_error("Solver::writeAnimationFrame() requires HDF5 output support.");
+        throw std::logic_error("DEMSolver::writeAnimationFrame() requires HDF5 output support.");
 #endif
     }
 
-    void Solver::initializeParticleLoads()
+    void DEMSolver::initializeParticleLoads()
     {
 #if FUNDEMGAMMA_HAS_CUDA
         const cudaStream_t stream = cudaStreamPerThread;
 #endif
         try
         {
-            if (executionMode_ == ExecutionMode::Cpu)
+            if (executionMode_ == DEMExecutionMode::Cpu)
             {
                 updateParticleGridCellMappingsCpu();
                 updateParticleLoadsCpu(0);
             }
 #if FUNDEMGAMMA_HAS_CUDA
-            else if (executionMode_ == ExecutionMode::Gpu)
+            else if (executionMode_ == DEMExecutionMode::Gpu)
             {
                 updateParticleGridCellMappingsGpu(stream);
                 updateParticleLoadsGpu(0, stream);
             }
-            else if (executionMode_ == ExecutionMode::Hybrid)
+            else if (executionMode_ == DEMExecutionMode::Hybrid)
             {
                 updateParticleGridCellMappingsHybrid(stream);
                 updateParticleLoadsHybrid(0, stream);
             }
 
-            if (executionMode_ != ExecutionMode::Cpu)
+            if (executionMode_ != DEMExecutionMode::Cpu)
             {
                 throwOnCudaError(cudaStreamSynchronize(stream));
             }
@@ -804,7 +823,7 @@ namespace fundem
         catch (...)
         {
 #if FUNDEMGAMMA_HAS_CUDA
-            if (executionMode_ != ExecutionMode::Cpu)
+            if (executionMode_ != DEMExecutionMode::Cpu)
             {
                 cudaStreamSynchronize(stream);
             }
@@ -813,25 +832,25 @@ namespace fundem
         }
     }
 
-    void Solver::applyPrescribedMotionCpu(
-        const HostParticleMotion<Sphere>&,
-        const HostParticleMotion<LevelSetParticle>&,
+    void DEMSolver::applyPrescribedMotionCpu(
+        const DEMHostParticleMotion<Sphere>&,
+        const DEMHostParticleMotion<LevelSetParticle>&,
         std::size_t)
     {
     }
 
 #if FUNDEMGAMMA_HAS_CUDA
-    void Solver::applyPrescribedMotionGpu(
-        const DeviceParticleMotion<SphereStorage>&,
-        const DeviceParticleMotion<LevelSetParticleStorage>&,
+    void DEMSolver::applyPrescribedMotionGpu(
+        const DEMDeviceParticleMotion<SphereStorage>&,
+        const DEMDeviceParticleMotion<LevelSetParticleStorage>&,
         std::size_t,
         cudaStream_t)
     {
     }
 
-    void Solver::applyPrescribedMotionHybrid(
-        const DeviceParticleMotion<SphereStorage>& sphereMotion,
-        const HostParticleMotion<LevelSetParticle>& levelSetParticleMotion,
+    void DEMSolver::applyPrescribedMotionHybrid(
+        const DEMDeviceParticleMotion<SphereStorage>& sphereMotion,
+        const DEMHostParticleMotion<LevelSetParticle>& levelSetParticleMotion,
         std::size_t evaluationStep,
         cudaStream_t stream)
     {
@@ -839,9 +858,9 @@ namespace fundem
         applyPrescribedMotionGpu(sphereMotion, {}, evaluationStep, stream);
     }
 
-    void Solver::applyExternalLoadsGpu(
-        const DeviceParticleStates<SphereStorage>&,
-        const DeviceParticleStates<LevelSetParticleStorage>&,
+    void DEMSolver::applyExternalLoadsGpu(
+        const DEMDeviceParticleStates<SphereStorage>&,
+        const DEMDeviceParticleStates<LevelSetParticleStorage>&,
         const SphereRelatedInteractionStorage&,
         const SphereRelatedInteractionStorage&,
         const LevelSetInteractionStorage&,
@@ -851,9 +870,9 @@ namespace fundem
     }
 #endif
 
-    void Solver::applyExternalLoadsCpu(
-        const HostParticleStates<Sphere>&,
-        const HostParticleStates<LevelSetParticle>&,
+    void DEMSolver::applyExternalLoadsCpu(
+        const DEMHostParticleStates<Sphere>&,
+        const DEMHostParticleStates<LevelSetParticle>&,
         const SphereRelatedInteractionStorage&,
         const SphereRelatedInteractionStorage&,
         const LevelSetInteractionStorage&,
@@ -862,9 +881,9 @@ namespace fundem
     }
 
 #if FUNDEMGAMMA_HAS_CUDA
-    void Solver::applyExternalLoadsHybrid(
-        const DeviceParticleStates<SphereStorage>& sphereStates,
-        const HostParticleStates<LevelSetParticle>& levelSetParticleStates,
+    void DEMSolver::applyExternalLoadsHybrid(
+        const DEMDeviceParticleStates<SphereStorage>& sphereStates,
+        const DEMHostParticleStates<LevelSetParticle>& levelSetParticleStates,
         const SphereRelatedInteractionStorage& sphereSphereInteractions,
         const SphereRelatedInteractionStorage& sphereLevelSetInteractions,
         const LevelSetInteractionStorage::ConstHostView&,
@@ -872,10 +891,10 @@ namespace fundem
         cudaStream_t stream)
     {
         applyExternalLoadsCpu(
-            HostParticleStates<Sphere>{}, levelSetParticleStates, sphereSphereInteractions,
+            DEMHostParticleStates<Sphere>{}, levelSetParticleStates, sphereSphereInteractions,
             sphereLevelSetInteractions, levelSetLevelSetInteractions_, evaluationStep);
         applyExternalLoadsGpu(
-            sphereStates, DeviceParticleStates<LevelSetParticleStorage>{}, sphereSphereInteractions,
+            sphereStates, DEMDeviceParticleStates<LevelSetParticleStorage>{}, sphereSphereInteractions,
             sphereLevelSetInteractions, levelSetLevelSetInteractions_, evaluationStep, stream);
     }
 #endif

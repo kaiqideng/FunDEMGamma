@@ -1,7 +1,7 @@
 /// @file Comparison.h
 #pragma once
 
-#include "solver/Solver.h"
+#include "solver/DEMSolver.h"
 
 #include <array>
 #include <filesystem>
@@ -37,8 +37,8 @@ namespace fundem::validation
         std::vector<Check> checks;
     };
 
-    /// Runs a reference case through the ordinary CPU Solver lifecycle.
-    class ComparisonSolver final : public Solver
+    /// Runs a reference case through the ordinary CPU DEMSolver lifecycle.
+    class ComparisonSolver final : public DEMSolver
     {
     public:
         /// Opens the output tables for a case at the source or refined time step.
@@ -65,7 +65,7 @@ namespace fundem::validation
             const std::array<Real, 4>& stiffness, const std::array<Real, 4>& damping,
             const std::array<Real, 3>& friction, int first, int second,
             bool linearStiffnessEnabled, bool dashpotEnabled);
-        using Solver::setDomain;
+        using DEMSolver::setDomain;
         /// Sets the source linear drag rate [1/s].
         void setDragRate(Real dragRate) noexcept;
 
@@ -87,8 +87,8 @@ namespace fundem::validation
         const RigidBody& particle(const Body& body) const;
         /// Applies prescribed drag and samples step observables through the CPU load callback.
         void applyExternalLoadsCpu(
-            const HostParticleStates<Sphere>& sphereStates,
-            const HostParticleStates<LevelSetParticle>& levelSetParticleStates,
+            const DEMHostParticleStates<Sphere>& sphereStates,
+            const DEMHostParticleStates<LevelSetParticle>& levelSetParticleStates,
             const SphereRelatedInteractionStorage& sphereSphere,
             const SphereRelatedInteractionStorage& sphereLevelSet,
             const LevelSetInteractionStorage& levelSetLevelSet,

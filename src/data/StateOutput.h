@@ -243,7 +243,7 @@ namespace fundem
     /// @param time Simulation time at initialization [s].
     /// @param timeStep Integration time step [s].
     /// @param periodicAxes Enabled periodic axes in x, y, z order.
-    inline void writeStateModel(
+    inline void writeModel(
         const std::filesystem::path& modelDirectory,
         const ParticleMaterialStorage& particleMaterials,
         const BondMaterialStorage& bondMaterials,
@@ -498,10 +498,11 @@ namespace fundem
     } // namespace stateOutputDetail
 
     /// Writes a completed step from synchronized host data into a new step directory.
-    /// Place the step directory beside model/ under the same initialization directory.
     /// The caller evaluates loads first when writing step zero and downloads any required GPU fields.
+    /// @param relativeModelDirectory Fixed model directory relative to the solver output directory.
     inline void writeStateSnapshot(
         const std::filesystem::path& stepDirectory,
+        const std::filesystem::path& relativeModelDirectory,
         const SphereStorage& spheres,
         const LevelSetParticleStorage& levelSetParticles,
         const SphereRelatedInteractionStorage& sphereSphere,
@@ -566,9 +567,10 @@ namespace fundem
             {
                 writeBondState(levelSetLevelSet.bonds(), file);
             });
-            writeContainer("snapshot.h5", [](hid_t)
-                           {
-                           });
+            writeContainer("snapshot.h5", [&](hid_t file)
+            {
+                outputDetail::writeTextAttribute(file, "model_directory", relativeModelDirectory.generic_string());
+            });
         });
     }
 } // namespace fundem

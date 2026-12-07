@@ -1,7 +1,7 @@
 add_library(
     FunDEMGamma_solver STATIC
-    Solver.cpp
-    SolverCpu.cpp
+    DEMSolver.cpp
+    DEMSolverCpu.cpp
 )
 add_library(FunDEMGamma::solver ALIAS FunDEMGamma_solver)
 
@@ -12,7 +12,7 @@ target_sources(
         TYPE HEADERS
         BASE_DIRS "${FUNDEMGAMMA_SOURCE_DIR}"
         FILES
-            Solver.h
+            DEMSolver.h
 )
 
 target_link_libraries(
@@ -30,7 +30,7 @@ target_link_libraries(
 )
 
 if(FUNDEMGAMMA_ENABLE_CUDA)
-    target_sources(FunDEMGamma_solver PRIVATE SolverGpu.cu SolverHybrid.cpp)
+    target_sources(FunDEMGamma_solver PRIVATE DEMSolverGpu.cu DEMSolverHybrid.cpp)
     target_link_libraries(FunDEMGamma_solver PRIVATE FunDEMGamma::gpu)
 endif()
 

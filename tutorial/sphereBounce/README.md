@@ -13,10 +13,11 @@ A sphere falls from rest onto a fixed horizontal plane and rebounds elastically.
 | Contact damping and friction | 0 |
 | Time step and duration | 0.0001 s × 20,000 steps = 2 s |
 
-Run `sphereBounce OUTPUT_DIRECTORY` after building the target with HDF5 output.
-The project README example saves files to `$build_dir/sphereBounce-run1/animation/`.
-The executable prints the absolute path at startup.
+After building with HDF5, run `./tutorial/sphereBounce/sphereBounce` from the
+build directory. The default output folder is `sphereBounce-output/` beside the
+executable. To select a different folder, pass it as the only argument. The
+executable prints the absolute animation path at startup.
 
-The Solver writes a frame every 50 steps (0.005 s), from step 0 through step 20,000. The `animation` directory contains `geometry.vtkhdf` and the `frame_step_*.vtkhdf` sequence.
+The `DEMSolver` writes a frame every 50 steps (0.005 s), from step 0 through step 20,000. The `animation` directory contains `geometry.vtkhdf` and the `frame_step_*.vtkhdf` sequence.
 
 Open `animation.pvsm` with **File → Load State** in ParaView 6.1 to play the full geometry.
