@@ -6,6 +6,7 @@
 #include "particle/storage/SPHParticleStorage.h"
 
 #include <cstddef>
+#include <limits>
 #include <vector>
 
 namespace fundem
@@ -27,11 +28,12 @@ namespace fundem
         void initialize();
 
         /// Advances one acoustic step and returns the accepted time increment [s].
+        /// Call initialize first and supply a finite, positive maximum step.
         Real step(Real maximumTimeStep);
         void advanceTo(Real targetTime);
 
         Real time() const noexcept { return time_; }
-        TimeStepLimits timeStepLimits() const;
+        TimeStepLimits timeStepLimits() const noexcept { return timeStepLimits_; }
         const SPHParticleStorage& particles() const noexcept { return particles_; }
         const SPHNeighborhood& neighborhood() const noexcept { return neighborhood_; }
 
@@ -41,8 +43,17 @@ namespace fundem
 
     private:
         void requireConfiguration() const;
-        void requireInitialized() const;
-        TimeStepLimits computeTimeStepLimits() const;
+        struct TimeStepSignals
+        {
+            Real acousticVelocity{};
+            Real velocity{};
+            Real squaredAcceleration{};
+
+            void include(const SPHParticle& particle, const Vec3& carriedForce) noexcept;
+        };
+
+        TimeStepLimits computeTimeStepLimits(const TimeStepSignals& signals) const noexcept;
+
         struct AcousticPairGeometry
         {
             std::size_t first;
@@ -55,11 +66,9 @@ namespace fundem
         void prepareAdvection();
         void advanceAcousticStep(Real timeStep);
         void advancePressureHalf(Real timeStep);
-        void advanceDensityHalf(Real timeStep);
+        TimeStepLimits advanceDensityHalf(Real timeStep);
         void updateDiagnostics(SPHParticleStorage& particles, const SPHNeighborhood& neighborhood,
-            const std::vector<Vec3>& carriedDissipation) const;
-        static void sumDensity(const SPHParticleStorage& particles,
-            const SPHNeighborhood& neighborhood, std::vector<Real>& densitySummation);
+            const std::vector<Vec3>& carriedDissipation, std::vector<Real>& densitySummation) const;
 
         SPHParticleStorage particles_;
         SPHParticleStorage stageParticles_;
@@ -76,8 +85,11 @@ namespace fundem
         Vec3 maximum_{};
         Vec3 gravity_{};
         Real referenceVelocity_{};
+        Real minimumSmoothingLength_{};
+        Real viscousSpeed_{};
+        TimeStepLimits timeStepLimits_{};
         Real time_{};
-        Real advectionTimeRemaining_{};
+        Real advectionTimeRemaining_{std::numeric_limits<Real>::infinity()};
         bool initialized_{false};
     };
 } // namespace fundem

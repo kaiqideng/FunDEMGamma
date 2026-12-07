@@ -138,7 +138,7 @@ namespace
                   << fluid.time() << " s.\n";
     }
 
-    void checkPerParticleAcousticLimit()
+    void checkGlobalAcousticLimit()
     {
         SPHSolver fluid;
         configure(fluid);
@@ -152,14 +152,95 @@ namespace
         fluid.addParticle(SPHParticle({0.10, 0, 0}, wide));
         fluid.initialize();
 
-        constexpr Real expectedAcousticLimit = 0.000195;
+        constexpr Real expectedAcousticLimit = 0.0000975;
         const auto limits = fluid.timeStepLimits();
         requireNear(limits.acoustic, expectedAcousticLimit, 1.e-15,
-                    "Acoustic CFL must reduce h_i/(c_i + |v_i|), with the two properties kept on the same particle.");
+                    "Acoustic CFL must combine the smallest h and the largest signal speed across the fluid.");
         require(limits.advection > limits.acoustic, "The separated fixture should be limited by acoustics.");
         requireNear(fluid.step(0.01), expectedAcousticLimit, 1.e-15,
-                    "The accepted step must obey the more restrictive particle's acoustic limit.");
+                    "The accepted step must obey the global acoustic limit.");
         std::cout << "Mixed h and c acoustic limit: " << fluid.time() << " s.\n";
+    }
+
+    void checkPublishedTimeStepLimits(const SPHSolver& fluid, const SPHSolver::TimeStepLimits& expected)
+    {
+        const Real time = fluid.time();
+        for (int query = 0; query < 2; ++query)
+        {
+            const auto actual = fluid.timeStepLimits();
+            requireNear(actual.acoustic, expected.acoustic, 1.e-15,
+                        "The acoustic limit must reflect the current published state.");
+            requireNear(actual.advection, expected.advection, 1.e-15,
+                        "The advection limit must reflect the current published state.");
+            requireNear(fluid.time(), time, 0, "Reading the time-step limits must not change the clock.");
+        }
+    }
+
+    void checkTimeStepLimitsAcrossAdvection()
+    {
+        constexpr Real gravityX = 100;
+        constexpr Real firstInitialSpeed = 2.90;
+        constexpr Real secondInitialSpeed = 2.40;
+        SPHSolver fluid;
+        configure(fluid, {gravityX, 0, 0});
+        auto narrow = water();
+        auto wide = water();
+        wide.spacing = 0.02;
+        wide.smoothingLength = 0.026;
+        wide.soundSpeed = 36;
+        wide.dynamicViscosity = 39;
+        SPHParticle first({-0.10, 0, 0}, narrow);
+        SPHParticle second({0.10, 0, 0}, wide);
+        first.setVelocity({firstInitialSpeed, 0, 0});
+        second.setVelocity({secondInitialSpeed, 0, 0});
+        fluid.addParticle(first);
+        fluid.addParticle(second);
+        fluid.initialize();
+
+        const Real hMin = narrow.smoothingLength;
+        // The two fixed h values and reference densities are positive; the wider particle supplies the maximum viscosity.
+        const Real viscousSpeed = wide.dynamicViscosity / (wide.referenceDensity * hMin);
+        const Real accelerationSpeed = 2 * std::sqrt(hMin * gravityX);
+        const auto checkCompletedState = [&]()
+        {
+            const auto& particles = fluid.particles();
+            const Real firstSpeed = norm(particles.host(0).velocity());
+            const Real secondSpeed = norm(particles.host(1).velocity());
+            requireNear(firstSpeed, firstInitialSpeed + gravityX * fluid.time(), 1.e-12,
+                        "The first clock fixture particle must remain in isolated free fall.");
+            requireNear(secondSpeed, secondInitialSpeed + gravityX * fluid.time(), 1.e-12,
+                        "The second clock fixture particle must remain in isolated free fall.");
+            const Real acousticSpeed = std::max({narrow.soundSpeed + firstSpeed, wide.soundSpeed + secondSpeed,
+                                                accelerationSpeed});
+            const Real advectionSpeed = std::max({Real{1}, firstSpeed, secondSpeed, accelerationSpeed, viscousSpeed});
+            // Acoustic speed is at least a positive sound speed; the reference speed keeps advection speed positive.
+            const SPHSolver::TimeStepLimits expected{0.6 * hMin / acousticSpeed, 0.25 * hMin / advectionSpeed};
+            checkPublishedTimeStepLimits(fluid, expected);
+            return expected;
+        };
+
+        const Real initialBudget = checkCompletedState().advection;
+        requireNear(initialBudget, 0.0010833333333333333, 1.e-15,
+                    "The initial advection budget must use the global viscous restriction.");
+        constexpr Real clippedStep = 0.00005;
+        requireNear(fluid.step(clippedStep), clippedStep, 1.e-15,
+                    "A requested step can end before the acoustic or advection limit.");
+        for (int step = 0; step < 8 && fluid.time() < initialBudget - 1.e-15; ++step)
+        {
+            const auto limits = checkCompletedState();
+            const Real remainder = initialBudget - fluid.time();
+            requireNear(fluid.step(0.01), std::min(limits.acoustic, remainder), 1.e-15,
+                        "The step must use current acoustics and respect the original advection boundary.");
+        }
+        requireNear(fluid.time(), initialBudget, 1.e-15, "The old advection interval must end at its original budget.");
+        const auto refreshed = checkCompletedState();
+        require(refreshed.advection < initialBudget,
+                "The accelerated narrower particle should overtake the initial viscosity restriction.");
+        requireNear(fluid.step(0.01), std::min(refreshed.acoustic, refreshed.advection), 1.e-15,
+                    "A step after the boundary must schedule a fresh advection interval.");
+        checkCompletedState();
+        std::cout << "Time-step limits: initial viscosity budget " << initialBudget << " s, velocity-limited refresh "
+                  << refreshed.advection << " s.\n";
     }
 
     void checkAsymmetricSupportAndPressure()
@@ -247,10 +328,16 @@ namespace
         Real densityRate{0};
     };
 
-    void checkAcousticHalfSteps(Real initialLeftVx, Real initialRightVx, bool separatesAfterKick)
+    void checkAcousticHalfSteps(
+        Real initialLeftVx, Real initialRightVx, bool separatesAfterKick, bool checkCarriedTimeStep = false)
     {
         SPHSolver fluid;
         configure(fluid);
+        constexpr Real carrierReferenceSpeed = 0.05;
+        if (checkCarriedTimeStep)
+        {
+            fluid.setReferenceVelocity(carrierReferenceSpeed);
+        }
         auto leftParameters = water();
         leftParameters.referenceDensity = 980;
         leftParameters.soundSpeed = 24;
@@ -361,6 +448,20 @@ namespace
             requireNear(actualRight.pressure(), rightParameters.soundSpeed * rightParameters.soundSpeed *
                         (right.density - rightParameters.referenceDensity), 1.e-6,
                         "The public right pressure must reflect the endpoint density.");
+            if (checkCarriedTimeStep)
+            {
+                const Real hMin = leftParameters.smoothingLength;
+                // The two unchanged positive masses receive equal and opposite carried forces.
+                const Real acceleration = std::abs(carriedForceOnLeft) / std::min(leftMass, rightMass);
+                const Real accelerationSpeed = 2 * std::sqrt(hMin * acceleration);
+                const Real motionSpeed = std::max(std::abs(left.vx), std::abs(right.vx));
+                require(accelerationSpeed > motionSpeed && accelerationSpeed > carrierReferenceSpeed,
+                        "The separated fixture must make the carried pressure force control the advection limit.");
+                const Real acousticSpeed = std::max({leftParameters.soundSpeed + std::abs(left.vx),
+                    rightParameters.soundSpeed + std::abs(right.vx), accelerationSpeed});
+                // Acoustic speed is at least the fixture's positive sound speed, and the acceleration bound is active.
+                checkPublishedTimeStepLimits(fluid, {0.6 * hMin / acousticSpeed, 0.25 * hMin / accelerationSpeed});
+            }
         }
     }
 
@@ -370,6 +471,7 @@ namespace
         checkAcousticHalfSteps(0.003, -0.003, true);
         checkAcousticHalfSteps(0.40, -0.35, false);
         checkAcousticHalfSteps(-0.38, 0.20, true);
+        checkAcousticHalfSteps(-0.38, 0.20, true, /*checkCarriedTimeStep=*/true);
         std::cout << "Mixed acoustic ordering: first kick, two density half steps and next-kick carrier agree.\n";
     }
 
@@ -523,7 +625,8 @@ int main()
     {
         checkUniformStationaryLattice();
         checkUniformGravity();
-        checkPerParticleAcousticLimit();
+        checkGlobalAcousticLimit();
+        checkTimeStepLimitsAcrossAdvection();
         checkAsymmetricSupportAndPressure();
         checkAcousticOrdering();
         checkViscosityDissipation();
