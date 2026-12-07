@@ -2,6 +2,7 @@
 #pragma once
 
 #include "execution/cpu/SPHNeighborhood.h"
+#include "execution/sharedCore/sphFluidFunction.h"
 #include "particle/storage/SPHParticleStorage.h"
 
 #include <cstddef>
@@ -42,8 +43,21 @@ namespace fundem
         void requireConfiguration() const;
         void requireInitialized() const;
         TimeStepLimits computeTimeStepLimits() const;
+        struct AcousticPairGeometry
+        {
+            std::size_t first;
+            std::size_t second;
+            Vec3 direction;         ///< Unit vector from the second particle to the first.
+            Real kernelDerivative;
+            SPHAcousticPair acoustic;
+        };
+
+        void prepareAdvection();
         void advanceAcousticStep(Real timeStep);
-        void evaluateStage(SPHParticleStorage& particles, SPHNeighborhood& neighborhood) const;
+        void advancePressureHalf(Real timeStep);
+        void advanceDensityHalf(Real timeStep);
+        void updateDiagnostics(SPHParticleStorage& particles, const SPHNeighborhood& neighborhood,
+            const std::vector<Vec3>& carriedDissipation) const;
         static void sumDensity(const SPHParticleStorage& particles,
             const SPHNeighborhood& neighborhood, std::vector<Real>& densitySummation);
 
@@ -51,6 +65,11 @@ namespace fundem
         SPHParticleStorage stageParticles_;
         SPHNeighborhood neighborhood_;
         SPHNeighborhood stageNeighborhood_;
+        std::vector<AcousticPairGeometry> acousticPairs_;
+        std::vector<Real> advectionVolumes_;
+        std::vector<Vec3> priorForces_;
+        std::vector<Vec3> pressureDissipation_;
+        std::vector<Vec3> stagePressureDissipation_;
         std::vector<Real> densitySummation_;
         std::vector<Real> stageDensitySummation_;
         Vec3 minimum_{};

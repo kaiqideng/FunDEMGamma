@@ -238,6 +238,141 @@ namespace
                   << " N s, momentum residual " << norm(pLeft + pRight) << " N s.\n";
     }
 
+    class AcousticPointReference
+    {
+    public:
+        Real x;
+        Real vx;
+        Real density;
+        Real densityRate{0};
+    };
+
+    void checkAcousticHalfSteps(Real initialLeftVx, Real initialRightVx, bool separatesAfterKick)
+    {
+        SPHSolver fluid;
+        configure(fluid);
+        auto leftParameters = water();
+        leftParameters.referenceDensity = 980;
+        leftParameters.soundSpeed = 24;
+        auto rightParameters = water();
+        rightParameters.spacing = 0.02;
+        rightParameters.smoothingLength = 0.026;
+        rightParameters.referenceDensity = 1100;
+        rightParameters.soundSpeed = 36;
+        constexpr Real timeStep = 0.0001;
+        constexpr Real halfStep = 0.5 * timeStep;
+        AcousticPointReference left{-0.009, initialLeftVx, leftParameters.referenceDensity + 28};
+        AcousticPointReference right{0.009, initialRightVx, rightParameters.referenceDensity + 7};
+        SPHParticle first({left.x, 0, 0}, leftParameters);
+        SPHParticle second({right.x, 0, 0}, rightParameters);
+        first.setVelocity({left.vx, 0, 0});
+        second.setVelocity({right.vx, 0, 0});
+        first.setDensity(left.density);
+        second.setDensity(right.density);
+        fluid.addParticle(first);
+        fluid.addParticle(second);
+        fluid.initialize();
+        require(fluid.timeStepLimits().advection > 2 * timeStep,
+                "Both reference kicks must use one frozen advection configuration.");
+
+        const Real derivative = wendlandRadialDerivative(right.x - left.x, rightParameters.smoothingLength);
+        // The particles remain ordered on x for both short steps, with e_ij = -1 for the left particle.
+        constexpr Real leftDirection = -1;
+        const Real leftMass = first.mass();
+        const Real rightMass = second.mass();
+        // The fixture has positive mass and density, and the volumes stay frozen across the tested steps.
+        const Real volumeLeft = leftMass / left.density;
+        const Real volumeRight = rightMass / right.density;
+        const Real volumeProduct = volumeLeft * volumeRight;
+        const Real impedanceLeft = leftParameters.referenceDensity * leftParameters.soundSpeed;
+        const Real impedanceRight = rightParameters.referenceDensity * rightParameters.soundSpeed;
+        const Real impedanceSum = impedanceLeft + impedanceRight;
+        // The fixture's densities and sound speeds make both the impedance sum and sum of squares positive.
+        const Real inverseImpedanceSum = 1 / impedanceSum;
+        const Real inverseImpedanceAverage = impedanceSum /
+            (impedanceLeft * impedanceLeft + impedanceRight * impedanceRight);
+        const Real averageImpedance = 2 * impedanceLeft * impedanceRight * inverseImpedanceSum;
+        const Real inverseAverageSoundSpeed = 0.5 * (leftParameters.referenceDensity + rightParameters.referenceDensity) *
+            inverseImpedanceAverage;
+        Real carriedForceOnLeft = 0;
+        for (int kick = 0; kick < 2; ++kick)
+        {
+            left.x += halfStep * left.vx;
+            right.x += halfStep * right.vx;
+            left.density += halfStep * left.densityRate;
+            right.density += halfStep * right.densityRate;
+            const Real pressureLeft = leftParameters.soundSpeed * leftParameters.soundSpeed *
+                (left.density - leftParameters.referenceDensity);
+            const Real pressureRight = rightParameters.soundSpeed * rightParameters.soundSpeed *
+                (right.density - rightParameters.referenceDensity);
+            const Real averagePressure = inverseImpedanceSum *
+                (pressureLeft * impedanceRight + pressureRight * impedanceLeft);
+            const Real dissipativeVelocity = (pressureLeft - pressureRight) * inverseImpedanceAverage;
+            const Real forceOnLeft = carriedForceOnLeft -
+                2 * averagePressure * volumeProduct * derivative * leftDirection;
+            // Both fixture masses are positive and unchanged by either acoustic half.
+            left.vx += timeStep * forceOnLeft / leftMass;
+            right.vx -= timeStep * forceOnLeft / rightMass;
+            left.x += halfStep * left.vx;
+            right.x += halfStep * right.vx;
+
+            const Real averageVelocity = inverseImpedanceSum *
+                (impedanceLeft * left.vx + impedanceRight * right.vx);
+            left.densityRate = left.density * derivative * volumeRight *
+                (dissipativeVelocity + 2 * (left.vx - averageVelocity) * leftDirection);
+            right.densityRate = right.density * derivative * volumeLeft *
+                (-dissipativeVelocity - 2 * (right.vx - averageVelocity) * leftDirection);
+            left.density += halfStep * left.densityRate;
+            right.density += halfStep * right.densityRate;
+            const Real velocityJump = (left.vx - right.vx) * leftDirection;
+            const Real limiter = std::min(1.0, 3 * inverseAverageSoundSpeed * std::max(0.0, velocityJump));
+            carriedForceOnLeft = averageImpedance * velocityJump * limiter * volumeProduct *
+                derivative * leftDirection;
+            if (kick == 0)
+            {
+                require((velocityJump > 0) == separatesAfterKick,
+                        "The reference fixture must exercise the intended post-kick limiter branch.");
+                require(separatesAfterKick ? carriedForceOnLeft > 1.e-8 : carriedForceOnLeft == 0,
+                        "Post-kick separation must produce a measurable carried force, and approach must clear it.");
+            }
+
+            requireNear(fluid.step(timeStep), timeStep, 1.e-15, "The fixture needs the full specified acoustic step.");
+            const auto& actualLeft = fluid.particles().host(0);
+            const auto& actualRight = fluid.particles().host(1);
+            requireNear(actualLeft.velocity().x, left.vx, 1.e-11,
+                        "The left carrier must enter the full kick one acoustic step after evaluation.");
+            requireNear(actualRight.velocity().x, right.vx, 1.e-11,
+                        "The right carrier must enter its opposite full kick one acoustic step after evaluation.");
+            requireNear(actualLeft.position().x, left.x, 1.e-13,
+                        "The left drifts must use the old and updated velocities.");
+            requireNear(actualRight.position().x, right.x, 1.e-13,
+                        "The right drifts must use the old and updated velocities.");
+            requireNear(actualLeft.densityRate(), left.densityRate, 1.e-8,
+                        "The left density rate must sum pressure jump and divergence.");
+            requireNear(actualRight.densityRate(), right.densityRate, 1.e-8,
+                        "The right rate must use the reverse pressure jump.");
+            requireNear(actualLeft.density(), left.density, 1.e-10,
+                        "The left density must use its carried and updated rates.");
+            requireNear(actualRight.density(), right.density, 1.e-10,
+                        "The right density must use its carried and updated rates.");
+            requireNear(actualLeft.pressure(), leftParameters.soundSpeed * leftParameters.soundSpeed *
+                        (left.density - leftParameters.referenceDensity), 1.e-6,
+                        "The public left pressure must reflect the endpoint density.");
+            requireNear(actualRight.pressure(), rightParameters.soundSpeed * rightParameters.soundSpeed *
+                        (right.density - rightParameters.referenceDensity), 1.e-6,
+                        "The public right pressure must reflect the endpoint density.");
+        }
+    }
+
+    void checkAcousticOrdering()
+    {
+        // The first pressure kick reverses this weak approach, while the stronger approach remains closing.
+        checkAcousticHalfSteps(0.003, -0.003, true);
+        checkAcousticHalfSteps(0.40, -0.35, false);
+        checkAcousticHalfSteps(-0.38, 0.20, true);
+        std::cout << "Mixed acoustic ordering: first kick, two density half steps and next-kick carrier agree.\n";
+    }
+
     class TangentialResult
     {
     public:
@@ -390,6 +525,7 @@ int main()
         checkUniformGravity();
         checkPerParticleAcousticLimit();
         checkAsymmetricSupportAndPressure();
+        checkAcousticOrdering();
         checkViscosityDissipation();
         checkAcousticPropagation();
         return 0;
