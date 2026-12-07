@@ -14,6 +14,9 @@
 
 namespace fundem
 {
+    class SPHDEMSolverCpu;
+    class SPHWallBoundaryCpu;
+
     /// Advances weakly compressible SPH particles on the CPU and owns the completed state and advection stencil.
     class SPHSolverCpu
     {
@@ -41,6 +44,15 @@ namespace fundem
         /// @param referenceVelocity Nonnegative reference speed [m/s].
         /// @throws std::invalid_argument if the speed is nonfinite or negative.
         void setReferenceVelocity(Real referenceVelocity);
+
+        /// Attaches a wall boundary before initialization. The boundary must outlive the solver's use of it.
+        /// @param boundary CPU boundary with its wall samples and owner motions configured.
+        void setWallBoundary(SPHWallBoundaryCpu& boundary);
+
+        /// Evaluates the completed fluid state's loads on the current rigid wall poses.
+        /// @param[out] forces World forces indexed by native wall owner [N].
+        /// @param[out] torques World torques about the corresponding owner center [N m].
+        void evaluateWallLoads(std::vector<Vec3>& forces, std::vector<Vec3>& torques) const;
 
         /// Appends a particle and keeps its individual reference properties.
         /// @param particle Initial particle state and reference properties.
@@ -93,6 +105,12 @@ namespace fundem
         }
 
     private:
+        friend class SPHDEMSolverCpu;
+
+        /// Removes the matching borrowed boundary and schedules a wall-free advection rebuild.
+        /// @param boundary Boundary whose owning coupled solver is being destroyed.
+        void detachWallBoundary(const SPHWallBoundaryCpu& boundary) noexcept;
+
         /// Accumulates the maximum CFL signals for one candidate or completed fluid state.
         class TimeStepSignals
         {
@@ -132,6 +150,12 @@ namespace fundem
         /// Stores the advection volumes, prior forces and acoustic stencil from the completed particle state.
         void prepareAdvection();
 
+        /// Refreshes wall pair geometry and adds wall viscosity to the cached fluid prior forces.
+        void refreshWallAdvection();
+
+        /// Reduces CFL signals for the completed fluid state and the currently held forces.
+        void updateCompletedTimeStepLimits() noexcept;
+
         /// Advances and publishes a complete candidate acoustic step.
         /// @param timeStep Accepted acoustic time increment [s].
         void advanceAcousticStep(Real timeStep);
@@ -163,6 +187,8 @@ namespace fundem
         std::vector<AcousticPairGeometry> acousticPairs_; ///< Frozen acoustic stencil for an advection interval.
         std::vector<Real> advectionVolumes_; ///< Particle volumes held over an advection interval [m³].
         std::vector<Vec3> priorForces_; ///< Gravity and viscosity forces held over an advection interval [N].
+        std::vector<Vec3> fluidPriorForces_; ///< Cached gravity and fluid viscosity before adding wall viscosity [N].
+        SPHWallBoundaryCpu* wallBoundary_{nullptr}; ///< Optional borrowed rigid wall boundary.
         std::vector<Vec3> pressureDissipationForces_; ///< Held pressure-dissipation forces for the next update [N].
         std::vector<Vec3> stagePressureDissipationForces_; ///< Candidate pressure-dissipation forces [N].
         std::vector<Real> densitySummation_; ///< Completed normalized density estimates [kg/m³].

@@ -1,6 +1,8 @@
 /// @file SPHSolverCpu.cpp
 #include "SPHSolverCpu.h"
 
+#include "execution/cpu/SPHWallBoundaryCpu.h"
+
 #include "execution/sharedCore/sphFluidFunction.h"
 
 #include <algorithm>
@@ -84,6 +86,34 @@ namespace fundem
         referenceVelocity_ = referenceVelocity;
     }
 
+    void SPHSolverCpu::setWallBoundary(SPHWallBoundaryCpu& boundary)
+    {
+        requireConfiguration();
+        wallBoundary_ = &boundary;
+    }
+
+    void SPHSolverCpu::detachWallBoundary(const SPHWallBoundaryCpu& boundary) noexcept
+    {
+        if (wallBoundary_ == &boundary)
+        {
+            wallBoundary_ = nullptr;
+            fluidPriorForces_.clear();
+            // Discard the combined fluid and wall dissipation history when changing the boundary topology.
+            std::fill(pressureDissipationForces_.begin(), pressureDissipationForces_.end(), Vec3{});
+            advectionTimeRemaining_ = 0;
+        }
+    }
+    void SPHSolverCpu::evaluateWallLoads(std::vector<Vec3>& forces, std::vector<Vec3>& torques) const
+    {
+        if (wallBoundary_ == nullptr)
+        {
+            forces.clear();
+            torques.clear();
+            return;
+        }
+        wallBoundary_->evaluateEndpointLoads(forces, torques, particles_, fluidPriorForces_);
+    }
+
     std::size_t SPHSolverCpu::addParticle(const SPHParticle& particle)
     {
         requireConfiguration();
@@ -142,6 +172,11 @@ namespace fundem
             particle.setDensityRate(0);
         }
 
+        if (wallBoundary_ != nullptr)
+        {
+            fluidPriorForces_.resize(particles_.size());
+            wallBoundary_->initialize(particles_);
+        }
         neighborhood_.rebuildFluid(particles_);
         prepareAdvection();
         updateDiagnostics(particles_, densitySummation_, neighborhood_, pressureDissipationForces_);
@@ -156,6 +191,11 @@ namespace fundem
         if (isAdvectionIntervalComplete)
         {
             prepareAdvection();
+        }
+        else if (wallBoundary_ != nullptr && wallBoundary_->requiresAdvectionRefresh())
+        {
+            refreshWallAdvection();
+            updateCompletedTimeStepLimits();
         }
         const TimeStepLimits limits = timeStepLimits_;
         const Real advectionBudget = isAdvectionIntervalComplete
@@ -258,7 +298,7 @@ namespace fundem
             const Real derivative = computeSPHKernelDerivative(distance, smoothingLength);
             acousticPairs_.push_back({firstParticleIndex,
                                       secondParticleIndex,
-                                      separation / distance,
+                                      separation / distance, // The coincident-particle branch excludes zero distance.
                                       derivative,
                                       computeAcousticCoefficients(firstParticle, secondParticle)});
             const Real viscosity =
@@ -273,7 +313,22 @@ namespace fundem
             priorForces_[firstParticleIndex] += viscousForce;
             priorForces_[secondParticleIndex] -= viscousForce;
         }
+        if (wallBoundary_ != nullptr)
+        {
+            std::copy(priorForces_.begin(), priorForces_.end(), fluidPriorForces_.begin());
+            wallBoundary_->prepareAdvection(priorForces_, particles_, advectionVolumes_);
+        }
+        updateCompletedTimeStepLimits();
+    }
 
+    void SPHSolverCpu::refreshWallAdvection()
+    {
+        std::copy(fluidPriorForces_.begin(), fluidPriorForces_.end(), priorForces_.begin());
+        wallBoundary_->prepareAdvection(priorForces_, particles_, advectionVolumes_);
+    }
+
+    void SPHSolverCpu::updateCompletedTimeStepLimits() noexcept
+    {
         TimeStepSignals signals;
         for (std::size_t particleIndex = 0; particleIndex < particles_.size(); ++particleIndex)
         {
@@ -300,6 +355,10 @@ namespace fundem
         std::swap(neighborhood_, stageNeighborhood_);
         densitySummation_.swap(stageDensitySummation_);
         timeStepLimits_ = nextTimeStepLimits;
+        if (wallBoundary_ != nullptr)
+        {
+            wallBoundary_->acceptStep();
+        }
     }
 
     void SPHSolverCpu::advancePressureHalf(Real timeStep)
@@ -340,6 +399,10 @@ namespace fundem
                                          firstParticle.density() * secondParticleVolume * pressureJumpRate);
             secondParticle.setDensityRate(secondParticle.densityRate() -
                                           secondParticle.density() * firstParticleVolume * pressureJumpRate);
+        }
+        if (wallBoundary_ != nullptr)
+        {
+            wallBoundary_->addPressureHalf(stageParticles_, priorForces_, advectionVolumes_);
         }
         for (std::size_t particleIndex = 0; particleIndex < stageParticles_.size(); ++particleIndex)
         {
@@ -384,6 +447,10 @@ namespace fundem
                 acousticPair.directionFromSecondToFirst;
             stagePressureDissipationForces_[acousticPair.firstParticleIndex] += pressureDissipationForceOnFirst;
             stagePressureDissipationForces_[acousticPair.secondParticleIndex] -= pressureDissipationForceOnFirst;
+        }
+        if (wallBoundary_ != nullptr)
+        {
+            wallBoundary_->addDensityHalf(stageParticles_, stagePressureDissipationForces_, advectionVolumes_);
         }
 
         TimeStepSignals signals;
@@ -430,6 +497,7 @@ namespace fundem
 
             const Real smoothingLength =
                 computeSPHPairSmoothingLength(firstParticle.smoothingLength(), secondParticle.smoothingLength());
+            // The coincident-particle branch excludes zero distance.
             const Vec3 kernelGradientOnFirst =
                 computeSPHKernelDerivative(distance, smoothingLength) * (separation / distance);
             // SPHParticle::isValid and advanceDensityHalf guarantee a positive current density.
@@ -450,7 +518,7 @@ namespace fundem
         densitySummation.resize(particles.size());
         for (std::size_t particleIndex = 0; particleIndex < particles.size(); ++particleIndex)
         {
-            const auto& particle = particles.host(particleIndex);
+            auto& particle = particles.host(particleIndex);
             Real totalWeight = particle.referenceVolume() * computeSPHKernelValue(0, particle.smoothingLength());
             // SPHParticleStorage::add verifies positive reference densities through SPHParticle::isValid.
             Real compressionSum = totalWeight * (particle.density() / particle.referenceDensity());
@@ -463,6 +531,10 @@ namespace fundem
                 const Real weight = neighbor.referenceVolume() * computeSPHKernelValue(distance, smoothingLength);
                 totalWeight += weight;
                 compressionSum += weight * (neighbor.density() / neighbor.referenceDensity());
+            }
+            if (wallBoundary_ != nullptr)
+            {
+                wallBoundary_->addDiagnostics(totalWeight, compressionSum, particle, priorForces_[particleIndex]);
             }
             // initialize verifies the positive self weight. Neighboring kernel weights are nonnegative.
             densitySummation[particleIndex] = particle.referenceDensity() * (compressionSum / totalWeight);
