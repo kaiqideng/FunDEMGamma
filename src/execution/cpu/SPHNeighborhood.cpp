@@ -1,6 +1,9 @@
 /// @file SPHNeighborhood.cpp
-#include "execution/cpu/SPHNeighborhood.h"
+#include "SPHNeighborhood.h"
+
 #include "execution/sharedCore/sphFluidFunction.h"
+#include "math/Vec3.h"
+#include "particle/types/SPHParticle.h"
 
 #include <algorithm>
 #include <array>
@@ -13,33 +16,44 @@ namespace fundem
 {
     namespace
     {
-        using Cell = std::array<std::int64_t, 3>;
-        using Grid = std::map<Cell, std::vector<std::size_t>>;
+        /// Signed cell coordinates relative to the grid origin.
+        using GridCellIndex = std::array<std::int64_t, 3>;
+        /// Stores particle rows for occupied cells only.
+        using OccupiedCells = std::map<GridCellIndex, std::vector<std::size_t>>;
 
         // Leave integer and floating-point headroom when converting search bounds to cells.
         constexpr Real k_maximumCellCoordinate = Real{std::int64_t{1} << 48};
 
-        // rebuildFluid verifies that the cell width is finite and positive before querying the grid.
-        Cell findCell(const Vec3& position, const Vec3& origin, Real width)
+        /// Maps a world position to the three integer coordinates of its cell.
+        /// @param position World position to map [m].
+        /// @param gridOrigin World position of the grid origin [m].
+        /// @param cellWidth Positive finite width along every grid axis [m].
+        /// @throws std::length_error if an axis index exceeds the supported range.
+        GridCellIndex computeCellIndex(const Vec3& position, const Vec3& gridOrigin, Real cellWidth)
         {
-            Cell cell{};
-            for (std::size_t axis = 0; axis < cell.size(); ++axis)
+            GridCellIndex cellIndex{};
+            for (std::size_t axis = 0; axis < cellIndex.size(); ++axis)
             {
-                const Real coordinate = std::floor((position[axis] - origin[axis]) / width);
-                if (!(coordinate >= -k_maximumCellCoordinate && coordinate <= k_maximumCellCoordinate))
+                // rebuildFluid verifies the cell width is positive and finite before mapping positions.
+                const Real cellCoordinate = std::floor((position[axis] - gridOrigin[axis]) / cellWidth);
+                if (!(cellCoordinate >= -k_maximumCellCoordinate && cellCoordinate <= k_maximumCellCoordinate))
                 {
                     throw std::length_error("SPH particle positions exceed the representable cell range.");
                 }
-                cell[axis] = static_cast<std::int64_t>(coordinate);
+                cellIndex[axis] = static_cast<std::int64_t>(cellCoordinate);
             }
-            return cell;
+            return cellIndex;
         }
 
-        bool isInsidePairSupport(const SPHParticle& first, const SPHParticle& second)
+        /// Tests whether two distinct particle rows are strictly inside their shared support.
+        /// @param firstParticle Particle from the current query row.
+        /// @param secondParticle Particle from a candidate row.
+        bool isInsidePairSupport(const SPHParticle& firstParticle, const SPHParticle& secondParticle)
         {
-            const Vec3 difference = first.position() - second.position();
-            const Real support = 2 * computeSPHPairSmoothingLength(first.smoothingLength(), second.smoothingLength());
-            return std::hypot(difference.x, difference.y, difference.z) < support;
+            const Vec3 separation = firstParticle.position() - secondParticle.position();
+            const Real pairSupportRadius =
+                2 * computeSPHPairSmoothingLength(firstParticle.smoothingLength(), secondParticle.smoothingLength());
+            return std::hypot(separation.x, separation.y, separation.z) < pairSupportRadius;
         }
     } // namespace
 
@@ -52,73 +66,88 @@ namespace fundem
             return;
         }
 
-        Vec3 minimum = particles.host(0).position();
-        Vec3 maximum = minimum;
+        Vec3 minimumPosition = particles.host(0).position();
+        Vec3 maximumPosition = minimumPosition;
         Real maximumSmoothingLength = 0;
-        for (std::size_t index = 0; index < particles.size(); ++index)
+        for (std::size_t particleIndex = 0; particleIndex < particles.size(); ++particleIndex)
         {
-            const auto& particle = particles.host(index);
+            const auto& particle = particles.host(particleIndex);
             const Vec3& position = particle.position();
-            minimum = componentMin(minimum, position);
-            maximum = componentMax(maximum, position);
+            minimumPosition = componentMin(minimumPosition, position);
+            maximumPosition = componentMax(maximumPosition, position);
             maximumSmoothingLength = std::max(maximumSmoothingLength, particle.smoothingLength());
         }
 
-        const Real width = 2 * maximumSmoothingLength;
-        if (!(width > 0 && isFinite(width)))
+        const Real cellWidth = 2 * maximumSmoothingLength;
+        if (!(cellWidth > 0 && isFinite(cellWidth)))
         {
             throw std::invalid_argument("SPH grid cell width must be positive and finite.");
         }
 
-        const Vec3 origin = 0.5 * minimum + 0.5 * maximum;
-        Grid cells;
-        for (std::size_t index = 0; index < particles.size(); ++index)
+        const Vec3 gridOrigin = 0.5 * minimumPosition + 0.5 * maximumPosition;
+        OccupiedCells occupiedCells;
+        for (std::size_t particleIndex = 0; particleIndex < particles.size(); ++particleIndex)
         {
-            cells[findCell(particles.host(index).position(), origin, width)].push_back(index);
+            const GridCellIndex cellIndex =
+                computeCellIndex(particles.host(particleIndex).position(), gridOrigin, cellWidth);
+            occupiedCells[cellIndex].push_back(particleIndex);
         }
 
-        const Vec3 radius{width, width, width};
+        const Vec3 searchHalfExtent{cellWidth, cellWidth, cellWidth};
         std::vector<Pair> nextPairs;
-        for (std::size_t index = 0; index < particles.size(); ++index)
+        for (std::size_t particleIndex = 0; particleIndex < particles.size(); ++particleIndex)
         {
-            const auto& particle = particles.host(index);
+            const auto& particle = particles.host(particleIndex);
             const Vec3& position = particle.position();
             // Map the search box with the same coordinate conversion used for the stored cells.
-            const Cell first = findCell(componentMax(position - radius, minimum), origin, width);
-            const Cell last = findCell(componentMin(position + radius, maximum), origin, width);
-            const auto firstPair = nextPairs.size();
-            for (std::int64_t z = first[2]; z <= last[2]; ++z)
+            const GridCellIndex firstCellIndex =
+                computeCellIndex(componentMax(position - searchHalfExtent, minimumPosition), gridOrigin, cellWidth);
+            const GridCellIndex lastCellIndex =
+                computeCellIndex(componentMin(position + searchHalfExtent, maximumPosition), gridOrigin, cellWidth);
+            const auto firstPairOffset = nextPairs.size();
+            for (std::int64_t cellZ = firstCellIndex[2]; cellZ <= lastCellIndex[2]; ++cellZ)
             {
-                for (std::int64_t y = first[1]; y <= last[1]; ++y)
+                for (std::int64_t cellY = firstCellIndex[1]; cellY <= lastCellIndex[1]; ++cellY)
                 {
-                    for (std::int64_t x = first[0]; x <= last[0]; ++x)
+                    for (std::int64_t cellX = firstCellIndex[0]; cellX <= lastCellIndex[0]; ++cellX)
                     {
-                        const auto cell = cells.find({x, y, z});
-                        if (cell == cells.end())
+                        const auto cell = occupiedCells.find({cellX, cellY, cellZ});
+                        if (cell == occupiedCells.end())
                         {
                             continue;
                         }
-                        for (const std::size_t other : cell->second)
+                        for (const std::size_t candidateIndex : cell->second)
                         {
-                            if (other > index && isInsidePairSupport(particle, particles.host(other)))
+                            if (candidateIndex > particleIndex &&
+                                isInsidePairSupport(particle, particles.host(candidateIndex)))
                             {
-                                nextPairs.emplace_back(index, other);
+                                nextPairs.emplace_back(particleIndex, candidateIndex);
                             }
                         }
                     }
                 }
             }
-            using Difference = std::vector<Pair>::difference_type;
-            std::sort(nextPairs.begin() + static_cast<Difference>(firstPair), nextPairs.end());
+            using PairOffset = std::vector<Pair>::difference_type;
+            std::sort(nextPairs.begin() + static_cast<PairOffset>(firstPairOffset), nextPairs.end());
         }
 
         std::vector<std::vector<std::size_t>> nextNeighbors(particles.size());
-        for (const auto& [first, second] : nextPairs)
+        for (const auto& [firstParticleIndex, secondParticleIndex] : nextPairs)
         {
-            nextNeighbors[first].push_back(second);
-            nextNeighbors[second].push_back(first);
+            nextNeighbors[firstParticleIndex].push_back(secondParticleIndex);
+            nextNeighbors[secondParticleIndex].push_back(firstParticleIndex);
         }
         pairs_.swap(nextPairs);
         neighbors_.swap(nextNeighbors);
+    }
+
+    const std::vector<SPHNeighborhood::Pair>& SPHNeighborhood::pairs() const noexcept
+    {
+        return pairs_;
+    }
+
+    const std::vector<std::size_t>& SPHNeighborhood::neighbors(std::size_t particleIndex) const
+    {
+        return neighbors_.at(particleIndex);
     }
 } // namespace fundem

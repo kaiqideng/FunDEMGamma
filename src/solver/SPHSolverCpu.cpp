@@ -1,5 +1,5 @@
 /// @file SPHSolverCpu.cpp
-#include "solver/SPHSolverCpu.h"
+#include "SPHSolverCpu.h"
 
 #include "execution/sharedCore/sphFluidFunction.h"
 
@@ -16,37 +16,42 @@ namespace fundem
         constexpr Real k_acousticCfl = 0.6;
         constexpr Real k_advectionCfl = 0.25;
 
+        /// Checks whether each pair of world-coordinate bounds is finite and increasing.
+        /// @param minimum Lower bounds [m].
+        /// @param maximum Upper bounds [m].
         bool hasIncreasingBounds(const Vec3& minimum, const Vec3& maximum) noexcept
         {
-            return isFinite(minimum) && isFinite(maximum) &&
-                minimum.x < maximum.x && minimum.y < maximum.y && minimum.z < maximum.z;
+            return isFinite(minimum) && isFinite(maximum) && minimum.x < maximum.x && minimum.y < maximum.y &&
+                   minimum.z < maximum.z;
         }
 
-        Real displacementLength(const Vec3& displacement) noexcept
+        /// Computes the length of the separation between particle positions [m].
+        /// @param displacement World-coordinate separation [m].
+        Real computeSeparationLength(const Vec3& displacement) noexcept
         {
             return std::hypot(displacement.x, displacement.y, displacement.z);
         }
 
+        /// Writes pressure from the current density and the particle reference state.
+        /// @param[in,out] particle Particle supplying the density and receiving the pressure [Pa].
         void updatePressure(SPHParticle& particle) noexcept
         {
-            particle.setPressure(computeSPHPressure(
-                particle.density(), particle.referenceDensity(), particle.soundSpeed()));
+            particle.setPressure(
+                computeSPHPressure(particle.density(), particle.referenceDensity(), particle.soundSpeed()));
         }
 
-        SPHAcousticPair acousticCoefficients(const SPHParticle& first, const SPHParticle& second) noexcept
+        /// Computes the acoustic coefficients from two particle reference states.
+        /// @param firstParticle First particle in canonical pair order.
+        /// @param secondParticle Second particle in canonical pair order.
+        SPHAcousticPair computeAcousticCoefficients(const SPHParticle& firstParticle,
+                                                    const SPHParticle& secondParticle) noexcept
         {
-            return SPHAcousticPair(first.referenceDensity(), second.referenceDensity(),
-                first.soundSpeed(), second.soundSpeed());
+            return SPHAcousticPair(firstParticle.referenceDensity(),
+                                   secondParticle.referenceDensity(),
+                                   firstParticle.soundSpeed(),
+                                   secondParticle.soundSpeed());
         }
     } // namespace
-
-    void SPHSolverCpu::requireConfiguration() const
-    {
-        if (initialized_)
-        {
-            throw std::logic_error("Configure the SPH solver before initialization.");
-        }
-    }
 
     void SPHSolverCpu::setDomain(const Vec3& minimum, const Vec3& maximum)
     {
@@ -82,10 +87,6 @@ namespace fundem
     std::size_t SPHSolverCpu::addParticle(const SPHParticle& particle)
     {
         requireConfiguration();
-        if (!particle.isValid())
-        {
-            throw std::invalid_argument("Supply valid SPH particle properties and initial state.");
-        }
         return particles_.add(particle);
     }
 
@@ -101,37 +102,38 @@ namespace fundem
         }
         Real minimumSmoothingLength = std::numeric_limits<Real>::infinity();
         Real maximumKinematicViscosity = 0;
-        for (std::size_t index = 0; index < particles_.size(); ++index)
+        for (std::size_t particleIndex = 0; particleIndex < particles_.size(); ++particleIndex)
         {
-            const auto& particle = particles_.host(index);
+            const auto& particle = particles_.host(particleIndex);
             const Vec3& position = particle.position();
-            if (position.x < minimum_.x || position.x > maximum_.x ||
-                position.y < minimum_.y || position.y > maximum_.y ||
-                position.z < minimum_.z || position.z > maximum_.z)
+            if (position.x < minimum_.x || position.x > maximum_.x || position.y < minimum_.y ||
+                position.y > maximum_.y || position.z < minimum_.z || position.z > maximum_.z)
             {
                 throw std::invalid_argument("An initial SPH particle is outside the domain.");
             }
-            const Real h = particle.smoothingLength();
-            minimumSmoothingLength = std::min(minimumSmoothingLength, h);
-            // Particle setup has validated a strictly positive reference density.
-            maximumKinematicViscosity = std::max(maximumKinematicViscosity,
-                particle.dynamicViscosity() / particle.referenceDensity());
-            const Real selfWeight = particle.referenceVolume() * computeSPHKernelValue(0, h);
-            const Real derivative = computeSPHKernelDerivative(h, h);
+            const Real smoothingLength = particle.smoothingLength();
+            minimumSmoothingLength = std::min(minimumSmoothingLength, smoothingLength);
+            // SPHParticleStorage::add validates a positive reference density through SPHParticle::isValid.
+            maximumKinematicViscosity =
+                std::max(maximumKinematicViscosity, particle.dynamicViscosity() / particle.referenceDensity());
+            const Real selfWeight = particle.referenceVolume() * computeSPHKernelValue(0, smoothingLength);
+            const Real derivative = computeSPHKernelDerivative(smoothingLength, smoothingLength);
             if (!isFinite(selfWeight) || selfWeight <= 0 || !isFinite(derivative))
             {
                 throw std::invalid_argument("An SPH particle length produces an unrepresentable kernel.");
             }
         }
         minimumSmoothingLength_ = minimumSmoothingLength;
-        // A nonempty fluid and validated positive particle lengths make this denominator positive.
+        // initialize requires a nonempty fluid and SPHParticle::isValid guarantees positive smoothing lengths.
         viscousSpeed_ = maximumKinematicViscosity / minimumSmoothingLength_;
         stageParticles_.resizeHost(particles_.size());
-        pressureDissipation_.resize(particles_.size());
-        stagePressureDissipation_.resize(particles_.size());
-        for (std::size_t index = 0; index < particles_.size(); ++index)
+        advectionVolumes_.resize(particles_.size());
+        priorForces_.resize(particles_.size());
+        pressureDissipationForces_.resize(particles_.size());
+        stagePressureDissipationForces_.resize(particles_.size());
+        for (std::size_t particleIndex = 0; particleIndex < particles_.size(); ++particleIndex)
         {
-            auto& particle = particles_.host(index);
+            auto& particle = particles_.host(particleIndex);
             updatePressure(particle);
             if (!isFinite(particle.pressure()))
             {
@@ -142,46 +144,24 @@ namespace fundem
 
         neighborhood_.rebuildFluid(particles_);
         prepareAdvection();
-        updateDiagnostics(particles_, neighborhood_, pressureDissipation_, densitySummation_);
-        advectionTimeRemaining_ = timeStepLimits_.advection;
+        updateDiagnostics(particles_, densitySummation_, neighborhood_, pressureDissipationForces_);
+        advectionTimeRemaining_ = timeStepLimits_.advectionTimeStep;
         initialized_ = true;
-    }
-
-    void SPHSolverCpu::TimeStepSignals::include(const SPHParticle& particle, const Vec3& carriedForce) noexcept
-    {
-        const Real speed = norm(particle.velocity());
-        acousticVelocity = std::max(acousticVelocity, particle.soundSpeed() + speed);
-        velocity = std::max(velocity, speed);
-        squaredAcceleration = std::max(squaredAcceleration,
-            normSquared(particle.inverseMass() * carriedForce));
-    }
-
-    SPHSolverCpu::TimeStepLimits SPHSolverCpu::computeTimeStepLimits(const TimeStepSignals& signals) const noexcept
-    {
-        const Real h = minimumSmoothingLength_;
-        // The maximum squared acceleration is nonnegative. Take its roots after the reduction.
-        const Real accelerationSpeed = 2 * std::sqrt(h) * std::sqrt(std::sqrt(signals.squaredAcceleration));
-        const Real acousticSpeed = std::max(signals.acousticVelocity, accelerationSpeed);
-        const Real advectionSpeed = std::max({referenceVelocity_, signals.velocity, accelerationSpeed, viscousSpeed_});
-        // The fluid is nonempty and setup validates strictly positive sound speeds.
-        const Real acousticLimit = k_acousticCfl * h / acousticSpeed;
-        const Real advectionLimit = advectionSpeed > 0
-            ? k_advectionCfl * h / advectionSpeed
-            : std::numeric_limits<Real>::infinity();
-        return {acousticLimit, advectionLimit};
     }
 
     Real SPHSolverCpu::step(Real maximumTimeStep)
     {
-        const bool refreshAdvection = advectionTimeRemaining_ <= std::numeric_limits<Real>::epsilon() * time_;
-        if (refreshAdvection)
+        const bool isAdvectionIntervalComplete =
+            advectionTimeRemaining_ <= std::numeric_limits<Real>::epsilon() * time_;
+        if (isAdvectionIntervalComplete)
         {
             prepareAdvection();
         }
         const TimeStepLimits limits = timeStepLimits_;
-        const Real advectionBudget = refreshAdvection ? limits.advection :
-            std::min(advectionTimeRemaining_, limits.advection);
-        const Real timeStep = std::min({maximumTimeStep, limits.acoustic, advectionBudget});
+        const Real advectionBudget = isAdvectionIntervalComplete
+                                         ? limits.advectionTimeStep
+                                         : std::min(advectionTimeRemaining_, limits.advectionTimeStep);
+        const Real timeStep = std::min({maximumTimeStep, limits.acousticTimeStep, advectionBudget});
         const Real nextTime = time_ + timeStep;
         if (!isFinite(nextTime) || nextTime <= time_)
         {
@@ -206,138 +186,211 @@ namespace fundem
         }
         while (time_ < targetTime)
         {
-            const Real remaining = targetTime - time_;
-            const Real accepted = step(remaining);
-            if (accepted == remaining)
+            const Real remainingTime = targetTime - time_;
+            const Real acceptedTimeStep = step(remainingTime);
+            if (acceptedTimeStep == remainingTime)
             {
                 time_ = targetTime;
             }
         }
     }
 
+    void SPHSolverCpu::requireConfiguration() const
+    {
+        if (initialized_)
+        {
+            throw std::logic_error("Configure the SPH solver before initialization.");
+        }
+    }
+
+    void SPHSolverCpu::TimeStepSignals::accumulate(const SPHParticle& particle, const Vec3& carriedForce) noexcept
+    {
+        const Real speed = norm(particle.velocity());
+        maximumAcousticVelocity = std::max(maximumAcousticVelocity, particle.soundSpeed() + speed);
+        maximumParticleSpeed = std::max(maximumParticleSpeed, speed);
+        maximumSquaredAcceleration =
+            std::max(maximumSquaredAcceleration, normSquared(particle.inverseMass() * carriedForce));
+    }
+
+    void SPHSolverCpu::computeTimeStepLimits(Real& acousticTimeStep,
+                                             Real& advectionTimeStep,
+                                             const TimeStepSignals& signals) const noexcept
+    {
+        const Real smoothingLength = minimumSmoothingLength_;
+        // The maximum squared acceleration is nonnegative. Take its roots after the reduction.
+        const Real accelerationSpeed =
+            2 * std::sqrt(smoothingLength) * std::sqrt(std::sqrt(signals.maximumSquaredAcceleration));
+        const Real acousticSpeed = std::max(signals.maximumAcousticVelocity, accelerationSpeed);
+        const Real advectionSpeed =
+            std::max({referenceVelocity_, signals.maximumParticleSpeed, accelerationSpeed, viscousSpeed_});
+        // initialize requires a nonempty fluid and SPHParticle::isValid guarantees positive sound speeds.
+        acousticTimeStep = k_acousticCfl * smoothingLength / acousticSpeed;
+        advectionTimeStep = advectionSpeed > 0 ? k_advectionCfl * smoothingLength / advectionSpeed
+                                               : std::numeric_limits<Real>::infinity();
+    }
+
     void SPHSolverCpu::prepareAdvection()
     {
         // Reserve before replacing the held forces or stencil.
         acousticPairs_.reserve(neighborhood_.pairs().size());
-        advectionVolumes_.resize(particles_.size());
-        priorForces_.resize(particles_.size());
-        for (std::size_t index = 0; index < particles_.size(); ++index)
+        for (std::size_t particleIndex = 0; particleIndex < particles_.size(); ++particleIndex)
         {
-            const auto& particle = particles_.host(index);
-            // Initialization and each accepted acoustic step validate a positive current density.
-            advectionVolumes_[index] = particle.mass() / particle.density();
-            priorForces_[index] = particle.mass() * gravity_;
+            const auto& particle = particles_.host(particleIndex);
+            // SPHParticle::isValid and advanceDensityHalf guarantee a positive completed density.
+            advectionVolumes_[particleIndex] = particle.mass() / particle.density();
+            priorForces_[particleIndex] = particle.mass() * gravity_;
         }
 
         acousticPairs_.clear();
-        for (const auto& [firstIndex, secondIndex] : neighborhood_.pairs())
+        for (const auto& [firstParticleIndex, secondParticleIndex] : neighborhood_.pairs())
         {
-            const auto& first = particles_.host(firstIndex);
-            const auto& second = particles_.host(secondIndex);
-            const Vec3 separation = first.position() - second.position();
-            const Real distance = displacementLength(separation);
+            const auto& firstParticle = particles_.host(firstParticleIndex);
+            const auto& secondParticle = particles_.host(secondParticleIndex);
+            const Vec3 separation = firstParticle.position() - secondParticle.position();
+            const Real distance = computeSeparationLength(separation);
             if (distance == 0)
             {
                 continue;
             }
 
-            const Real h = computeSPHPairSmoothingLength(first.smoothingLength(), second.smoothingLength());
-            const Real derivative = computeSPHKernelDerivative(distance, h);
-            acousticPairs_.push_back({firstIndex, secondIndex, separation / distance, derivative,
-                acousticCoefficients(first, second)});
-            const Real viscosity = computeSPHPairViscosity(first.dynamicViscosity(), second.dynamicViscosity());
-            const Real volumeProduct = advectionVolumes_[firstIndex] * advectionVolumes_[secondIndex];
-            const Vec3 viscousForce = computeSPHViscousForce(first.velocity() - second.velocity(),
-                viscosity, derivative, distance, h, volumeProduct);
-            priorForces_[firstIndex] += viscousForce;
-            priorForces_[secondIndex] -= viscousForce;
+            const Real smoothingLength =
+                computeSPHPairSmoothingLength(firstParticle.smoothingLength(), secondParticle.smoothingLength());
+            const Real derivative = computeSPHKernelDerivative(distance, smoothingLength);
+            acousticPairs_.push_back({firstParticleIndex,
+                                      secondParticleIndex,
+                                      separation / distance,
+                                      derivative,
+                                      computeAcousticCoefficients(firstParticle, secondParticle)});
+            const Real viscosity =
+                computeSPHPairViscosity(firstParticle.dynamicViscosity(), secondParticle.dynamicViscosity());
+            const Real volumeProduct = advectionVolumes_[firstParticleIndex] * advectionVolumes_[secondParticleIndex];
+            const Vec3 viscousForce = computeSPHViscousForce(firstParticle.velocity() - secondParticle.velocity(),
+                                                             viscosity,
+                                                             derivative,
+                                                             distance,
+                                                             smoothingLength,
+                                                             volumeProduct);
+            priorForces_[firstParticleIndex] += viscousForce;
+            priorForces_[secondParticleIndex] -= viscousForce;
         }
 
         TimeStepSignals signals;
-        for (std::size_t index = 0; index < particles_.size(); ++index)
+        for (std::size_t particleIndex = 0; particleIndex < particles_.size(); ++particleIndex)
         {
-            signals.include(particles_.host(index), priorForces_[index] + pressureDissipation_[index]);
+            signals.accumulate(particles_.host(particleIndex),
+                               priorForces_[particleIndex] + pressureDissipationForces_[particleIndex]);
         }
-        timeStepLimits_ = computeTimeStepLimits(signals);
+        computeTimeStepLimits(timeStepLimits_.acousticTimeStep, timeStepLimits_.advectionTimeStep, signals);
+    }
+
+    void SPHSolverCpu::advanceAcousticStep(Real timeStep)
+    {
+        // Like the CK displacement buffer, these drifts leave the advection geometry and volumes fixed.
+        advancePressureHalf(timeStep);
+        TimeStepLimits nextTimeStepLimits;
+        advanceDensityHalf(nextTimeStepLimits, timeStep);
+        stageNeighborhood_.rebuildFluid(stageParticles_);
+        updateDiagnostics(stageParticles_, stageDensitySummation_, stageNeighborhood_, stagePressureDissipationForces_);
+
+        for (std::size_t particleIndex = 0; particleIndex < particles_.size(); ++particleIndex)
+        {
+            particles_.host(particleIndex) = stageParticles_.host(particleIndex);
+        }
+        pressureDissipationForces_.swap(stagePressureDissipationForces_);
+        std::swap(neighborhood_, stageNeighborhood_);
+        densitySummation_.swap(stageDensitySummation_);
+        timeStepLimits_ = nextTimeStepLimits;
     }
 
     void SPHSolverCpu::advancePressureHalf(Real timeStep)
     {
-        const Real halfStep = 0.5 * timeStep;
-        for (std::size_t index = 0; index < particles_.size(); ++index)
+        const Real halfTimeStep = 0.5 * timeStep;
+        for (std::size_t particleIndex = 0; particleIndex < particles_.size(); ++particleIndex)
         {
-            const auto& completed = particles_.host(index);
-            auto& stage = stageParticles_.host(index);
-            stage = completed;
-            stage.setDensity(completed.density() + halfStep * completed.densityRate());
-            stage.setPosition(completed.position() + halfStep * completed.velocity());
-            updatePressure(stage);
-            stage.setForce(priorForces_[index] + pressureDissipation_[index]);
-            stage.setDensityRate(0);
+            const auto& completedParticle = particles_.host(particleIndex);
+            auto& candidateParticle = stageParticles_.host(particleIndex);
+            candidateParticle = completedParticle;
+            candidateParticle.setDensity(completedParticle.density() + halfTimeStep * completedParticle.densityRate());
+            candidateParticle.setPosition(completedParticle.position() + halfTimeStep * completedParticle.velocity());
+            updatePressure(candidateParticle);
+            candidateParticle.setForce(priorForces_[particleIndex] + pressureDissipationForces_[particleIndex]);
+            candidateParticle.setDensityRate(0);
         }
 
         // As in CK, pressure adds to the dissipative force carried from the preceding density half.
-        for (const auto& pair : acousticPairs_)
+        for (const auto& acousticPair : acousticPairs_)
         {
-            auto& first = stageParticles_.host(pair.first);
-            auto& second = stageParticles_.host(pair.second);
-            const Real firstVolume = advectionVolumes_[pair.first];
-            const Real secondVolume = advectionVolumes_[pair.second];
-            const Vec3 gradient = pair.kernelDerivative * pair.direction;
-            const Real pressure = pair.acoustic.averagePressure(first.pressure(), second.pressure());
-            const Vec3 force = (-2 * firstVolume * secondVolume * pressure) * gradient;
-            first.addForce(force);
-            second.addForce(-force);
+            auto& firstParticle = stageParticles_.host(acousticPair.firstParticleIndex);
+            auto& secondParticle = stageParticles_.host(acousticPair.secondParticleIndex);
+            const Real firstParticleVolume = advectionVolumes_[acousticPair.firstParticleIndex];
+            const Real secondParticleVolume = advectionVolumes_[acousticPair.secondParticleIndex];
+            const Vec3 kernelGradientOnFirst =
+                acousticPair.radialKernelDerivative * acousticPair.directionFromSecondToFirst;
+            const Real averagePressure =
+                acousticPair.acousticCoefficients.averagePressure(firstParticle.pressure(), secondParticle.pressure());
+            const Vec3 pressureForceOnFirst =
+                (-2 * firstParticleVolume * secondParticleVolume * averagePressure) * kernelGradientOnFirst;
+            firstParticle.addForce(pressureForceOnFirst);
+            secondParticle.addForce(-pressureForceOnFirst);
 
-            const Real pressureJumpRate = pair.kernelDerivative *
-                pair.acoustic.dissipativeVelocityJump(first.pressure() - second.pressure());
-            first.setDensityRate(first.densityRate() + first.density() * secondVolume * pressureJumpRate);
-            second.setDensityRate(second.densityRate() - second.density() * firstVolume * pressureJumpRate);
+            const Real pressureJumpRate =
+                acousticPair.radialKernelDerivative * acousticPair.acousticCoefficients.dissipativeVelocityJump(
+                                                          firstParticle.pressure() - secondParticle.pressure());
+            firstParticle.setDensityRate(firstParticle.densityRate() +
+                                         firstParticle.density() * secondParticleVolume * pressureJumpRate);
+            secondParticle.setDensityRate(secondParticle.densityRate() -
+                                          secondParticle.density() * firstParticleVolume * pressureJumpRate);
         }
-        for (std::size_t index = 0; index < stageParticles_.size(); ++index)
+        for (std::size_t particleIndex = 0; particleIndex < stageParticles_.size(); ++particleIndex)
         {
-            auto& particle = stageParticles_.host(index);
+            auto& particle = stageParticles_.host(particleIndex);
             particle.setVelocity(particle.velocity() + (timeStep * particle.inverseMass()) * particle.force());
         }
     }
 
-    SPHSolverCpu::TimeStepLimits SPHSolverCpu::advanceDensityHalf(Real timeStep)
+    void SPHSolverCpu::advanceDensityHalf(TimeStepLimits& nextTimeStepLimits, Real timeStep)
     {
-        const Real halfStep = 0.5 * timeStep;
-        for (std::size_t index = 0; index < stageParticles_.size(); ++index)
+        const Real halfTimeStep = 0.5 * timeStep;
+        for (std::size_t particleIndex = 0; particleIndex < stageParticles_.size(); ++particleIndex)
         {
-            auto& particle = stageParticles_.host(index);
-            particle.setPosition(particle.position() + halfStep * particle.velocity());
+            auto& particle = stageParticles_.host(particleIndex);
+            particle.setPosition(particle.position() + halfTimeStep * particle.velocity());
         }
 
-        std::fill(stagePressureDissipation_.begin(), stagePressureDissipation_.end(), Vec3{});
-        for (const auto& pair : acousticPairs_)
+        std::fill(stagePressureDissipationForces_.begin(), stagePressureDissipationForces_.end(), Vec3{});
+        for (const auto& acousticPair : acousticPairs_)
         {
-            auto& first = stageParticles_.host(pair.first);
-            auto& second = stageParticles_.host(pair.second);
-            const Real firstVolume = advectionVolumes_[pair.first];
-            const Real secondVolume = advectionVolumes_[pair.second];
-            const Real firstVelocity = dot(first.velocity(), pair.direction);
-            const Real secondVelocity = dot(second.velocity(), pair.direction);
-            const Real averageVelocity = pair.acoustic.averageNormalVelocity(firstVelocity, secondVelocity);
+            auto& firstParticle = stageParticles_.host(acousticPair.firstParticleIndex);
+            auto& secondParticle = stageParticles_.host(acousticPair.secondParticleIndex);
+            const Real firstParticleVolume = advectionVolumes_[acousticPair.firstParticleIndex];
+            const Real secondParticleVolume = advectionVolumes_[acousticPair.secondParticleIndex];
+            const Real firstNormalVelocity = dot(firstParticle.velocity(), acousticPair.directionFromSecondToFirst);
+            const Real secondNormalVelocity = dot(secondParticle.velocity(), acousticPair.directionFromSecondToFirst);
+            const Real averageNormalVelocity =
+                acousticPair.acousticCoefficients.averageNormalVelocity(firstNormalVelocity, secondNormalVelocity);
 
-            const Real firstDivergence = 2 * secondVolume * pair.kernelDerivative * (firstVelocity - averageVelocity);
-            const Real secondDivergence = 2 * firstVolume * pair.kernelDerivative * (averageVelocity - secondVelocity);
-            first.setDensityRate(first.densityRate() + first.density() * firstDivergence);
-            second.setDensityRate(second.densityRate() + second.density() * secondDivergence);
+            const Real firstDivergence = 2 * secondParticleVolume * acousticPair.radialKernelDerivative *
+                                         (firstNormalVelocity - averageNormalVelocity);
+            const Real secondDivergence = 2 * firstParticleVolume * acousticPair.radialKernelDerivative *
+                                          (averageNormalVelocity - secondNormalVelocity);
+            firstParticle.setDensityRate(firstParticle.densityRate() + firstParticle.density() * firstDivergence);
+            secondParticle.setDensityRate(secondParticle.densityRate() + secondParticle.density() * secondDivergence);
 
             // CK projects along x_i - x_j. Its positive jump activates damping for separating particles.
-            const Real pressureJump = pair.acoustic.dissipativePressureJump(firstVelocity - secondVelocity);
-            const Vec3 force = (firstVolume * secondVolume * pair.kernelDerivative * pressureJump) * pair.direction;
-            stagePressureDissipation_[pair.first] += force;
-            stagePressureDissipation_[pair.second] -= force;
+            const Real pressureJump =
+                acousticPair.acousticCoefficients.dissipativePressureJump(firstNormalVelocity - secondNormalVelocity);
+            const Vec3 pressureDissipationForceOnFirst =
+                (firstParticleVolume * secondParticleVolume * acousticPair.radialKernelDerivative * pressureJump) *
+                acousticPair.directionFromSecondToFirst;
+            stagePressureDissipationForces_[acousticPair.firstParticleIndex] += pressureDissipationForceOnFirst;
+            stagePressureDissipationForces_[acousticPair.secondParticleIndex] -= pressureDissipationForceOnFirst;
         }
 
         TimeStepSignals signals;
-        for (std::size_t index = 0; index < stageParticles_.size(); ++index)
+        for (std::size_t particleIndex = 0; particleIndex < stageParticles_.size(); ++particleIndex)
         {
-            auto& particle = stageParticles_.host(index);
-            const Real density = particle.density() + halfStep * particle.densityRate();
+            auto& particle = stageParticles_.host(particleIndex);
+            const Real density = particle.density() + halfTimeStep * particle.densityRate();
             // The published density is the divisor for particle volume.
             if (!isFinite(density) || density <= 0)
             {
@@ -346,84 +399,76 @@ namespace fundem
             particle.setDensity(density);
             // Report the endpoint EOS pressure. The next pressure half evaluates its own pressure.
             updatePressure(particle);
-            signals.include(particle, priorForces_[index] + stagePressureDissipation_[index]);
+            signals.accumulate(particle, priorForces_[particleIndex] + stagePressureDissipationForces_[particleIndex]);
         }
-        return computeTimeStepLimits(signals);
+        computeTimeStepLimits(nextTimeStepLimits.acousticTimeStep, nextTimeStepLimits.advectionTimeStep, signals);
     }
 
-    void SPHSolverCpu::advanceAcousticStep(Real timeStep)
-    {
-        // Like the CK displacement buffer, these drifts leave the advection geometry and volumes fixed.
-        advancePressureHalf(timeStep);
-        const TimeStepLimits nextLimits = advanceDensityHalf(timeStep);
-        stageNeighborhood_.rebuildFluid(stageParticles_);
-        updateDiagnostics(stageParticles_, stageNeighborhood_, stagePressureDissipation_, stageDensitySummation_);
-
-        for (std::size_t index = 0; index < particles_.size(); ++index)
-        {
-            particles_.host(index) = stageParticles_.host(index);
-        }
-        pressureDissipation_.swap(stagePressureDissipation_);
-        std::swap(neighborhood_, stageNeighborhood_);
-        densitySummation_.swap(stageDensitySummation_);
-        timeStepLimits_ = nextLimits;
-    }
-
-    void SPHSolverCpu::updateDiagnostics(SPHParticleStorage& particles, const SPHNeighborhood& neighborhood,
-        const std::vector<Vec3>& carriedDissipation, std::vector<Real>& densitySummation) const
+    void SPHSolverCpu::updateDiagnostics(SPHParticleStorage& particles,
+                                         std::vector<Real>& densitySummation,
+                                         const SPHNeighborhood& neighborhood,
+                                         const std::vector<Vec3>& carriedDissipation) const
     {
         // Public forces and gradient sums describe the published positions. The acoustic halves use their
         // own fixed advection stencil and a separate carried force.
-        for (std::size_t index = 0; index < particles.size(); ++index)
+        for (std::size_t particleIndex = 0; particleIndex < particles.size(); ++particleIndex)
         {
-            auto& particle = particles.host(index);
-            particle.setForce(priorForces_[index] + carriedDissipation[index]);
+            auto& particle = particles.host(particleIndex);
+            particle.setForce(priorForces_[particleIndex] + carriedDissipation[particleIndex]);
             particle.setKernelGradientSum({});
         }
-        for (const auto& [firstIndex, secondIndex] : neighborhood.pairs())
+        for (const auto& [firstParticleIndex, secondParticleIndex] : neighborhood.pairs())
         {
-            auto& first = particles.host(firstIndex);
-            auto& second = particles.host(secondIndex);
-            const Vec3 separation = first.position() - second.position();
-            const Real distance = displacementLength(separation);
+            auto& firstParticle = particles.host(firstParticleIndex);
+            auto& secondParticle = particles.host(secondParticleIndex);
+            const Vec3 separation = firstParticle.position() - secondParticle.position();
+            const Real distance = computeSeparationLength(separation);
             if (distance == 0)
             {
                 continue;
             }
 
-            const Real h = computeSPHPairSmoothingLength(first.smoothingLength(), second.smoothingLength());
-            const Vec3 gradient = computeSPHKernelDerivative(distance, h) * (separation / distance);
-            // Initialization and the density half establish positive density before this division.
-            const Real firstVolume = first.mass() / first.density();
-            const Real secondVolume = second.mass() / second.density();
-            const Real pressure = acousticCoefficients(first, second).averagePressure(first.pressure(), second.pressure());
-            const Vec3 force = (-2 * firstVolume * secondVolume * pressure) * gradient;
-            first.addForce(force);
-            second.addForce(-force);
-            first.setKernelGradientSum(first.kernelGradientSum() + secondVolume * gradient);
-            second.setKernelGradientSum(second.kernelGradientSum() - firstVolume * gradient);
+            const Real smoothingLength =
+                computeSPHPairSmoothingLength(firstParticle.smoothingLength(), secondParticle.smoothingLength());
+            const Vec3 kernelGradientOnFirst =
+                computeSPHKernelDerivative(distance, smoothingLength) * (separation / distance);
+            // SPHParticle::isValid and advanceDensityHalf guarantee a positive current density.
+            const Real firstParticleVolume = firstParticle.mass() / firstParticle.density();
+            const Real secondParticleVolume = secondParticle.mass() / secondParticle.density();
+            const Real averagePressure = computeAcousticCoefficients(firstParticle, secondParticle)
+                                             .averagePressure(firstParticle.pressure(), secondParticle.pressure());
+            const Vec3 pressureForceOnFirst =
+                (-2 * firstParticleVolume * secondParticleVolume * averagePressure) * kernelGradientOnFirst;
+            firstParticle.addForce(pressureForceOnFirst);
+            secondParticle.addForce(-pressureForceOnFirst);
+            firstParticle.setKernelGradientSum(firstParticle.kernelGradientSum() +
+                                               secondParticleVolume * kernelGradientOnFirst);
+            secondParticle.setKernelGradientSum(secondParticle.kernelGradientSum() -
+                                                firstParticleVolume * kernelGradientOnFirst);
         }
 
         densitySummation.resize(particles.size());
-        for (std::size_t index = 0; index < particles.size(); ++index)
+        for (std::size_t particleIndex = 0; particleIndex < particles.size(); ++particleIndex)
         {
-            const auto& particle = particles.host(index);
+            const auto& particle = particles.host(particleIndex);
             Real totalWeight = particle.referenceVolume() * computeSPHKernelValue(0, particle.smoothingLength());
-            // addParticle validates positive reference density for each particle, including its neighbors.
+            // SPHParticleStorage::add verifies positive reference densities through SPHParticle::isValid.
             Real compressionSum = totalWeight * (particle.density() / particle.referenceDensity());
-            for (const std::size_t neighborIndex : neighborhood.neighbors(index))
+            for (const std::size_t neighborParticleIndex : neighborhood.neighbors(particleIndex))
             {
-                const auto& neighbor = particles.host(neighborIndex);
-                const Real h = computeSPHPairSmoothingLength(particle.smoothingLength(), neighbor.smoothingLength());
-                const Real distance = displacementLength(neighbor.position() - particle.position());
-                const Real weight = neighbor.referenceVolume() * computeSPHKernelValue(distance, h);
+                const auto& neighbor = particles.host(neighborParticleIndex);
+                const Real smoothingLength =
+                    computeSPHPairSmoothingLength(particle.smoothingLength(), neighbor.smoothingLength());
+                const Real distance = computeSeparationLength(neighbor.position() - particle.position());
+                const Real weight = neighbor.referenceVolume() * computeSPHKernelValue(distance, smoothingLength);
                 totalWeight += weight;
                 compressionSum += weight * (neighbor.density() / neighbor.referenceDensity());
             }
-            // Initialization checks the positive self weight, and neighboring kernel weights are nonnegative.
-            densitySummation[index] = particle.referenceDensity() * (compressionSum / totalWeight);
-            if (!isFinite(densitySummation[index]) || !isFinite(particle.pressure()) || !isFinite(particle.force()) ||
-                !isFinite(particle.densityRate()) || !isFinite(particle.kernelGradientSum()))
+            // initialize verifies the positive self weight. Neighboring kernel weights are nonnegative.
+            densitySummation[particleIndex] = particle.referenceDensity() * (compressionSum / totalWeight);
+            if (!isFinite(densitySummation[particleIndex]) || !isFinite(particle.pressure()) ||
+                !isFinite(particle.force()) || !isFinite(particle.densityRate()) ||
+                !isFinite(particle.kernelGradientSum()))
             {
                 throw std::runtime_error("An SPH integration stage produced nonfinite diagnostics.");
             }

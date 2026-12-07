@@ -1,7 +1,7 @@
 /// @file SPHParameters.h
 #pragma once
 
-#include "math/Vec3.h"
+#include "math/Constants.h"
 
 namespace fundem
 {
@@ -15,26 +15,25 @@ namespace fundem
         Real soundSpeed{10};         ///< Numerical acoustic speed [m/s].
         Real dynamicViscosity{0};    ///< Newtonian dynamic viscosity [Pa s].
 
-        constexpr Real supportRadius() const noexcept { return 2 * smoothingLength; }
-
-        constexpr Real referenceVolume() const noexcept { return spacing * spacing * spacing; }
-
-        constexpr Real particleMass() const noexcept { return referenceDensity * referenceVolume(); }
-
-        /// Checks reference scales and derived quantities at solver setup.
-        bool isValid() const noexcept
+        /// Returns the Wendland kernel support radius [m].
+        constexpr Real supportRadius() const noexcept
         {
-            const Real mass = particleMass();
-            const Real support = supportRadius();
-            const Real impedance = referenceDensity * soundSpeed;
-            return isFinite(spacing) && spacing > 0 &&
-                isFinite(smoothingLength) && smoothingLength > 0 && isFinite(support * support) &&
-                isFinite(referenceDensity) && referenceDensity > 0 &&
-                isFinite(soundSpeed) && soundSpeed > 0 && isFinite(soundSpeed * soundSpeed) &&
-                isFinite(1 / soundSpeed) &&
-                isFinite(dynamicViscosity) && dynamicViscosity >= 0 &&
-                isFinite(mass) && mass > 0 && isFinite(1 / mass) &&
-                isFinite(impedance) && impedance > 0 && isFinite(1 / impedance);
+            return 2 * smoothingLength;
         }
+
+        /// Returns the initial volume represented by one particle [m³].
+        constexpr Real referenceVolume() const noexcept
+        {
+            return spacing * spacing * spacing;
+        }
+
+        /// Returns the mass associated with the reference volume and density [kg].
+        constexpr Real particleMass() const noexcept
+        {
+            return referenceDensity * referenceVolume();
+        }
+
+        /// Checks the positive reference scales, nonnegative viscosity and finite derived quantities used by SPH.
+        bool isValid() const noexcept;
     };
 } // namespace fundem

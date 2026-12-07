@@ -1,6 +1,9 @@
 add_library(
     FunDEMGamma_sph STATIC
     ../execution/cpu/SPHNeighborhood.cpp
+    ../particle/storage/SPHParticleStorage.cpp
+    ../particle/types/SPHParameters.cpp
+    ../particle/types/SPHParticle.cpp
     ../solver/SPHSolverCpu.cpp
 )
 add_library(FunDEMGamma::sph ALIAS FunDEMGamma_sph)
@@ -13,6 +16,7 @@ target_sources(
         BASE_DIRS "${FUNDEMGAMMA_SOURCE_DIR}"
         FILES
             ../execution/cpu/SPHNeighborhood.h
+            ../execution/sharedCore/SPHAcousticPair.h
             ../execution/sharedCore/sphFluidFunction.h
             ../particle/storage/SPHParticleStorage.h
             ../particle/types/SPHParameters.h
