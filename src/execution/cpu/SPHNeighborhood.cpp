@@ -19,6 +19,7 @@ namespace fundem
         // Leave integer and floating-point headroom when converting search bounds to cells.
         constexpr Real k_maximumCellCoordinate = Real{std::int64_t{1} << 48};
 
+        // rebuildFluid verifies that the cell width is finite and positive before querying the grid.
         Cell findCell(const Vec3& position, const Vec3& origin, Real width)
         {
             Cell cell{};

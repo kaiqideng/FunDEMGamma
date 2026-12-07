@@ -51,6 +51,7 @@ namespace
 
     Real wendlandRadialDerivative(Real distance, Real h)
     {
+        // The callers supply h = 0.013 or 0.026 m, and both h^4 and the factors 2, 16 and pi are positive.
         const Real q = distance / h;
         return -105 * q * std::pow(1 - q / 2, 3) / (16 * k_pi * std::pow(h, 4));
     }
@@ -178,6 +179,7 @@ namespace
         constexpr Real distance = 0.04;
         constexpr Real densityOffset = 0.25;
         constexpr Real smallStep = 1.e-6;
+        // The fixed divisor 2 places the pair symmetrically about the origin.
         SPHParticle left({-distance / 2, 0, 0}, narrow);
         SPHParticle right({distance / 2, 0, 0}, wide);
         left.setDensity(narrow.referenceDensity + densityOffset);
@@ -204,8 +206,10 @@ namespace
                     "Mass must use each particle's own reference volume and density.");
         const Real impedanceLeft = narrow.referenceDensity * narrow.soundSpeed;
         const Real impedanceRight = wide.referenceDensity * wide.soundSpeed;
+        // Each impedance is a product of positive fixture constants, so their sum is positive.
         const Real effectivePressure = (impedanceRight * particles.host(0).pressure() +
             impedanceLeft * particles.host(1).pressure()) / (impedanceLeft + impedanceRight);
+        // Each density is its positive reference value plus densityOffset.
         const Real volumeLeft = particles.host(0).mass() / particles.host(0).density();
         const Real volumeRight = particles.host(1).mass() / particles.host(1).density();
         const Real expectedForce = 2 * volumeLeft * volumeRight * effectivePressure *
@@ -251,6 +255,7 @@ namespace
         rightParameters.dynamicViscosity = rightViscosity;
         constexpr Real speed = 0.25;
         constexpr Real distance = 0.015;
+        // The fixed divisor 2 places the pair symmetrically about the origin.
         SPHParticle left({-distance / 2, 0, 0}, leftParameters);
         SPHParticle right({distance / 2, 0, 0}, rightParameters);
         left.setVelocity({0, speed, 0});
@@ -262,6 +267,7 @@ namespace
         const Real pairViscosity = viscositySum > 0 ? 2 * leftViscosity * rightViscosity / viscositySum : 0;
         const Real h = leftParameters.smoothingLength;
         const Real volume = left.referenceVolume();
+        // The fixed separation of 0.015 m makes the regularized squared distance positive.
         const Real expectedForce = 4 * speed * pairViscosity * volume * volume * distance *
             wendlandRadialDerivative(distance, h) / (distance * distance + 0.01 * h * h);
         requireNear(fluid.particles().host(0).force().y, expectedForce, 1.e-14 + 1.e-12 * std::abs(expectedForce),
@@ -271,6 +277,7 @@ namespace
         const auto& rightResult = fluid.particles().host(1);
         const Vec3 momentum = leftResult.mass() * leftResult.velocity() + rightResult.mass() * rightResult.velocity();
         requireNear(norm(momentum), 0, 1.e-14, "Tangential pair must preserve total linear momentum.");
+        // Normalization uses the square of the fixed positive initial speed, 0.25 m/s.
         return {0.5 * (leftResult.velocity().y - rightResult.velocity().y),
                 0.5 * (normSquared(leftResult.velocity()) + normSquared(rightResult.velocity())) / (speed * speed)};
     }
@@ -312,6 +319,7 @@ namespace
                     SPHParticle particle(point, parameters);
                     if (std::abs(point.x) < pulseHalfWidth)
                     {
+                        // The pulse half-width is the fixed positive length 0.025 m.
                         const Real profile = std::cos(0.5 * k_pi * point.x / pulseHalfWidth);
                         particle.setDensity(parameters.referenceDensity + densityAmplitude * profile * profile);
                     }
@@ -344,6 +352,7 @@ namespace
         Real symmetryResidual = 0;
         for (int sample = 1; sample <= observations; ++sample)
         {
+            // water() fixes the sound speed at 20 m/s for this fixture.
             const Real time = sample * (0.004 / parameters.soundSpeed);
             fluid.advanceTo(time);
             const Real rightSignal = particles.host(receiverRight).density() - parameters.referenceDensity;

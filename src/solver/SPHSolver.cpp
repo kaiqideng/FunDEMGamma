@@ -162,6 +162,8 @@ namespace fundem
             const Real acceleration = norm(particle.inverseMass() * particle.force());
             const Real accelerationSpeed = 2 * std::sqrt(h) * std::sqrt(acceleration);
             const Real acousticSpeed = std::max(particle.soundSpeed() + speed, accelerationSpeed);
+            // Particle setup guarantees positive reference density and h. acousticSpeed is at least
+            // the particle's validated positive sound speed.
             const Real viscousSpeed = (particle.dynamicViscosity() / particle.referenceDensity()) / h;
             const Real advectionSpeed = std::max({referenceVelocity_, speed, accelerationSpeed, viscousSpeed});
             limits.acoustic = std::min(limits.acoustic, k_acousticCfl * h / acousticSpeed);
@@ -276,6 +278,7 @@ namespace fundem
             // direction is i -> j, while the radial gradient uses x_i - x_j.
             const Real gradientAlongDirection = -kernelDerivative;
             const Vec3 gradient = gradientAlongDirection * direction;
+            // updatePressure verifies positive density for both particles before this stage is evaluated.
             const Real firstVolume = first.mass() / first.density();
             const Real secondVolume = second.mass() / second.density();
             const Real volumeProduct = firstVolume * secondVolume;
@@ -322,6 +325,7 @@ namespace fundem
         {
             const auto& particle = particles.host(index);
             Real totalWeight = particle.referenceVolume() * computeSPHKernelValue(0, particle.smoothingLength());
+            // addParticle validates positive reference density for each particle, including its neighbors.
             Real compressionSum = totalWeight * (particle.density() / particle.referenceDensity());
             for (const std::size_t neighborIndex : neighborhood.neighbors(index))
             {
@@ -332,6 +336,7 @@ namespace fundem
                 totalWeight += weight;
                 compressionSum += weight * (neighbor.density() / neighbor.referenceDensity());
             }
+            // Initialization checks the positive self weight, and neighboring kernel weights are nonnegative.
             densitySummation[index] = particle.referenceDensity() * (compressionSum / totalWeight);
             if (!isFinite(densitySummation[index]))
             {
