@@ -91,3 +91,6 @@ if(TARGET FunDEMGamma::output)
         set_tests_properties(solverOutputGpu solverOutputHybrid PROPERTIES LABELS GPU)
     endif()
 endif()
+
+fundemgamma_add_test(solver/sphStageOneCpu.cpp CPU)
+target_link_libraries(sphStageOneCpu PRIVATE FunDEMGamma::sph)
