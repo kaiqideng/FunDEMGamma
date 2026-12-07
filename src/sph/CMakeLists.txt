@@ -8,6 +8,7 @@ add_library(
     ../particle/types/SPHParameters.cpp
     ../particle/types/SPHParticle.cpp
     ../particle/types/SPHWallParticle.cpp
+    ../solver/SPHSolver.cpp
     ../solver/SPHSolverCpu.cpp
     ../execution/cpu/SPHWallBoundaryCpu.cpp
 )
@@ -31,6 +32,7 @@ target_sources(
             ../particle/types/SPHParameters.h
             ../particle/types/SPHParticle.h
             ../particle/types/SPHWallParticle.h
+            ../solver/SPHSolver.h
             ../solver/SPHSolverCpu.h
             ../execution/sharedCore/SPHWallBodyMotion.h
             ../execution/cpu/SPHWallBoundaryCpu.h

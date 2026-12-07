@@ -85,7 +85,7 @@ namespace
         boundary.setWallParticles(walls);
         boundary.setBodyMotions({motion});
 
-        SPHSolverCpu fluid;
+        SPHSolver fluid;
         fluid.setDomain({-0.3, -0.3, -0.3}, {0.3, 0.3, 0.3});
         const Vec3 gravity{0, 0, -k_gravity};
         fluid.setGravity(gravity);
@@ -113,7 +113,7 @@ namespace
     {
     public:
         /// Creates a CPU coupling case with the chosen rigid wall mobility.
-        CouplingCase(SPHSolverCpu& fluid, bool fixed, bool prescribed = false) noexcept
+        CouplingCase(SPHSolver& fluid, bool fixed, bool prescribed = false) noexcept
             : SPHDEMSolverCpu(fluid), fluid_(fluid), fixed_(fixed), prescribed_(prescribed)
         {
         }
@@ -172,7 +172,7 @@ namespace
             }
         }
 
-        SPHSolverCpu& fluid_; ///< Fluid state owned by the test.
+        SPHSolver& fluid_; ///< Fluid state owned by the test.
         bool fixed_; ///< True if the native wall has infinite mass.
         bool prescribed_; ///< True for the acceleration prescribed in the native hook.
     };
@@ -180,7 +180,7 @@ namespace
     /// Confirms initial pressure load, lever-arm torque, coupled clocks and native free-body response.
     void testCoupling(bool fixed)
     {
-        SPHSolverCpu fluid;
+        SPHSolver fluid;
         CouplingCase coupled(fluid, fixed);
         coupled.configure();
         coupled.initialize();
@@ -212,8 +212,8 @@ namespace
     /// Verifies that moving-wall acceleration changes the fluid response through the native motion hook.
     void testPrescribedCoupling()
     {
-        SPHSolverCpu staticFluid;
-        SPHSolverCpu movingFluid;
+        SPHSolver staticFluid;
+        SPHSolver movingFluid;
         CouplingCase staticWall(staticFluid, true);
         CouplingCase movingWall(movingFluid, true, true);
         staticWall.configure();
@@ -235,7 +235,7 @@ namespace
     /// Keeps completed fluid rows readable and allows wall-free stepping after the coupling owner is destroyed.
     void testCoupledLifetime()
     {
-        SPHSolverCpu fluid;
+        SPHSolver fluid;
         {
             CouplingCase coupled(fluid, true);
             coupled.configure();

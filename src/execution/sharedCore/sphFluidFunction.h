@@ -93,7 +93,7 @@ namespace fundem
                                                          Real smoothingLength,
                                                          Real volumeProduct) noexcept
     {
-        // SPHSolverCpu::initialize() checks the kernel range of positive scales from SPHParameters::isValid().
+        // SPHSolver::initialize() checks the kernel range of positive scales from SPHParameters::isValid().
         // The resulting smoothing length keeps 0.01*h*h positive even at zero separation.
         const Real regularizedSquaredDistance = distance * distance + 0.01 * smoothingLength * smoothingLength;
         return (2 * dynamicViscosity * kernelDerivative * volumeProduct * distance / regularizedSquaredDistance) *

@@ -168,7 +168,7 @@ namespace fundem
         }
     } // namespace
 
-    SPHDEMSolverCpu::SPHDEMSolverCpu(SPHSolverCpu& fluid) noexcept
+    SPHDEMSolverCpu::SPHDEMSolverCpu(SPHSolver& fluid) noexcept
         : fluid_(fluid)
     {
     }

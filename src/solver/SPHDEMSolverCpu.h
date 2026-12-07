@@ -7,7 +7,7 @@
 #include "particle/storage/SPHWallParticleStorage.h"
 #include "particle/types/LevelSetParticle.h"
 #include "solver/DEMSolver.h"
-#include "solver/SPHSolverCpu.h"
+#include "solver/SPHSolver.h"
 
 #include <cstddef>
 #include <vector>
@@ -21,7 +21,7 @@ namespace fundem
     public:
         /// Borrows a configurable fluid that must outlive the coupled solver.
         /// @param fluid CPU fluid with its initial particle rows.
-        explicit SPHDEMSolverCpu(SPHSolverCpu& fluid) noexcept;
+        explicit SPHDEMSolverCpu(SPHSolver& fluid) noexcept;
 
         /// Detaches the wall before releasing its storage. The fluid retains its completed state.
         ~SPHDEMSolverCpu() override;
@@ -142,7 +142,7 @@ namespace fundem
             const LevelSetInteractionStorage& levelSetLevelSetInteractions,
             std::size_t evaluationStep) final;
 
-        SPHSolverCpu& fluid_;                               ///< Borrowed CPU fluid advanced by the load callback.
+        SPHSolver& fluid_;                               ///< Borrowed CPU fluid advanced by the load callback.
         SPHWallParticleStorage wallParticles_;                ///< Owned wall quadrature with native owner indices.
         SPHWallBoundaryCpu wallBoundary_;                     ///< Boundary operations borrowing the wall particles.
         std::vector<SPHWallBodyMotion> bodyMotions_;            ///< World motion per native level-set row.

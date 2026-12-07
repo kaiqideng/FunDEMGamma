@@ -25,7 +25,7 @@ namespace
     {
     public:
         /// Sets the particle resolution and the requested number of DEM steps for this run.
-        WaterTank(SPHSolverCpu& fluid, bool fine, std::size_t steps) noexcept
+        WaterTank(SPHSolver& fluid, bool fine, std::size_t steps) noexcept
             : SPHDEMSolverCpu(fluid), fluid_(fluid), fine_(fine), steps_(steps)
         {
         }
@@ -116,7 +116,7 @@ namespace
         }
 
     private:
-        SPHSolverCpu& fluid_; ///< Fluid particle state.
+        SPHSolver& fluid_; ///< Fluid particle state.
         bool fine_; ///< True for the 10 mm archived configuration.
         std::size_t steps_; ///< Number of native DEM intervals.
     };
@@ -135,7 +135,7 @@ int main(int argc, char* argv[])
             throw std::invalid_argument("Usage: sphStaticWaterTankCpu [10|20] [positive step count]");
         }
 
-        SPHSolverCpu fluid;
+        SPHSolver fluid;
         WaterTank tank(fluid, resolution == "10", steps);
         tank.configure();
         tank.initialize();

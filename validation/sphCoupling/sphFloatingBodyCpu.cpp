@@ -23,7 +23,7 @@ namespace
     {
     public:
         /// Shares the fluid state owned by the validation driver.
-        explicit FloatingBodyCase(SPHSolverCpu& fluid) noexcept : SPHDEMSolverCpu(fluid), fluid_(fluid)
+        explicit FloatingBodyCase(SPHSolver& fluid) noexcept : SPHDEMSolverCpu(fluid), fluid_(fluid)
         {
         }
 
@@ -121,14 +121,14 @@ namespace
             add(body);
         }
 
-        SPHSolverCpu& fluid_; ///< Fluid particle state.
+        SPHSolver& fluid_; ///< Fluid particle state.
     };
 } // namespace
 
 /// Runs a short moving-body case and prints coupled trajectories.
 int main()
 {
-    SPHSolverCpu fluid;
+    SPHSolver fluid;
     FloatingBodyCase tank(fluid);
     tank.configure();
     tank.initialize();
