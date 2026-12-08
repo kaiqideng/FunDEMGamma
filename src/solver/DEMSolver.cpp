@@ -33,10 +33,11 @@ namespace fundem
         constexpr const char* k_axisNames[] = {"X", "Y", "Z"};
 
         /// Bounds the reach of all eligible periodic pairs using the existing grid-level radii [m].
-        Real computePeriodicPairSearchRadius(const SpatialGridStorage& masterGrid, const SpatialGridStorage& slaveGrid)
+        Real computeMaximumPeriodicPairSearchReach(
+            const SpatialGridStorage& masterGrid, const SpatialGridStorage& slaveGrid)
         {
             const bool samePopulation = &masterGrid == &slaveGrid;
-            Real maximumSearchRadius = 0;
+            Real maximumPairSearchReach = 0;
             for (int masterLevelIndex = 0; masterLevelIndex < masterGrid.gridLevelCount(); ++masterLevelIndex)
             {
                 const auto& masterLevel = masterGrid.gridLevel(masterLevelIndex);
@@ -55,11 +56,11 @@ namespace fundem
                     {
                         continue;
                     }
-                    maximumSearchRadius = std::max(
-                        maximumSearchRadius, 0.5 * masterLevel.maximumParticleDiameter + slaveLevel.maximumSearchRadius);
+                    maximumPairSearchReach = std::max(
+                        maximumPairSearchReach, 0.5 * masterLevel.maximumParticleDiameter + slaveLevel.maximumSearchRadius);
                 }
             }
-            return maximumSearchRadius;
+            return maximumPairSearchReach;
         }
     } // namespace
 
@@ -407,14 +408,14 @@ namespace fundem
         {
             return;
         }
-        const Vec3 domainLength = maximumBoundary_ - minimumBoundary_;
-        const Real periodicPairSearchRadius = std::max({
-            computePeriodicPairSearchRadius(sphereGrid_, sphereGrid_),
-            computePeriodicPairSearchRadius(sphereGrid_, levelSetGrid_),
-            computePeriodicPairSearchRadius(levelSetGrid_, levelSetGrid_)});
+        const Vec3 periodLengths = maximumBoundary_ - minimumBoundary_;
+        const Real maximumContactSearchReach = std::max({
+            computeMaximumPeriodicPairSearchReach(sphereGrid_, sphereGrid_),
+            computeMaximumPeriodicPairSearchReach(sphereGrid_, levelSetGrid_),
+            computeMaximumPeriodicPairSearchReach(levelSetGrid_, levelSetGrid_)});
         for (std::size_t axis = 0; axis < Vec3::size(); ++axis)
         {
-            if (periodicAxes_[axis] && periodicPairSearchRadius >= 0.5 * domainLength[axis])
+            if (periodicAxes_[axis] && maximumContactSearchReach >= 0.5 * periodLengths[axis])
             {
                 throw std::invalid_argument(
                     std::string("Contact search reach must be less than half the period on axis ") +
