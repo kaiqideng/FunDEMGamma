@@ -114,8 +114,8 @@ namespace
     private:
         /// Adds the ramped vertical load and damps each particle's resultant force and torque.
         void applyExternalLoadsCpu(
-            const DEMHostParticleStates<Sphere>& sphereStates,
-            const DEMHostParticleStates<LevelSetParticle>&,
+            const DEMParticleStatesHost<Sphere>& sphereStates,
+            const DEMParticleStatesHost<LevelSetParticle>&,
             const SphereRelatedInteractionStorage&,
             const SphereRelatedInteractionStorage&,
             const LevelSetInteractionStorage&,

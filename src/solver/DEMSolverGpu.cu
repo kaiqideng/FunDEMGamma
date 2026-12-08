@@ -87,12 +87,12 @@ namespace fundem
         }
         throwOnCudaError(cudaGetLastError());
 
-        const DEMDeviceParticleStates<SphereStorage> sphereStates{
+        const DEMParticleStatesDevice<SphereStorage> sphereStates{
             std::as_const(spheres_).device<
                 PointMass::PositionField, RigidBody::OrientationField,
                 PointMass::VelocityField, RigidBody::AngularVelocityField>(),
             spheres_.device<PointMass::ForceField, RigidBody::TorqueField>()};
-        const DEMDeviceParticleStates<LevelSetParticleStorage> levelSetStates{
+        const DEMParticleStatesDevice<LevelSetParticleStorage> levelSetStates{
             std::as_const(levelSetParticles_).device<
                 PointMass::PositionField, RigidBody::OrientationField,
                 PointMass::VelocityField, RigidBody::AngularVelocityField>(),
@@ -101,6 +101,7 @@ namespace fundem
             sphereStates, levelSetStates, sphereSphereInteractions_,
             sphereLevelSetInteractions_, levelSetLevelSetInteractions_, stepIndex_, stream);
         applyCouplingGpu(levelSetStates, stream);
+        applyCouplingGpu(sphereStates, stream);
 
         sphereSphereInteractions_.captureContactHistory(stream);
         sphereLevelSetInteractions_.captureContactHistory(stream);

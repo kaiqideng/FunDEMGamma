@@ -11,10 +11,10 @@ namespace fundem
 {
     void DEMSolver::updateParticleGridCellMappingsCpu()
     {
-        DEMHostParticleMotion<Sphere> sphereMotion;
+        DEMParticleMotionHost<Sphere> sphereMotion;
         sphereMotion.particles_ = &spheres_;
         sphereMotion.size = spheres_.size();
-        DEMHostParticleMotion<LevelSetParticle> levelSetParticleMotion;
+        DEMParticleMotionHost<LevelSetParticle> levelSetParticleMotion;
         levelSetParticleMotion.particles_ = &levelSetParticles_;
         levelSetParticleMotion.size = levelSetParticles_.size();
         applyPrescribedMotionCpu(sphereMotion, levelSetParticleMotion, stepIndex_);
@@ -80,16 +80,17 @@ namespace fundem
                 bondMaterials_, historyTimeStep);
         }
 
-        DEMHostParticleStates<Sphere> sphereStates;
+        DEMParticleStatesHost<Sphere> sphereStates;
         sphereStates.particles_ = &spheres_;
         sphereStates.size = spheres_.size();
-        DEMHostParticleStates<LevelSetParticle> levelSetStates;
+        DEMParticleStatesHost<LevelSetParticle> levelSetStates;
         levelSetStates.particles_ = &levelSetParticles_;
         levelSetStates.size = levelSetParticles_.size();
         applyExternalLoadsCpu(
             sphereStates, levelSetStates, sphereSphereInteractions_,
             sphereLevelSetInteractions_, levelSetLevelSetInteractions_, stepIndex_);
         applyCouplingCpu(levelSetStates);
+        applyCouplingCpu(sphereStates);
 
         sphereSphereInteractions_.captureContactHistory();
         sphereLevelSetInteractions_.captureContactHistory();

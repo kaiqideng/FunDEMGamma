@@ -33,10 +33,10 @@ namespace fundem
         constexpr const char* k_axisNames[] = {"X", "Y", "Z"};
 
         /// Bounds the reach of all eligible periodic pairs using the existing grid-level radii [m].
-        Real computePeriodicPairSearchReach(const SpatialGridStorage& masterGrid, const SpatialGridStorage& slaveGrid)
+        Real computePeriodicPairSearchRadius(const SpatialGridStorage& masterGrid, const SpatialGridStorage& slaveGrid)
         {
             const bool samePopulation = &masterGrid == &slaveGrid;
-            Real maximumReach = 0;
+            Real maximumSearchRadius = 0;
             for (int masterLevelIndex = 0; masterLevelIndex < masterGrid.gridLevelCount(); ++masterLevelIndex)
             {
                 const auto& masterLevel = masterGrid.gridLevel(masterLevelIndex);
@@ -55,11 +55,11 @@ namespace fundem
                     {
                         continue;
                     }
-                    maximumReach = std::max(
-                        maximumReach, 0.5 * masterLevel.maximumParticleDiameter + slaveLevel.maximumSearchRadius);
+                    maximumSearchRadius = std::max(
+                        maximumSearchRadius, 0.5 * masterLevel.maximumParticleDiameter + slaveLevel.maximumSearchRadius);
                 }
             }
-            return maximumReach;
+            return maximumSearchRadius;
         }
     } // namespace
 
@@ -408,13 +408,13 @@ namespace fundem
             return;
         }
         const Vec3 domainLength = maximumBoundary_ - minimumBoundary_;
-        const Real periodicPairReach = std::max({
-            computePeriodicPairSearchReach(sphereGrid_, sphereGrid_),
-            computePeriodicPairSearchReach(sphereGrid_, levelSetGrid_),
-            computePeriodicPairSearchReach(levelSetGrid_, levelSetGrid_)});
+        const Real periodicPairSearchRadius = std::max({
+            computePeriodicPairSearchRadius(sphereGrid_, sphereGrid_),
+            computePeriodicPairSearchRadius(sphereGrid_, levelSetGrid_),
+            computePeriodicPairSearchRadius(levelSetGrid_, levelSetGrid_)});
         for (std::size_t axis = 0; axis < Vec3::size(); ++axis)
         {
-            if (periodicAxes_[axis] && periodicPairReach >= 0.5 * domainLength[axis])
+            if (periodicAxes_[axis] && periodicPairSearchRadius >= 0.5 * domainLength[axis])
             {
                 throw std::invalid_argument(
                     std::string("Contact search reach must be less than half the period on axis ") +
@@ -833,24 +833,24 @@ namespace fundem
     }
 
     void DEMSolver::applyPrescribedMotionCpu(
-        const DEMHostParticleMotion<Sphere>&,
-        const DEMHostParticleMotion<LevelSetParticle>&,
+        const DEMParticleMotionHost<Sphere>&,
+        const DEMParticleMotionHost<LevelSetParticle>&,
         std::size_t)
     {
     }
 
 #if FUNDEMGAMMA_HAS_CUDA
     void DEMSolver::applyPrescribedMotionGpu(
-        const DEMDeviceParticleMotion<SphereStorage>&,
-        const DEMDeviceParticleMotion<LevelSetParticleStorage>&,
+        const DEMParticleMotionDevice<SphereStorage>&,
+        const DEMParticleMotionDevice<LevelSetParticleStorage>&,
         std::size_t,
         cudaStream_t)
     {
     }
 
     void DEMSolver::applyPrescribedMotionHybrid(
-        const DEMDeviceParticleMotion<SphereStorage>& sphereMotion,
-        const DEMHostParticleMotion<LevelSetParticle>& levelSetParticleMotion,
+        const DEMParticleMotionDevice<SphereStorage>& sphereMotion,
+        const DEMParticleMotionHost<LevelSetParticle>& levelSetParticleMotion,
         std::size_t evaluationStep,
         cudaStream_t stream)
     {
@@ -859,8 +859,8 @@ namespace fundem
     }
 
     void DEMSolver::applyExternalLoadsGpu(
-        const DEMDeviceParticleStates<SphereStorage>&,
-        const DEMDeviceParticleStates<LevelSetParticleStorage>&,
+        const DEMParticleStatesDevice<SphereStorage>&,
+        const DEMParticleStatesDevice<LevelSetParticleStorage>&,
         const SphereRelatedInteractionStorage&,
         const SphereRelatedInteractionStorage&,
         const LevelSetInteractionStorage&,
@@ -871,8 +871,8 @@ namespace fundem
 #endif
 
     void DEMSolver::applyExternalLoadsCpu(
-        const DEMHostParticleStates<Sphere>&,
-        const DEMHostParticleStates<LevelSetParticle>&,
+        const DEMParticleStatesHost<Sphere>&,
+        const DEMParticleStatesHost<LevelSetParticle>&,
         const SphereRelatedInteractionStorage&,
         const SphereRelatedInteractionStorage&,
         const LevelSetInteractionStorage&,
@@ -882,8 +882,8 @@ namespace fundem
 
 #if FUNDEMGAMMA_HAS_CUDA
     void DEMSolver::applyExternalLoadsHybrid(
-        const DEMDeviceParticleStates<SphereStorage>& sphereStates,
-        const DEMHostParticleStates<LevelSetParticle>& levelSetParticleStates,
+        const DEMParticleStatesDevice<SphereStorage>& sphereStates,
+        const DEMParticleStatesHost<LevelSetParticle>& levelSetParticleStates,
         const SphereRelatedInteractionStorage& sphereSphereInteractions,
         const SphereRelatedInteractionStorage& sphereLevelSetInteractions,
         const LevelSetInteractionStorage::ConstHostView&,
@@ -891,20 +891,28 @@ namespace fundem
         cudaStream_t stream)
     {
         applyExternalLoadsCpu(
-            DEMHostParticleStates<Sphere>{}, levelSetParticleStates, sphereSphereInteractions,
+            DEMParticleStatesHost<Sphere>{}, levelSetParticleStates, sphereSphereInteractions,
             sphereLevelSetInteractions, levelSetLevelSetInteractions_, evaluationStep);
         applyExternalLoadsGpu(
-            sphereStates, DEMDeviceParticleStates<LevelSetParticleStorage>{}, sphereSphereInteractions,
+            sphereStates, DEMParticleStatesDevice<LevelSetParticleStorage>{}, sphereSphereInteractions,
             sphereLevelSetInteractions, levelSetLevelSetInteractions_, evaluationStep, stream);
     }
 #endif
 
-    void DEMSolver::applyCouplingCpu(const DEMHostParticleStates<LevelSetParticle>&)
+    void DEMSolver::applyCouplingCpu(const DEMParticleStatesHost<LevelSetParticle>&)
+    {
+    }
+
+    void DEMSolver::applyCouplingCpu(const DEMParticleStatesHost<Sphere>&)
     {
     }
 
 #if FUNDEMGAMMA_HAS_CUDA
-    void DEMSolver::applyCouplingGpu(const DEMDeviceParticleStates<LevelSetParticleStorage>&, cudaStream_t)
+    void DEMSolver::applyCouplingGpu(const DEMParticleStatesDevice<LevelSetParticleStorage>&, cudaStream_t)
+    {
+    }
+
+    void DEMSolver::applyCouplingGpu(const DEMParticleStatesDevice<SphereStorage>&, cudaStream_t)
     {
     }
 #endif

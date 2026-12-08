@@ -87,8 +87,8 @@ namespace fundem::validation
         const RigidBody& particle(const Body& body) const;
         /// Applies prescribed drag and samples step observables through the CPU load callback.
         void applyExternalLoadsCpu(
-            const DEMHostParticleStates<Sphere>& sphereStates,
-            const DEMHostParticleStates<LevelSetParticle>& levelSetParticleStates,
+            const DEMParticleStatesHost<Sphere>& sphereStates,
+            const DEMParticleStatesHost<LevelSetParticle>& levelSetParticleStates,
             const SphereRelatedInteractionStorage& sphereSphere,
             const SphereRelatedInteractionStorage& sphereLevelSet,
             const LevelSetInteractionStorage& levelSetLevelSet,

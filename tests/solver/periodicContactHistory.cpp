@@ -59,7 +59,7 @@ namespace
     /// Clears the loads after observing the spring so both particles keep their prescribed initial velocities.
     /// @tparam t_particle Particle type present in the host callback.
     template <class t_particle>
-    void clearLoads(const DEMHostParticleStates<t_particle>& states)
+    void clearLoads(const DEMParticleStatesHost<t_particle>& states)
     {
         for (std::size_t row = 0; row < states.size; ++row)
         {
@@ -73,7 +73,7 @@ namespace
     /// Clears the GPU loads without touching the stored contact or motion fields.
     /// @tparam t_particleStorage Particle storage type present in the device callback.
     template <class t_particleStorage>
-    void clearLoads(const DEMDeviceParticleStates<t_particleStorage>& states, cudaStream_t stream)
+    void clearLoads(const DEMParticleStatesDevice<t_particleStorage>& states, cudaStream_t stream)
     {
         if (states.size != 0)
         {
@@ -241,8 +241,8 @@ namespace
     protected:
         /// Records host springs after force assembly and before their history is captured.
         void applyExternalLoadsCpu(
-            const DEMHostParticleStates<Sphere>& sphereStates,
-            const DEMHostParticleStates<LevelSetParticle>& levelSetParticleStates,
+            const DEMParticleStatesHost<Sphere>& sphereStates,
+            const DEMParticleStatesHost<LevelSetParticle>& levelSetParticleStates,
             const SphereRelatedInteractionStorage& sphereSphereInteractions,
             const SphereRelatedInteractionStorage&,
             const LevelSetInteractionStorage& levelSetLevelSetInteractions,
@@ -267,8 +267,8 @@ namespace
 #if FUNDEMGAMMA_HAS_CUDA
         /// Records the relevant device spring on the stream that assembled its force.
         void applyExternalLoadsGpu(
-            const DEMDeviceParticleStates<SphereStorage>& sphereStates,
-            const DEMDeviceParticleStates<LevelSetParticleStorage>& levelSetParticleStates,
+            const DEMParticleStatesDevice<SphereStorage>& sphereStates,
+            const DEMParticleStatesDevice<LevelSetParticleStorage>& levelSetParticleStates,
             const SphereRelatedInteractionStorage& sphereSphereInteractions,
             const SphereRelatedInteractionStorage&,
             const LevelSetInteractionStorage& levelSetLevelSetInteractions,
@@ -294,8 +294,8 @@ namespace
 
         /// Reads device sphere contacts and host level-set contacts from the Hybrid backend.
         void applyExternalLoadsHybrid(
-            const DEMDeviceParticleStates<SphereStorage>& sphereStates,
-            const DEMHostParticleStates<LevelSetParticle>& levelSetParticleStates,
+            const DEMParticleStatesDevice<SphereStorage>& sphereStates,
+            const DEMParticleStatesHost<LevelSetParticle>& levelSetParticleStates,
             const SphereRelatedInteractionStorage& sphereSphereInteractions,
             const SphereRelatedInteractionStorage&,
             const LevelSetInteractionStorage::ConstHostView& levelSetLevelSetInteractions,

@@ -265,7 +265,7 @@ namespace
         }
 
         void applyExternalLoadsCpu(
-            const DEMHostParticleStates<Sphere>&, const DEMHostParticleStates<LevelSetParticle>&,
+            const DEMParticleStatesHost<Sphere>&, const DEMParticleStatesHost<LevelSetParticle>&,
             const SphereRelatedInteractionStorage& ss, const SphereRelatedInteractionStorage& sl,
             const LevelSetInteractionStorage& ll, std::size_t step) override
         {
@@ -274,7 +274,7 @@ namespace
 
 #if FUNDEMGAMMA_HAS_CUDA
         void applyExternalLoadsGpu(
-            const DEMDeviceParticleStates<SphereStorage>&, const DEMDeviceParticleStates<LevelSetParticleStorage>&,
+            const DEMParticleStatesDevice<SphereStorage>&, const DEMParticleStatesDevice<LevelSetParticleStorage>&,
             const SphereRelatedInteractionStorage& ss, const SphereRelatedInteractionStorage& sl,
             const LevelSetInteractionStorage& ll, std::size_t step, cudaStream_t stream) override
         {
@@ -283,7 +283,7 @@ namespace
         }
 
         void applyExternalLoadsHybrid(
-            const DEMDeviceParticleStates<SphereStorage>&, const DEMHostParticleStates<LevelSetParticle>&,
+            const DEMParticleStatesDevice<SphereStorage>&, const DEMParticleStatesHost<LevelSetParticle>&,
             const SphereRelatedInteractionStorage& ss, const SphereRelatedInteractionStorage& sl,
             const LevelSetInteractionStorage::ConstHostView& ll, std::size_t step, cudaStream_t stream) override
         {

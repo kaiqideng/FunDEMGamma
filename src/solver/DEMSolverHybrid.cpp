@@ -18,7 +18,7 @@ namespace fundem
 {
     void DEMSolver::updateParticleGridCellMappingsHybrid(cudaStream_t stream)
     {
-        DEMHostParticleMotion<LevelSetParticle> levelSetParticleMotion;
+        DEMParticleMotionHost<LevelSetParticle> levelSetParticleMotion;
         levelSetParticleMotion.particles_ = &levelSetParticles_;
         levelSetParticleMotion.size = levelSetParticles_.size();
         applyPrescribedMotionHybrid(
@@ -110,10 +110,10 @@ namespace fundem
         }
         throwOnCudaError(cudaGetLastError());
 
-        DEMHostParticleStates<LevelSetParticle> hostLevelSetStates;
+        DEMParticleStatesHost<LevelSetParticle> hostLevelSetStates;
         hostLevelSetStates.particles_ = &levelSetParticles_;
         hostLevelSetStates.size = levelSetParticles_.size();
-        const DEMDeviceParticleStates<SphereStorage> deviceSphereStates{
+        const DEMParticleStatesDevice<SphereStorage> deviceSphereStates{
             std::as_const(spheres_).device<
                 PointMass::PositionField, RigidBody::OrientationField,
                 PointMass::VelocityField, RigidBody::AngularVelocityField>(),
@@ -122,6 +122,7 @@ namespace fundem
             deviceSphereStates, hostLevelSetStates, sphereSphereInteractions_,
             sphereLevelSetInteractions_, levelSetLevelSetInteractions_.hostView(), stepIndex_, stream);
         applyCouplingCpu(hostLevelSetStates);
+        applyCouplingGpu(deviceSphereStates, stream);
 
         sphereSphereInteractions_.captureContactHistory(stream);
         sphereLevelSetInteractions_.captureContactHistory(stream);

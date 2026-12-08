@@ -32,10 +32,16 @@ namespace
     constexpr Real k_sphereRadius = 0.5;
     constexpr Real k_normalStiffness = 1000;
     constexpr Real k_torsionalStiffness = 4;
-    constexpr Vec3 k_levelSetExternalForce{1000, 0, 0};
-    constexpr Vec3 k_levelSetExternalTorque{0, 0, 4000};
-    constexpr Vec3 k_levelSetCouplingForce{3000, 0, 0};
-    constexpr Vec3 k_levelSetCouplingTorque{0, 0, 8000};
+    struct CouplingLoads
+    {
+        Vec3 externalForce;
+        Vec3 externalTorque;
+        Vec3 couplingForce;
+        Vec3 couplingTorque;
+    };
+
+    constexpr CouplingLoads k_levelSetLoads{{1000, 0, 0}, {0, 0, 4000}, {3000, 0, 0}, {0, 0, 8000}};
+    constexpr CouplingLoads k_sphereLoads{{-1000, 0, 0}, {0, 0, -2000}, {-2000, 0, 0}, {0, 0, -3000}};
 
     /// Selects the prescribed motion fixture.
     enum class PrescribedMotion
@@ -169,7 +175,8 @@ namespace
         }
 
         std::vector<std::size_t> evaluatedSteps;
-        std::vector<std::size_t> coupledSteps;
+        std::vector<std::size_t> levelSetCoupledSteps;
+        std::vector<std::size_t> sphereCoupledSteps;
         bool probeCouplingLoads{false};
         fs::path initialStateOutputBlocker;
         std::size_t failingStep{std::numeric_limits<std::size_t>::max()};
@@ -179,7 +186,7 @@ namespace
     private:
         /// Applies the selected sphere motion before the CPU contact search.
         void applyPrescribedMotionCpu(
-            const DEMHostParticleMotion<Sphere>& spheres, const DEMHostParticleMotion<LevelSetParticle>&,
+            const DEMParticleMotionHost<Sphere>& spheres, const DEMParticleMotionHost<LevelSetParticle>&,
             std::size_t evaluationStep) override
         {
             if (prescribedMotion == PrescribedMotion::SeparateSpheres && evaluationStep == 0)
@@ -204,7 +211,7 @@ namespace
 #if FUNDEMGAMMA_HAS_CUDA
         /// Enqueues the same prescribed edits before the GPU contact search.
         void applyPrescribedMotionGpu(
-            const DEMDeviceParticleMotion<SphereStorage>& spheres, const DEMDeviceParticleMotion<LevelSetParticleStorage>&,
+            const DEMParticleMotionDevice<SphereStorage>& spheres, const DEMParticleMotionDevice<LevelSetParticleStorage>&,
             std::size_t evaluationStep, cudaStream_t stream) override
         {
             auto* positions = spheres.fieldData<PointMass::PositionField>();
@@ -234,7 +241,7 @@ namespace
 
         /// Applies prescribed sphere motion using the device view in Hybrid mode.
         void applyPrescribedMotionHybrid(
-            const DEMDeviceParticleMotion<SphereStorage>& spheres, const DEMHostParticleMotion<LevelSetParticle>&,
+            const DEMParticleMotionDevice<SphereStorage>& spheres, const DEMParticleMotionHost<LevelSetParticle>&,
             std::size_t evaluationStep, cudaStream_t stream) override
         {
             applyPrescribedMotionGpu(spheres, {}, evaluationStep, stream);
@@ -243,7 +250,7 @@ namespace
 
         /// Observes CPU contacts and supplies the external part of the coupling fixture's loads.
         void applyExternalLoadsCpu(
-            const DEMHostParticleStates<Sphere>& spheres, const DEMHostParticleStates<LevelSetParticle>& levelSets,
+            const DEMParticleStatesHost<Sphere>& spheres, const DEMParticleStatesHost<LevelSetParticle>& levelSets,
             const SphereRelatedInteractionStorage& sphereInteractions, const SphereRelatedInteractionStorage&,
             const LevelSetInteractionStorage&, std::size_t evaluationStep) override
         {
@@ -258,27 +265,40 @@ namespace
                     spheres[row].force = spheres[row].torque = Vec3::zero();
                 }
             }
-            setHostExternalLevelSetLoads(levelSets, evaluationStep);
+            setHostExternalCouplingLoads(spheres, k_sphereLoads, evaluationStep);
+            setHostExternalCouplingLoads(levelSets, k_levelSetLoads, evaluationStep);
             recordLoadEvaluation(evaluationStep);
         }
 
         /// Checks host-side coupling order and adds the test reaction in CPU and Hybrid modes.
-        void applyCouplingCpu(const DEMHostParticleStates<LevelSetParticle>& levelSets) override
+        void applyCouplingCpu(const DEMParticleStatesHost<LevelSetParticle>& levelSets) override
         {
             if (probeCouplingLoads)
             {
                 require(mode_ != DEMExecutionMode::Gpu && levelSets.size == 1,
                         "The host coupling hook received the wrong backend or level-set rows.");
                 const auto row = levelSets[0];
-                addProbedCouplingLoads(row.force, row.torque);
+                addProbedCouplingLoads(row.force, row.torque, k_levelSetLoads, levelSetCoupledSteps);
+            }
+        }
+
+        /// Checks the host sphere hook in CPU mode.
+        void applyCouplingCpu(const DEMParticleStatesHost<Sphere>& spheres) override
+        {
+            if (probeCouplingLoads)
+            {
+                require(mode_ == DEMExecutionMode::Cpu && spheres.size == 1,
+                        "The host sphere coupling hook received the wrong backend or rows.");
+                const auto row = spheres[0];
+                addProbedCouplingLoads(row.force, row.torque, k_sphereLoads, sphereCoupledSteps);
             }
         }
 
 #if FUNDEMGAMMA_HAS_CUDA
         /// Observes GPU load evaluations after the contact and bond launches.
         void applyExternalLoadsGpu(
-            const DEMDeviceParticleStates<SphereStorage>& spheres,
-            const DEMDeviceParticleStates<LevelSetParticleStorage>& levelSets,
+            const DEMParticleStatesDevice<SphereStorage>& spheres,
+            const DEMParticleStatesDevice<LevelSetParticleStorage>& levelSets,
             const SphereRelatedInteractionStorage&, const SphereRelatedInteractionStorage&,
             const LevelSetInteractionStorage&, std::size_t evaluationStep, cudaStream_t stream) override
         {
@@ -289,18 +309,14 @@ namespace
                 throwOnCudaError(cudaMemsetAsync(
                     spheres.fieldData<RigidBody::TorqueField>(), 0, spheres.size * sizeof(Vec3), stream));
             }
-            if (probeCouplingLoads)
-            {
-                require(levelSets.size == 1, "The GPU external load hook did not receive its level-set row.");
-                const Real scale = 1 + static_cast<Real>(evaluationStep);
-                writeDeviceLevelSetLoads(levelSets, scale * k_levelSetExternalForce, scale * k_levelSetExternalTorque, stream);
-            }
+            setDeviceExternalCouplingLoads(spheres, k_sphereLoads, evaluationStep, stream);
+            setDeviceExternalCouplingLoads(levelSets, k_levelSetLoads, evaluationStep, stream);
             recordLoadEvaluation(evaluationStep);
         }
 
         /// Observes one load evaluation per step and applies sphere loads on the device stream.
         void applyExternalLoadsHybrid(
-            const DEMDeviceParticleStates<SphereStorage>& spheres, const DEMHostParticleStates<LevelSetParticle>& levelSets,
+            const DEMParticleStatesDevice<SphereStorage>& spheres, const DEMParticleStatesHost<LevelSetParticle>& levelSets,
             const SphereRelatedInteractionStorage&, const SphereRelatedInteractionStorage&,
             const LevelSetInteractionStorage::ConstHostView&, std::size_t evaluationStep, cudaStream_t stream) override
         {
@@ -311,67 +327,104 @@ namespace
                 throwOnCudaError(cudaMemsetAsync(
                     spheres.fieldData<RigidBody::TorqueField>(), 0, spheres.size * sizeof(Vec3), stream));
             }
-            setHostExternalLevelSetLoads(levelSets, evaluationStep);
+            setDeviceExternalCouplingLoads(spheres, k_sphereLoads, evaluationStep, stream);
+            setHostExternalCouplingLoads(levelSets, k_levelSetLoads, evaluationStep);
             recordLoadEvaluation(evaluationStep);
         }
 
         /// Checks device loads after the external hook and writes the combined loads on the same stream.
-        void applyCouplingGpu(const DEMDeviceParticleStates<LevelSetParticleStorage>& levelSets,
+        void applyCouplingGpu(const DEMParticleStatesDevice<LevelSetParticleStorage>& levelSets,
                               cudaStream_t stream) override
         {
             if (probeCouplingLoads)
             {
                 require(mode_ == DEMExecutionMode::Gpu && levelSets.size == 1,
                         "The device coupling hook received the wrong backend or level-set rows.");
-                Vec3 force;
-                Vec3 torque;
-                throwOnCudaError(cudaMemcpyAsync(&force, levelSets.fieldData<PointMass::ForceField>(),
-                                                 sizeof(Vec3), cudaMemcpyDeviceToHost, stream));
-                throwOnCudaError(cudaMemcpyAsync(&torque, levelSets.fieldData<RigidBody::TorqueField>(),
-                                                 sizeof(Vec3), cudaMemcpyDeviceToHost, stream));
-                throwOnCudaError(cudaStreamSynchronize(stream));
-                addProbedCouplingLoads(force, torque);
-                writeDeviceLevelSetLoads(levelSets, force, torque, stream);
+                addDeviceProbedCouplingLoads(levelSets, k_levelSetLoads, levelSetCoupledSteps, stream);
             }
         }
 
+        /// Checks the device sphere hook in GPU and Hybrid modes.
+        void applyCouplingGpu(const DEMParticleStatesDevice<SphereStorage>& spheres, cudaStream_t stream) override
+        {
+            if (probeCouplingLoads)
+            {
+                require(mode_ != DEMExecutionMode::Cpu && spheres.size == 1,
+                        "The device sphere coupling hook received the wrong backend or rows.");
+                addDeviceProbedCouplingLoads(spheres, k_sphereLoads, sphereCoupledSteps, stream);
+            }
+        }
+
+        /// Seeds the external force and torque for one device fixture row.
+        template <class t_storage>
+        void setDeviceExternalCouplingLoads(const DEMParticleStatesDevice<t_storage>& particles,
+                                            const CouplingLoads& loads, std::size_t evaluationStep, cudaStream_t stream)
+        {
+            if (probeCouplingLoads)
+            {
+                require(particles.size == 1, "The external load hook did not receive its device fixture row.");
+                const Real scale = 1 + static_cast<Real>(evaluationStep);
+                writeDeviceCouplingLoads(particles, scale * loads.externalForce, scale * loads.externalTorque, stream);
+            }
+        }
+
+        /// Reads the assembled device loads before adding the coupling loads on the callback stream.
+        template <class t_storage>
+        void addDeviceProbedCouplingLoads(const DEMParticleStatesDevice<t_storage>& particles,
+                                          const CouplingLoads& loads, std::vector<std::size_t>& coupledSteps,
+                                          cudaStream_t stream)
+        {
+            Vec3 force;
+            Vec3 torque;
+            throwOnCudaError(cudaMemcpyAsync(&force, particles.template fieldData<PointMass::ForceField>(),
+                                             sizeof(Vec3), cudaMemcpyDeviceToHost, stream));
+            throwOnCudaError(cudaMemcpyAsync(&torque, particles.template fieldData<RigidBody::TorqueField>(),
+                                             sizeof(Vec3), cudaMemcpyDeviceToHost, stream));
+            throwOnCudaError(cudaStreamSynchronize(stream));
+            addProbedCouplingLoads(force, torque, loads, coupledSteps);
+            writeDeviceCouplingLoads(particles, force, torque, stream);
+        }
+
         /// Copies the fixture loads to the device and keeps the source values alive until completion.
-        static void writeDeviceLevelSetLoads(const DEMDeviceParticleStates<LevelSetParticleStorage>& levelSets,
+        template <class t_storage>
+        static void writeDeviceCouplingLoads(const DEMParticleStatesDevice<t_storage>& particles,
                                              const Vec3& force, const Vec3& torque, cudaStream_t stream)
         {
-            throwOnCudaError(cudaMemcpyAsync(levelSets.fieldData<PointMass::ForceField>(), &force,
+            throwOnCudaError(cudaMemcpyAsync(particles.template fieldData<PointMass::ForceField>(), &force,
                                              sizeof(Vec3), cudaMemcpyHostToDevice, stream));
-            throwOnCudaError(cudaMemcpyAsync(levelSets.fieldData<RigidBody::TorqueField>(), &torque,
+            throwOnCudaError(cudaMemcpyAsync(particles.template fieldData<RigidBody::TorqueField>(), &torque,
                                              sizeof(Vec3), cudaMemcpyHostToDevice, stream));
             throwOnCudaError(cudaStreamSynchronize(stream));
         }
 #endif
 
-        /// Seeds the external loads for the CPU-resident fixture row when the probe is enabled.
-        void setHostExternalLevelSetLoads(const DEMHostParticleStates<LevelSetParticle>& levelSets,
-                                          std::size_t evaluationStep)
+        /// Seeds the external force and torque for one host fixture row.
+        template <class t_particle>
+        void setHostExternalCouplingLoads(const DEMParticleStatesHost<t_particle>& particles,
+                                          const CouplingLoads& loads, std::size_t evaluationStep)
         {
             if (probeCouplingLoads)
             {
-                require(levelSets.size == 1, "The host external load hook did not receive its level-set row.");
+                require(particles.size == 1, "The external load hook did not receive its host fixture row.");
                 const Real scale = 1 + static_cast<Real>(evaluationStep);
-                const auto row = levelSets[0];
-                row.force = scale * k_levelSetExternalForce;
-                row.torque = scale * k_levelSetExternalTorque;
+                const auto row = particles[0];
+                row.force = scale * loads.externalForce;
+                row.torque = scale * loads.externalTorque;
             }
         }
 
         /// Requires the corresponding external load evaluation before adding the fixture's reaction.
-        void addProbedCouplingLoads(Vec3& force, Vec3& torque)
+        void addProbedCouplingLoads(Vec3& force, Vec3& torque, const CouplingLoads& loads,
+                                    std::vector<std::size_t>& coupledSteps)
         {
             const std::size_t evaluationStep = stepIndex();
             require(evaluatedSteps.size() == coupledSteps.size() + 1 && evaluatedSteps.back() == evaluationStep,
                     "The coupling hook must follow exactly one external load evaluation at the same step.");
             const Real scale = 1 + static_cast<Real>(evaluationStep);
-            require(force == scale * k_levelSetExternalForce && torque == scale * k_levelSetExternalTorque,
+            require(force == scale * loads.externalForce && torque == scale * loads.externalTorque,
                     "The coupling hook must see the external force and torque for the current step.");
-            force += scale * k_levelSetCouplingForce;
-            torque += scale * k_levelSetCouplingTorque;
+            force += scale * loads.couplingForce;
+            torque += scale * loads.couplingTorque;
             coupledSteps.push_back(evaluationStep);
         }
 
@@ -434,40 +487,17 @@ namespace
                 "The first integration step omitted the load from the new contact.");
     }
 
-    /// Exercises initialization and both half-kicks with external and coupling loads.
-    void checkCouplingLoads(const fs::path& root, DEMExecutionMode mode)
+    /// Checks that the native integrator applied the initialized and endpoint loads.
+    void checkIntegratedCouplingLoads(const RigidBody& particle, const Vec3& initialPosition,
+                                     const Vec3& initialVelocity, const CouplingLoads& loads)
     {
-        DEMSolverProbe solver(root, mode);
-        solver.configure();
-        solver.addMovingLevelSet();
-        solver.probeCouplingLoads = true;
-        solver.addSteps(1);
-        solver.initialize();
-
-        const Vec3 initialForce = k_levelSetExternalForce + k_levelSetCouplingForce;
-        const Vec3 initialTorque = k_levelSetExternalTorque + k_levelSetCouplingTorque;
-        require(solver.evaluatedSteps == std::vector<std::size_t>{0} &&
-                solver.coupledSteps == std::vector<std::size_t>{0},
-                "Initialization must evaluate external loads and coupling at step zero.");
-        if (mode != DEMExecutionMode::Gpu)
-        {
-            const auto& initialized = solver.levelSetParticles().host(0);
-            require(initialized.force() == initialForce && initialized.torque() == initialTorque,
-                    "Initialization did not retain the combined host loads.");
-        }
-
-        solver.step();
-        solver.finalize();
-        require(solver.evaluatedSteps == std::vector<std::size_t>{0, 1} &&
-                solver.coupledSteps == std::vector<std::size_t>{0, 1},
-                "The completed step must evaluate both load hooks once.");
-        const auto& particle = solver.levelSetParticles().host(0);
         const Real halfTimeStep = 0.5 * k_timeStep;
+        const Vec3 initialForce = loads.externalForce + loads.couplingForce;
+        const Vec3 initialTorque = loads.externalTorque + loads.couplingTorque;
         const Vec3 finalForce = 2 * initialForce;
         const Vec3 finalTorque = 2 * initialTorque;
-        const Vec3 initialVelocity{0, 2, 0};
         const Vec3 driftVelocity = initialVelocity + halfTimeStep * particle.inverseMass() * initialForce;
-        const Vec3 expectedPosition = Vec3{0, 3, 0} + k_timeStep * driftVelocity;
+        const Vec3 expectedPosition = initialPosition + k_timeStep * driftVelocity;
         const Vec3 expectedVelocity = driftVelocity + halfTimeStep * particle.inverseMass() * finalForce;
         // Both torques act along the same principal axis throughout the drift.
         const Vec3 expectedAngularVelocity =
@@ -480,6 +510,46 @@ namespace
                 "The final half-kick omitted the endpoint coupling force.");
         require(distance(particle.angularVelocity(), expectedAngularVelocity) < 1.e-12,
                 "One of the half-kicks omitted the coupling torque.");
+    }
+
+    /// Exercises initialization and both half-kicks for one sphere and one level-set particle.
+    void checkCouplingLoads(const fs::path& root, DEMExecutionMode mode)
+    {
+        DEMSolverProbe solver(root, mode);
+        solver.configure();
+        solver.addMovingLevelSet();
+        solver.probeCouplingLoads = true;
+        solver.addSteps(1);
+        solver.initialize();
+
+        const std::vector<std::size_t> initialEvaluations{0};
+        require(solver.evaluatedSteps == initialEvaluations &&
+                solver.levelSetCoupledSteps == initialEvaluations && solver.sphereCoupledSteps == initialEvaluations,
+                "Initialization must evaluate external loads and both coupling hooks at step zero.");
+        if (mode == DEMExecutionMode::Cpu)
+        {
+            const auto& sphere = solver.spheres().host(0);
+            require(sphere.force() == k_sphereLoads.externalForce + k_sphereLoads.couplingForce &&
+                    sphere.torque() == k_sphereLoads.externalTorque + k_sphereLoads.couplingTorque,
+                    "Initialization did not retain the combined host sphere loads.");
+        }
+        if (mode != DEMExecutionMode::Gpu)
+        {
+            const auto& levelSet = solver.levelSetParticles().host(0);
+            require(levelSet.force() == k_levelSetLoads.externalForce + k_levelSetLoads.couplingForce &&
+                    levelSet.torque() == k_levelSetLoads.externalTorque + k_levelSetLoads.couplingTorque,
+                    "Initialization did not retain the combined host level-set loads.");
+        }
+
+        solver.step();
+        solver.finalize();
+        const std::vector<std::size_t> completedEvaluations{0, 1};
+        require(solver.evaluatedSteps == completedEvaluations &&
+                solver.levelSetCoupledSteps == completedEvaluations &&
+                solver.sphereCoupledSteps == completedEvaluations,
+                "The completed step must evaluate external loads and both coupling hooks once.");
+        checkIntegratedCouplingLoads(solver.spheres().host(0), {-0.25, 0, 0}, {0, 1, 0}, k_sphereLoads);
+        checkIntegratedCouplingLoads(solver.levelSetParticles().host(0), {0, 3, 0}, {0, 2, 0}, k_levelSetLoads);
     }
 
     /// A freely rotating asymmetric level-set particle conserves angular momentum.

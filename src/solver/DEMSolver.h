@@ -34,7 +34,7 @@ namespace fundem
     /// Borrows the kinematic fields available before grid mapping and contact search.
     /// @tparam t_particle Host particle record supplying the four kinematic fields.
     template <class t_particle>
-    class DEMHostParticleMotion
+    class DEMParticleMotionHost
     {
     public:
         /// References one particle's writable kinematics.
@@ -71,7 +71,7 @@ namespace fundem
     /// Row references remain valid for the callback while the owning host table stays unchanged.
     /// @tparam t_particle Host particle record exposing the position, orientation, velocities and loads.
     template <class t_particle>
-    class DEMHostParticleStates
+    class DEMParticleStatesHost
     {
     public:
         /// References the kinematics and editable loads of one particle in the borrowed host table.
@@ -111,13 +111,13 @@ namespace fundem
     /// Borrows writable device kinematics before grid mapping and contact search.
     /// @tparam t_particleStorage Device-backed particle storage with all four kinematic fields.
     template <class t_particleStorage>
-    using DEMDeviceParticleMotion = typename t_particleStorage::template FieldView<
+    using DEMParticleMotionDevice = typename t_particleStorage::template FieldView<
         PointMass::PositionField, RigidBody::OrientationField, PointMass::VelocityField, RigidBody::AngularVelocityField>;
 
     /// Borrows read-only device kinematics and writable device loads after force assembly.
     /// @tparam t_particleStorage Device-backed particle storage with kinematics and load columns.
     template <class t_particleStorage>
-    class DEMDeviceParticleStates
+    class DEMParticleStatesDevice
     {
         using MotionFields = typename t_particleStorage::template ConstFieldView<
             PointMass::PositionField, RigidBody::OrientationField,
@@ -126,15 +126,15 @@ namespace fundem
             PointMass::ForceField, RigidBody::TorqueField>;
 
     public:
-        using Row = typename t_particleStorage::template FieldRow<DEMDeviceParticleStates>;
+        using Row = typename t_particleStorage::template FieldRow<DEMParticleStatesDevice>;
 
         std::size_t size{0}; ///< Number of particles available in the callback.
 
         /// Constructs an empty view when this backend handles no particles of this type.
-        DEMDeviceParticleStates() = default;
+        DEMParticleStatesDevice() = default;
 
         /// Borrows kinematic and load columns belonging to the same particle rows.
-        DEMDeviceParticleStates(const MotionFields& motion, const LoadFields& loads) noexcept
+        DEMParticleStatesDevice(const MotionFields& motion, const LoadFields& loads) noexcept
             : size(loads.size), motion_(motion), loads_(loads)
         {
         }
@@ -292,10 +292,16 @@ namespace fundem
         /// Replaces the list of extra stored animation fields. An empty list selects the default fields.
         void setAnimationOutputFields(const AnimationOutputFields& extraFields);
 
-        /// Advances one velocity-Verlet step from the initialized model.
-        /// Starts with particle loads already evaluated for the current step.
-        /// Exceptions during integration or load evaluation can leave a partial step in the working tables.
-        virtual void step();
+        /// Returns the minimum world-space bounds of the search domain [m].
+        const Vec3& minimumBoundary() const noexcept
+        {
+            return minimumBoundary_;
+        }
+        /// Returns the maximum world-space bounds of the search domain [m].
+        const Vec3& maximumBoundary() const noexcept
+        {
+            return maximumBoundary_;
+        }
         /// Returns the configured world-space gravity acceleration [m/s²].
         const Vec3& gravity() const noexcept
         {
@@ -306,6 +312,12 @@ namespace fundem
         {
             return timeStep_;
         }
+
+        /// Advances one velocity-Verlet step from the initialized model.
+        /// Starts with particle loads already evaluated for the current step.
+        /// Exceptions during integration or load evaluation can leave a partial step in the working tables.
+        virtual void step();
+
         /// Returns the elapsed simulation time [s].
         Real time() const noexcept
         {
@@ -334,67 +346,70 @@ namespace fundem
 
         /// Prescribes host particle motion before contact search at evaluationStep.
         virtual void applyPrescribedMotionCpu(
-            const DEMHostParticleMotion<Sphere>& sphereMotion,
-            const DEMHostParticleMotion<LevelSetParticle>& levelSetParticleMotion,
+            const DEMParticleMotionHost<Sphere>& sphereMotion,
+            const DEMParticleMotionHost<LevelSetParticle>& levelSetParticleMotion,
             std::size_t evaluationStep);
+
+        /// Applies external loads to both host particle populations in CPU mode.
+        virtual void applyExternalLoadsCpu(
+            const DEMParticleStatesHost<Sphere>& sphereStates,
+            const DEMParticleStatesHost<LevelSetParticle>& levelSetParticleStates,
+            const SphereRelatedInteractionStorage& sphereSphereInteractions,
+            const SphereRelatedInteractionStorage& sphereLevelSetInteractions,
+            const LevelSetInteractionStorage& levelSetLevelSetInteractions,
+            std::size_t evaluationStep);
+
+        /// Adds coupling loads to host level-set particles after external loads in CPU and Hybrid modes.
+        virtual void applyCouplingCpu(const DEMParticleStatesHost<LevelSetParticle>& levelSetParticleStates);
+
+        /// Adds coupling loads to host spheres after external loads in CPU mode.
+        virtual void applyCouplingCpu(const DEMParticleStatesHost<Sphere>& sphereStates);
 
 #if FUNDEMGAMMA_HAS_CUDA
         /// Prescribes device particle motion on the supplied stream before contact search.
         virtual void applyPrescribedMotionGpu(
-            const DEMDeviceParticleMotion<SphereStorage>& sphereMotion,
-            const DEMDeviceParticleMotion<LevelSetParticleStorage>& levelSetParticleMotion,
+            const DEMParticleMotionDevice<SphereStorage>& sphereMotion,
+            const DEMParticleMotionDevice<LevelSetParticleStorage>& levelSetParticleMotion,
             std::size_t evaluationStep,
             cudaStream_t stream);
 
         /// Prescribes device sphere and host level-set motion before contact search in Hybrid mode.
         /// The default implementation invokes the corresponding CPU and GPU hooks.
         virtual void applyPrescribedMotionHybrid(
-            const DEMDeviceParticleMotion<SphereStorage>& sphereMotion,
-            const DEMHostParticleMotion<LevelSetParticle>& levelSetParticleMotion,
+            const DEMParticleMotionDevice<SphereStorage>& sphereMotion,
+            const DEMParticleMotionHost<LevelSetParticle>& levelSetParticleMotion,
             std::size_t evaluationStep,
             cudaStream_t stream);
 
         /// Applies external loads to both device particle populations on the supplied stream in GPU mode.
         virtual void applyExternalLoadsGpu(
-            const DEMDeviceParticleStates<SphereStorage>& sphereStates,
-            const DEMDeviceParticleStates<LevelSetParticleStorage>& levelSetParticleStates,
+            const DEMParticleStatesDevice<SphereStorage>& sphereStates,
+            const DEMParticleStatesDevice<LevelSetParticleStorage>& levelSetParticleStates,
             const SphereRelatedInteractionStorage& sphereSphereInteractions,
             const SphereRelatedInteractionStorage& sphereLevelSetInteractions,
             const LevelSetInteractionStorage& levelSetLevelSetInteractions,
             std::size_t evaluationStep,
             cudaStream_t stream);
-#endif
 
-        /// Applies external loads to both host particle populations in CPU mode.
-        virtual void applyExternalLoadsCpu(
-            const DEMHostParticleStates<Sphere>& sphereStates,
-            const DEMHostParticleStates<LevelSetParticle>& levelSetParticleStates,
-            const SphereRelatedInteractionStorage& sphereSphereInteractions,
-            const SphereRelatedInteractionStorage& sphereLevelSetInteractions,
-            const LevelSetInteractionStorage& levelSetLevelSetInteractions,
-            std::size_t evaluationStep);
-
-#if FUNDEMGAMMA_HAS_CUDA
         /// Applies external loads to device spheres on the stream and to host level-set particles in Hybrid mode.
         /// Reads level-set–level-set interactions through a host-only view.
         /// The default implementation calls the CPU and GPU callbacks with their respective particle views.
         virtual void applyExternalLoadsHybrid(
-            const DEMDeviceParticleStates<SphereStorage>& sphereStates,
-            const DEMHostParticleStates<LevelSetParticle>& levelSetParticleStates,
+            const DEMParticleStatesDevice<SphereStorage>& sphereStates,
+            const DEMParticleStatesHost<LevelSetParticle>& levelSetParticleStates,
             const SphereRelatedInteractionStorage& sphereSphereInteractions,
             const SphereRelatedInteractionStorage& sphereLevelSetInteractions,
             const LevelSetInteractionStorage::ConstHostView& levelSetLevelSetInteractions,
             std::size_t evaluationStep,
             cudaStream_t stream);
-#endif
 
-        /// Adds coupling loads to host level-set particles after external loads in CPU and Hybrid modes.
-        virtual void applyCouplingCpu(const DEMHostParticleStates<LevelSetParticle>& levelSetStates);
-
-#if FUNDEMGAMMA_HAS_CUDA
         /// Adds coupling loads to device level-set particles on the supplied stream after external loads in GPU mode.
         virtual void applyCouplingGpu(
-            const DEMDeviceParticleStates<LevelSetParticleStorage>& levelSetStates, cudaStream_t stream);
+            const DEMParticleStatesDevice<LevelSetParticleStorage>& levelSetParticleStates, cudaStream_t stream);
+
+        /// Adds coupling loads to device spheres on the supplied stream after external loads in GPU and Hybrid modes.
+        virtual void applyCouplingGpu(
+            const DEMParticleStatesDevice<SphereStorage>& sphereStates, cudaStream_t stream);
 #endif
 
         /// Writes the scheduled State snapshot from synchronized host rows.
