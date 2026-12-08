@@ -50,6 +50,8 @@ Keep each class's header, C++ and CUDA implementations together. For example, `i
 
 Solver execution code lives under `src/execution/`. The `cpu/` directory holds CPU implementations, `gpu/` holds GPU kernels and their launch code, and `sharedCore/` holds computation shared by both backends. Store numerical operations used by both backends in the corresponding `sharedCore/` header. Each backend owns its data access, parallel traversal and accumulation.
 
+Keep class and struct definitions outside `src/execution/`. Execution files define numerical functions and use types declared by their owning modules. Particle records and their storage follow the `particle/types/` and `particle/storage/` layout.
+
 ### Grid and pair indices
 
 `math/Indexing.h` provides zero-based indexing on the host and device. `linearGridIndex(countsPerAxis, x, y, z)` uses the three axis counts from a grid, including `LevelSetGeometry::gridNodeCountsPerAxis()`. The result is `(z * sizeY + y) * sizeX + x`, with x contiguous. For a grid of size `{4, 3, 2}`, coordinate `(1, 2, 1)` gives index 21. The function returns `-1` for an invalid coordinate, a nonpositive dimension or a result above `INT_MAX`. Spatial grids use `spatialGridCellHash(countsPerAxis, x, y, z)` for the same x-first ordering with a signed 64-bit result. Grid configuration supplies the dimensions and callers pass in-bounds coordinates.
@@ -323,6 +325,8 @@ The returned count is the active length. Contact writes are ordered on the same 
 ### Execution preconditions
 
 Model insertion establishes material and bond bindings. Initialization prepares grid mappings, owner ranges and device storages. CPU, GPU and shared execution functions consume these inputs directly. The solver observes CUDA launch errors at the dispatch boundary. Allocations and CUDA library operations propagate failures when they occur.
+
+Validate finite values and ordinary parameter ranges at insertion, configuration, or once at an external entry point before its step loop. Keep time-stepping loops, particle and pair loops, and their helpers free of extra numerical validation such as `isFinite()`. Keep the checks required to protect divisions and document unchecked denominators.
 
 Execution keeps the branches that handle empty workloads, CUDA thread bounds, contact and fracture criteria, and zero or degenerate divisors. The representable range of computed contact counts belongs to the range type.
 

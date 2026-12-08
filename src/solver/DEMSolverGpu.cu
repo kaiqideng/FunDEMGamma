@@ -100,6 +100,7 @@ namespace fundem
         applyExternalLoadsGpu(
             sphereStates, levelSetStates, sphereSphereInteractions_,
             sphereLevelSetInteractions_, levelSetLevelSetInteractions_, stepIndex_, stream);
+        applyCouplingGpu(levelSetStates, stream);
 
         sphereSphereInteractions_.captureContactHistory(stream);
         sphereLevelSetInteractions_.captureContactHistory(stream);

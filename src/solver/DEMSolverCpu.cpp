@@ -89,6 +89,7 @@ namespace fundem
         applyExternalLoadsCpu(
             sphereStates, levelSetStates, sphereSphereInteractions_,
             sphereLevelSetInteractions_, levelSetLevelSetInteractions_, stepIndex_);
+        applyCouplingCpu(levelSetStates);
 
         sphereSphereInteractions_.captureContactHistory();
         sphereLevelSetInteractions_.captureContactHistory();

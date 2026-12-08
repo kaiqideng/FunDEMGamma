@@ -898,4 +898,14 @@ namespace fundem
             sphereLevelSetInteractions, levelSetLevelSetInteractions_, evaluationStep, stream);
     }
 #endif
+
+    void DEMSolver::applyCouplingCpu(const DEMHostParticleStates<LevelSetParticle>&)
+    {
+    }
+
+#if FUNDEMGAMMA_HAS_CUDA
+    void DEMSolver::applyCouplingGpu(const DEMDeviceParticleStates<LevelSetParticleStorage>&, cudaStream_t)
+    {
+    }
+#endif
 } // namespace fundem

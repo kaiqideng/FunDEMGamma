@@ -121,6 +121,7 @@ namespace fundem
         applyExternalLoadsHybrid(
             deviceSphereStates, hostLevelSetStates, sphereSphereInteractions_,
             sphereLevelSetInteractions_, levelSetLevelSetInteractions_.hostView(), stepIndex_, stream);
+        applyCouplingCpu(hostLevelSetStates);
 
         sphereSphereInteractions_.captureContactHistory(stream);
         sphereLevelSetInteractions_.captureContactHistory(stream);

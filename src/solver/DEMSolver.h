@@ -202,14 +202,14 @@ namespace fundem
         /// Builds the host tables, uploads the selected GPU tables, and prepares the current particle loads.
         /// In HDF5 builds, clears the output directory on the first initialization and writes the geometry library and fixed State model.
         /// Writes the initial snapshot and animation frame if integration is scheduled for the first run.
-        void initialize();
+        virtual void initialize();
         /// Publishes device results on the host and returns from Stepping to Configurating.
         /// Unlocks model additions and ordinary solve settings after downloading succeeds.
         void finalize();
         /// Initializes the solver, advances to the stopping step and writes scheduled output.
         /// Finalizes the completed step and propagates a scheduled output failure.
         /// Returns in Configurating when there are no steps left to advance.
-        void run();
+        virtual void run();
         /// Returns the current lifecycle state of this solver.
         DEMSolverState state() const noexcept
         {
@@ -295,7 +295,17 @@ namespace fundem
         /// Advances one velocity-Verlet step from the initialized model.
         /// Starts with particle loads already evaluated for the current step.
         /// Exceptions during integration or load evaluation can leave a partial step in the working tables.
-        void step();
+        virtual void step();
+        /// Returns the configured world-space gravity acceleration [m/s²].
+        const Vec3& gravity() const noexcept
+        {
+            return gravity_;
+        }
+        /// Returns the configured time step [s].
+        Real timeStep() const noexcept
+        {
+            return timeStep_;
+        }
         /// Returns the elapsed simulation time [s].
         Real time() const noexcept
         {
@@ -378,6 +388,21 @@ namespace fundem
             cudaStream_t stream);
 #endif
 
+        /// Adds coupling loads to host level-set particles after external loads in CPU and Hybrid modes.
+        virtual void applyCouplingCpu(const DEMHostParticleStates<LevelSetParticle>& levelSetStates);
+
+#if FUNDEMGAMMA_HAS_CUDA
+        /// Adds coupling loads to device level-set particles on the supplied stream after external loads in GPU mode.
+        virtual void applyCouplingGpu(
+            const DEMDeviceParticleStates<LevelSetParticleStorage>& levelSetStates, cudaStream_t stream);
+#endif
+
+        /// Writes the scheduled State snapshot from synchronized host rows.
+        /// @param initializationStep Step at which the current fixed model was written.
+        void writeState(std::size_t initializationStep);
+        /// Writes the scheduled animation frame and updates the ParaView scene.
+        void writeAnimationFrame();
+
     private:
 #if FUNDEMGAMMA_HAS_CUDA
         /// Downloads the rows needed for scheduled State and animation output.
@@ -391,12 +416,6 @@ namespace fundem
 
         /// Prepares particle loads and contact histories at the current time without advancing the springs.
         void initializeParticleLoads();
-
-        /// Writes the scheduled State snapshot from synchronized host rows.
-        /// @param initializationStep Step at which the current fixed model was written.
-        void writeState(std::size_t initializationStep);
-        /// Writes the scheduled animation frame and updates the ParaView scene.
-        void writeAnimationFrame();
 
         /// Updates the sphere and level-set mappings from the current positions on the active backend.
         void updateParticleGridCellMappingsCpu();
