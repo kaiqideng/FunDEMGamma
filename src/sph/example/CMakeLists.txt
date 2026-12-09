@@ -1,0 +1,2 @@
+add_executable(sphWaterImpactSquareColumn EXCLUDE_FROM_ALL waterImpactSquareColumn.cpp)
+target_link_libraries(sphWaterImpactSquareColumn PRIVATE FunDEMGamma::sphCoupling)

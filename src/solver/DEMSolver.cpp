@@ -900,20 +900,17 @@ namespace fundem
     }
 #endif
 
-    void DEMSolver::applyCouplingCpu(const DEMParticleStatesHost<LevelSetParticle>&)
-    {
-    }
-
-    void DEMSolver::applyCouplingCpu(const DEMParticleStatesHost<Sphere>&)
+    void DEMSolver::applyCouplingCpu(
+        const DEMParticleStatesHost<Sphere>&,
+        const DEMParticleStatesHost<LevelSetParticle>&)
     {
     }
 
 #if FUNDEMGAMMA_HAS_CUDA
-    void DEMSolver::applyCouplingGpu(const DEMParticleStatesDevice<LevelSetParticleStorage>&, cudaStream_t)
-    {
-    }
-
-    void DEMSolver::applyCouplingGpu(const DEMParticleStatesDevice<SphereStorage>&, cudaStream_t)
+    void DEMSolver::applyCouplingGpu(
+        const DEMParticleStatesDevice<SphereStorage>&,
+        const DEMParticleStatesDevice<LevelSetParticleStorage>&,
+        cudaStream_t)
     {
     }
 #endif

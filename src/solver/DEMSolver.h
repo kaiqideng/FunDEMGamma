@@ -333,6 +333,11 @@ namespace fundem
         {
             return totalSteps_;
         }
+        /// Borrows the configured directory for state snapshots and animation frames.
+        const std::string& outputDirectory() const noexcept
+        {
+            return outputDirectory_;
+        }
         /// Returns the interval between state snapshots in completed steps.
         std::size_t stateOutputIntervalSteps() const noexcept
         {
@@ -359,11 +364,11 @@ namespace fundem
             const LevelSetInteractionStorage& levelSetLevelSetInteractions,
             std::size_t evaluationStep);
 
-        /// Adds coupling loads to host level-set particles after external loads in CPU and Hybrid modes.
-        virtual void applyCouplingCpu(const DEMParticleStatesHost<LevelSetParticle>& levelSetParticleStates);
-
-        /// Adds coupling loads to host spheres after external loads in CPU mode.
-        virtual void applyCouplingCpu(const DEMParticleStatesHost<Sphere>& sphereStates);
+        /// Adds coupling loads to host particles after external loads.
+        /// The sphere view is empty in Hybrid mode.
+        virtual void applyCouplingCpu(
+            const DEMParticleStatesHost<Sphere>& sphereStates,
+            const DEMParticleStatesHost<LevelSetParticle>& levelSetParticleStates);
 
 #if FUNDEMGAMMA_HAS_CUDA
         /// Prescribes device particle motion on the supplied stream before contact search.
@@ -403,13 +408,12 @@ namespace fundem
             std::size_t evaluationStep,
             cudaStream_t stream);
 
-        /// Adds coupling loads to device level-set particles on the supplied stream after external loads in GPU mode.
+        /// Adds coupling loads to device particles on the supplied stream after external loads.
+        /// The level-set view is empty in Hybrid mode.
         virtual void applyCouplingGpu(
-            const DEMParticleStatesDevice<LevelSetParticleStorage>& levelSetParticleStates, cudaStream_t stream);
-
-        /// Adds coupling loads to device spheres on the supplied stream after external loads in GPU and Hybrid modes.
-        virtual void applyCouplingGpu(
-            const DEMParticleStatesDevice<SphereStorage>& sphereStates, cudaStream_t stream);
+            const DEMParticleStatesDevice<SphereStorage>& sphereStates,
+            const DEMParticleStatesDevice<LevelSetParticleStorage>& levelSetParticleStates,
+            cudaStream_t stream);
 #endif
 
         /// Writes the scheduled State snapshot from synchronized host rows.

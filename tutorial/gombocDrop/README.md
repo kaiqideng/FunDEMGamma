@@ -2,7 +2,7 @@
 
 This case uses the mesh and release pose from FunDEMSoftware Example 1
 (`examples/builtin/gombocSelfRighting.fundem.json`). Follow
-[Tutorial 2 in the project README](../../README.md#tutorial-2) to build
+[Tutorial 2 in the DEM guide](../../doc/DEM.md#tutorial-2) to build
 and run it.
 
 | Setting | Value |

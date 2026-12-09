@@ -271,26 +271,23 @@ namespace
         }
 
         /// Checks host-side coupling order and adds the test reaction in CPU and Hybrid modes.
-        void applyCouplingCpu(const DEMParticleStatesHost<LevelSetParticle>& levelSets) override
+        void applyCouplingCpu(
+            const DEMParticleStatesHost<Sphere>& spheres,
+            const DEMParticleStatesHost<LevelSetParticle>& levelSets) override
         {
             if (probeCouplingLoads)
             {
-                require(mode_ != DEMExecutionMode::Gpu && levelSets.size == 1,
-                        "The host coupling hook received the wrong backend or level-set rows.");
+                const bool hasHostSpheres = mode_ == DEMExecutionMode::Cpu;
+                require(mode_ != DEMExecutionMode::Gpu && levelSets.size == 1 &&
+                            spheres.size == (hasHostSpheres ? 1 : 0),
+                        "The host coupling hook received the wrong backend or particle rows.");
                 const auto row = levelSets[0];
-                addProbedCouplingLoads(row.force, row.torque, k_levelSetLoads, levelSetCoupledSteps);
-            }
-        }
-
-        /// Checks the host sphere hook in CPU mode.
-        void applyCouplingCpu(const DEMParticleStatesHost<Sphere>& spheres) override
-        {
-            if (probeCouplingLoads)
-            {
-                require(mode_ == DEMExecutionMode::Cpu && spheres.size == 1,
-                        "The host sphere coupling hook received the wrong backend or rows.");
-                const auto row = spheres[0];
-                addProbedCouplingLoads(row.force, row.torque, k_sphereLoads, sphereCoupledSteps);
+                addProbedCouplingLoads(row.force, row.torque, levelSetCoupledSteps, k_levelSetLoads);
+                if (hasHostSpheres)
+                {
+                    const auto sphere = spheres[0];
+                    addProbedCouplingLoads(sphere.force, sphere.torque, sphereCoupledSteps, k_sphereLoads);
+                }
             }
         }
 
@@ -333,25 +330,22 @@ namespace
         }
 
         /// Checks device loads after the external hook and writes the combined loads on the same stream.
-        void applyCouplingGpu(const DEMParticleStatesDevice<LevelSetParticleStorage>& levelSets,
-                              cudaStream_t stream) override
+        void applyCouplingGpu(
+            const DEMParticleStatesDevice<SphereStorage>& spheres,
+            const DEMParticleStatesDevice<LevelSetParticleStorage>& levelSets,
+            cudaStream_t stream) override
         {
             if (probeCouplingLoads)
             {
-                require(mode_ == DEMExecutionMode::Gpu && levelSets.size == 1,
-                        "The device coupling hook received the wrong backend or level-set rows.");
-                addDeviceProbedCouplingLoads(levelSets, k_levelSetLoads, levelSetCoupledSteps, stream);
-            }
-        }
-
-        /// Checks the device sphere hook in GPU and Hybrid modes.
-        void applyCouplingGpu(const DEMParticleStatesDevice<SphereStorage>& spheres, cudaStream_t stream) override
-        {
-            if (probeCouplingLoads)
-            {
-                require(mode_ != DEMExecutionMode::Cpu && spheres.size == 1,
-                        "The device sphere coupling hook received the wrong backend or rows.");
-                addDeviceProbedCouplingLoads(spheres, k_sphereLoads, sphereCoupledSteps, stream);
+                const bool hasDeviceLevelSets = mode_ == DEMExecutionMode::Gpu;
+                require(mode_ != DEMExecutionMode::Cpu && spheres.size == 1 &&
+                            levelSets.size == (hasDeviceLevelSets ? 1 : 0),
+                        "The device coupling hook received the wrong backend or particle rows.");
+                if (hasDeviceLevelSets)
+                {
+                    addDeviceProbedCouplingLoads(levelSetCoupledSteps, levelSets, k_levelSetLoads, stream);
+                }
+                addDeviceProbedCouplingLoads(sphereCoupledSteps, spheres, k_sphereLoads, stream);
             }
         }
 
@@ -370,9 +364,11 @@ namespace
 
         /// Reads the assembled device loads before adding the coupling loads on the callback stream.
         template <class t_storage>
-        void addDeviceProbedCouplingLoads(const DEMParticleStatesDevice<t_storage>& particles,
-                                          const CouplingLoads& loads, std::vector<std::size_t>& coupledSteps,
-                                          cudaStream_t stream)
+        void addDeviceProbedCouplingLoads(
+            std::vector<std::size_t>& coupledSteps,
+            const DEMParticleStatesDevice<t_storage>& particles,
+            const CouplingLoads& loads,
+            cudaStream_t stream)
         {
             Vec3 force;
             Vec3 torque;
@@ -381,7 +377,7 @@ namespace
             throwOnCudaError(cudaMemcpyAsync(&torque, particles.template fieldData<RigidBody::TorqueField>(),
                                              sizeof(Vec3), cudaMemcpyDeviceToHost, stream));
             throwOnCudaError(cudaStreamSynchronize(stream));
-            addProbedCouplingLoads(force, torque, loads, coupledSteps);
+            addProbedCouplingLoads(force, torque, coupledSteps, loads);
             writeDeviceCouplingLoads(particles, force, torque, stream);
         }
 
@@ -414,8 +410,11 @@ namespace
         }
 
         /// Requires the corresponding external load evaluation before adding the fixture's reaction.
-        void addProbedCouplingLoads(Vec3& force, Vec3& torque, const CouplingLoads& loads,
-                                    std::vector<std::size_t>& coupledSteps)
+        void addProbedCouplingLoads(
+            Vec3& force,
+            Vec3& torque,
+            std::vector<std::size_t>& coupledSteps,
+            const CouplingLoads& loads)
         {
             const std::size_t evaluationStep = stepIndex();
             require(evaluatedSteps.size() == coupledSteps.size() + 1 && evaluatedSteps.back() == evaluationStep,
