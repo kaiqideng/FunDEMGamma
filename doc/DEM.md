@@ -39,7 +39,7 @@ sudo apt install -y build-essential git cmake ninja-build libhdf5-dev gnuplot-no
 | NVIDIA CUDA Toolkit with `nvcc` and CCCL/libcu++ | Build the GPU and Hybrid backends in the default configuration |
 | NVIDIA GPU with a compatible driver | Execute GPU and Hybrid simulations and GPU tests |
 | OpenMP | Use multiple CPU threads when CMake detects support |
-| HDF5 development headers and library | Enable State and animation output, both tutorials, and HDF5-dependent tests and validation |
+| HDF5 development headers and library | Enable fast-start archives, animation, both tutorials and HDF5-dependent tests and validation |
 | Gnuplot | Generate figures from the validation CSV files |
 
 To play the tutorial animations, download and install [ParaView 6 or later](https://www.paraview.org/download/).
@@ -112,8 +112,8 @@ cmake --build "$build_dir" --parallel
 ~~~
 
 This configuration needs only the host toolchain. Use
-`setExecutionCpu(cpuThreadCount)` in solver cases. HDF5 enables State,
-animation output, and the HDF5 tutorials and validation programs. The external
+`setExecutionCpu(cpuThreadCount)` in solver cases. HDF5 enables fast-start
+archives, animation, and the HDF5 tutorials and validation programs. The external
 comparison suite is available with either output configuration.
 
 ### CPU, GPU, and Hybrid
@@ -153,10 +153,9 @@ under its output folder's `animation/` directory.
 The solver refreshes `animation.pvsm` as frames are saved. After the run,
 open it with **File → Load State** in ParaView 6.1 and press Play. The
 scene builds the particle surfaces from the saved radii, geometry and poses.
-Both tutorials also write fixed model data under `model/` and snapshots
-under `state/` in their output folders. The default snapshot interval is
-1,000,000 steps. The first initialization clears the contents of the chosen
-output folder. Each case README explains how to select a different folder.
+Both tutorials write `DEM.fstart` in their output folders when the run finishes.
+The first initialization clears the contents of the chosen output folder.
+Each case README explains how to select a different folder.
 
 For Windows ParaView with a WSL solver, use an output directory on a
 mounted Windows drive, such as `/mnt/c/...`. If you move a result folder,
@@ -201,10 +200,7 @@ from the build directory to view the result.
 | [LAMMPS and PFC comparisons](../validation/externalComparison/README.md) | `externalComparison` | Reference comparisons at the original and halved time steps |
 | [CUDA field-layout example](../examples/field-layout/scaleRadii.cu) | `scaleRadii` | Update sphere radii using a device field view |
 
-Fixed model files are written to `model/init_<index>_step_<initializationStep>/`.
-State snapshots are written to `state/step_<step>/`. The `model_directory`
-attribute in `snapshot.h5` identifies the matching model path relative to
-the output directory. Keep the shared `geometry.vtkhdf` beside the
+Keep the shared `geometry.vtkhdf` beside the
 `frame_step_*.vtkhdf` files when inspecting or processing level-set shapes.
 
 ## 5. Run the regression tests
@@ -241,11 +237,12 @@ classes, setters, getters, and registration order.
 | Hybrid execution | `setExecutionHybrid(cpuThreadCount, gpuDeviceId)`. Spheres and contacts involving spheres run on the GPU. Level-set integration and level-set–level-set contacts run on the CPU. |
 | Domain and gravity | `setDomain(minimum, maximum)`, `setPeriodicAxes(periodicX, periodicY, periodicZ)`, `setGravity(gravity)` |
 | Integration | `setTimeStep(timeStep)` in seconds and `addSteps(stepCount)` to set the stopping step relative to the current step |
-| Output | `setOutputDirectory(directory)`, `setStateOutputIntervalSteps(intervalSteps)`, `setAnimationOutputIntervalSteps(intervalSteps)`, and `setAnimationOutputFields(fields)` with an `AnimationOutputFields` object |
+| Output | `setOutputDirectory(directory)`, `setAnimationOutputIntervalSteps(intervalSteps)`, and `setAnimationOutputFields(fields)` with an `AnimationOutputFields` object |
 
-Set execution and output options before the first initialization. Output
+Set execution and output options before the first initialization. Animation
 intervals are positive step counts, and the stopping step follows the same
-output cadence as every other step.
+animation cadence as every other step. A successful run with steps writes
+`DEM.fstart` regardless of its animation cadence.
 
 ### Model classes to configure and add
 
@@ -303,6 +300,16 @@ See the [sphere rebound](../tutorial/sphereBounce/sphereBounce.cpp) for a fixed
 plane and linear contact, the [Gömböc](../tutorial/gombocDrop/gombocDrop.cpp) for
 mesh import and initial orientation, and the
 [bonded cantilever](../validation/bondCantilever/bondCantilever.cpp) for bonds.
+
+### Continue from a fast-start archive
+
+In an HDF5 build, use a fresh instance of the case class that supplies any
+prescribed motion and external-load callbacks. Select execution and output
+settings, then call `loadFastStart(path)` with the previous `DEM.fstart`.
+The archive supplies the model and saved solver state. Call `addSteps(n)` to
+schedule additional steps and then `run()`. Use a new output directory to keep
+the source archive and its animation. The continued run uses global step
+numbers and writes its own `DEM.fstart` on completion.
 
 ### Optional callbacks
 

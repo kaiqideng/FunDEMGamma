@@ -13,7 +13,6 @@ target_sources(
             DeviceLayout.h
             HostDeviceStorage.h
             ParaViewOutput.h
-            StateOutput.h
 )
 
 target_compile_features(FunDEMGamma_data INTERFACE cxx_std_17)

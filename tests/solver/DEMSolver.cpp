@@ -92,15 +92,14 @@ namespace
         using DEMSolver::levelSetParticles;
         using DEMSolver::setAnimationOutputFields;
         using DEMSolver::setAnimationOutputIntervalSteps;
-        using DEMSolver::setStateOutputIntervalSteps;
         using DEMSolver::setTimeStep;
         using DEMSolver::spheres;
         using DEMSolver::step;
         using DEMSolver::stepIndex;
         using DEMSolver::time;
 
-        /// Creates one sphere and a prescribed law that produces a known force at any overlap.
-        void configure() override
+        /// Selects the fixture backend and output directory for a fresh or restored case.
+        void configureExecution()
         {
             switch (mode_)
             {
@@ -115,6 +114,12 @@ namespace
                 break;
             }
             setOutputDirectory(outputDirectory_.string());
+        }
+
+        /// Creates one sphere and a prescribed law that produces a known force at any overlap.
+        void configure() override
+        {
+            configureExecution();
             setDomain({-8, -8, -8}, {8, 8, 8});
             setGravity({0, 0, 0});
             setTimeStep(k_timeStep);
@@ -178,7 +183,7 @@ namespace
         std::vector<std::size_t> levelSetCoupledSteps;
         std::vector<std::size_t> sphereCoupledSteps;
         bool probeCouplingLoads{false};
-        fs::path initialStateOutputBlocker;
+        fs::path initialFrameBlocker;
         std::size_t failingStep{std::numeric_limits<std::size_t>::max()};
         PrescribedMotion prescribedMotion{PrescribedMotion::None};
         int initialSphereContacts{-1};
@@ -431,12 +436,12 @@ namespace
         void recordLoadEvaluation(std::size_t step)
         {
             evaluatedSteps.push_back(step);
-            if (step == 0 && !initialStateOutputBlocker.empty())
+            if (step == 0 && !initialFrameBlocker.empty())
             {
-                fs::create_directories(initialStateOutputBlocker.parent_path());
-                std::ofstream(initialStateOutputBlocker) << "Intentional State directory collision.";
-                require(fs::is_regular_file(initialStateOutputBlocker), "Could not block the initial State output.");
-                initialStateOutputBlocker.clear();
+                fs::create_directories(initialFrameBlocker.parent_path());
+                std::ofstream(initialFrameBlocker) << "Intentional frame collision.";
+                require(fs::is_regular_file(initialFrameBlocker), "Could not block the initial animation frame.");
+                initialFrameBlocker.clear();
             }
             if (step == failingStep)
             {
@@ -728,27 +733,17 @@ namespace
         return value;
     }
 
-    /// Checks the output-root-relative reference stored in a snapshot's root attribute.
-    void checkSnapshotModel(const fs::path& stepDirectory, const fs::path& expectedModel)
+    /// Checks the saved clock and required top-level model and state groups.
+    void checkFastStartClock(const fs::path& path, std::size_t expectedStep)
     {
-        const outputDetail::File file{H5Fopen((stepDirectory / "snapshot.h5").c_str(), H5F_ACC_RDONLY, H5P_DEFAULT)};
-        const outputDetail::Attribute attribute{H5Aopen(file.id(), "model_directory", H5P_DEFAULT)};
-        const outputDetail::DataType type{H5Aget_type(attribute.id())};
-        require(H5Tget_class(type.id()) == H5T_STRING, "The snapshot model directory must be a text attribute.");
-        const bool variableLength = H5Tis_variable_str(type.id()) > 0;
-        std::vector<char> fixedText(H5Tget_size(type.id()) + 1, '\0');
-        char* variableText{};
-        void* buffer = variableLength ? static_cast<void*>(&variableText) : static_cast<void*>(fixedText.data());
-        require(H5Aread(attribute.id(), type.id(), buffer) >= 0, "Could not read the snapshot model directory.");
-        const auto outputRoot = stepDirectory.parent_path().parent_path();
-        const bool matches = expectedModel.lexically_relative(outputRoot).generic_string() ==
-            (variableLength ? variableText : fixedText.data());
-        if (variableLength)
-        {
-            H5free_memory(variableText);
-        }
-        require(matches,
-                "The snapshot does not reference the fixed model for its initialization.");
+        require(fs::is_regular_file(path), "The completed run did not publish DEM.fstart.");
+        require(readAttribute(path, "/simulation", "step_index") == static_cast<double>(expectedStep) &&
+                isNearlyEqual(readAttribute(path, "/simulation", "time"), expectedStep * k_timeStep) &&
+                readAttribute(path, "/simulation", "time_step") == k_timeStep,
+                "The fast-start archive contains the wrong simulation clock.");
+        const outputDetail::File file{H5Fopen(path.string().c_str(), H5F_ACC_RDONLY, H5P_DEFAULT)};
+        require(H5Lexists(file.id(), "/model", H5P_DEFAULT) > 0 && H5Lexists(file.id(), "/state", H5P_DEFAULT) > 0,
+                "The archive did not save the model and dynamic state.");
     }
 
     /// Reads the currently published ParaView scene, including during an unfinished run.
@@ -807,7 +802,79 @@ namespace
                 "The restored torsional torque used the wrong axis or magnitude.");
     }
 
-    /// Checks independent cadences, step-zero loads, HDF5 values and continuation model directories.
+    /// Restores a loaded contact spring and rigid states without re-evaluating the saved step.
+    void checkFastStart(const fs::path& root, DEMExecutionMode mode)
+    {
+        AnimationOutputFields fields;
+        fields.sphereRelatedContacts.add<SphereRelatedContact::TorsionalSpringDeformationField>("twist");
+        const auto configureModel = [&](DEMSolverProbe& solver)
+        {
+            solver.configure();
+            solver.addSphere(0.25);
+            solver.addMovingLevelSet({1, 2, 3});
+            solver.prescribedMotion = PrescribedMotion::RotateContactNormal;
+            solver.setAnimationOutputIntervalSteps(1);
+            solver.setAnimationOutputFields(fields);
+        };
+        const auto continuousDirectory = root / "continuous";
+        DEMSolverProbe continuous(continuousDirectory, mode);
+        configureModel(continuous);
+        continuous.addSteps(2);
+        continuous.run();
+
+        const auto splitDirectory = root / "split";
+        DEMSolverProbe split(splitDirectory, mode);
+        configureModel(split);
+        split.addSteps(1);
+        split.run();
+        const auto source = splitDirectory / "DEM.fstart";
+        checkFastStartClock(source, 1);
+
+        const auto restoredDirectory = root / "restored";
+        DEMSolverProbe restored(restoredDirectory, mode);
+        restored.configureExecution();
+        restored.prescribedMotion = PrescribedMotion::RotateContactNormal;
+        restored.setAnimationOutputIntervalSteps(1);
+        restored.setAnimationOutputFields(fields);
+        restored.loadFastStart(source);
+        require(restored.stepIndex() == 1 && restored.time() == split.time() && restored.spheres().size() == 2 &&
+                restored.levelSetParticles().size() == 1,
+                "Loading fast start did not restore the saved time and particles.");
+        for (std::size_t row = 0; row < split.spheres().size(); ++row)
+        {
+            const auto& sourceSphere = split.spheres().host(row);
+            const auto& copiedSphere = restored.spheres().host(row);
+            require(sourceSphere.position() == copiedSphere.position() && sourceSphere.velocity() == copiedSphere.velocity() &&
+                    sourceSphere.force() == copiedSphere.force() && sourceSphere.torque() == copiedSphere.torque(),
+                    "Loading fast start changed an archived particle state.");
+        }
+        restored.run();
+        require(!fs::exists(restoredDirectory) && restored.evaluatedSteps.empty() && restored.stepIndex() == 1,
+                "A loaded model advanced or generated output before the caller scheduled new steps.");
+        restored.addSteps(1);
+        restored.run();
+        checkFastStartClock(restoredDirectory / "DEM.fstart", 2);
+        require(restored.evaluatedSteps == std::vector<std::size_t>{2} &&
+                !fs::exists(restoredDirectory / "animation/frame_step_000000000001.vtkhdf"),
+                "A loaded model re-evaluated or re-recorded its saved step.");
+
+        const auto frame = "animation/frame_step_000000000002.vtkhdf";
+        const auto twistPath = "/ONDEM/Interactions/sphere_sphere_contact/twist";
+        const auto expected = readValues(continuousDirectory / frame, twistPath);
+        const auto actual = readValues(restoredDirectory / frame, twistPath);
+        require(actual.size() == 3 && expected.size() == 3 && actual[1] != 0 &&
+                isNearlyEqual(actual[0], expected[0]) && isNearlyEqual(actual[1], expected[1]) &&
+                isNearlyEqual(actual[2], expected[2]),
+                "Fast start did not restore contact spring history through the next step.");
+        const auto& expectedBody = continuous.levelSetParticles().host(0);
+        const auto& actualBody = restored.levelSetParticles().host(0);
+        require(norm(expectedBody.position() - actualBody.position()) < 1.e-12 &&
+                norm(expectedBody.angularVelocity() - actualBody.angularVelocity()) < 1.e-12 &&
+                isNearlyEqual(dot(expectedBody.orientation(), actualBody.orientation()), 1),
+                "The resumed level-set body differs from the uninterrupted calculation.");
+    }
+
+    /// Checks animation cadence, initial loads and the archive written at the end of each successful run.
     void checkScheduledOutputs(const fs::path& root, DEMExecutionMode mode)
     {
         {
@@ -815,12 +882,10 @@ namespace
             DEMSolverProbe solver(initializationOnly, mode);
             solver.configure();
             solver.initialize();
-            const auto initialModel = initializationOnly / "model/init_000001_step_000000000000";
-            require(fs::is_regular_file(initialModel / "model.h5") &&
-                    !fs::exists(initializationOnly / "state/step_000000000000") &&
+            require(!fs::exists(initializationOnly / "DEM.fstart") &&
                     fs::is_regular_file(initializationOnly / "animation/geometry.vtkhdf") &&
                     !fs::exists(initializationOnly / "animation/frame_step_000000000000.vtkhdf"),
-                    "Initialization with no remaining steps must write the model and geometry without a frame or snapshot.");
+                    "Initialization with no remaining steps must write only the animation geometry.");
             require(solver.evaluatedSteps.empty(), "Initialization with no remaining steps evaluated loads.");
         }
 
@@ -830,13 +895,11 @@ namespace
             solver.configure();
             solver.addSteps(2);
             solver.initialize();
-            const auto initialModel = initializationOutput / "model/init_000001_step_000000000000";
             const auto animation = initializationOutput / "animation";
             require(solver.stepIndex() == 0 && solver.evaluatedSteps == std::vector<std::size_t>{0} &&
-                    fs::is_regular_file(initialModel / "model.h5") &&
-                    fs::is_regular_file(initializationOutput / "state/step_000000000000/snapshot.h5") &&
+                    !fs::exists(initializationOutput / "DEM.fstart") &&
                     fs::is_regular_file(animation / "frame_step_000000000000.vtkhdf"),
-                    "Initialization with pending steps must evaluate and write step zero.");
+                    "Initialization must evaluate step zero and save its frame before publishing an archive.");
             require(readAnimationScene(animation).find("frame_step_000000000000.vtkhdf") != std::string::npos,
                     "The initial scene must publish frame zero before stepping.");
 
@@ -845,7 +908,7 @@ namespace
             require(solver.state() == DEMSolverState::Configurating && solver.stepIndex() == 1 &&
                     isNearlyEqual(solver.spheres().host(0).position().y, k_timeStep),
                     "Direct finalization during Stepping failed to publish the completed step.");
-            require(!fs::exists(initializationOutput / "state/step_000000000001") &&
+            require(!fs::exists(initializationOutput / "DEM.fstart") &&
                     !fs::exists(animation / "frame_step_000000000001.vtkhdf"),
                     "Direct finalization wrote unscheduled output.");
             solver.addSphere(3);
@@ -886,26 +949,6 @@ namespace
                     "The scene must include each completed frame before run finalization.");
         }
 
-        {
-            const auto sparseOutput = root / "sparse_state";
-            DEMSolverProbe solver(sparseOutput, mode);
-            solver.configure();
-            solver.addMovingLevelSet();
-            solver.setStateOutputIntervalSteps(100);
-            solver.setAnimationOutputIntervalSteps(2);
-            solver.addSteps(2);
-            solver.run();
-            const auto state = sparseOutput / "state";
-            const auto animation = sparseOutput / "animation";
-            require(fs::is_regular_file(sparseOutput / "model/init_000001_step_000000000000/model.h5") &&
-                    fs::is_regular_file(state / "step_000000000000/snapshot.h5") &&
-                    !fs::exists(state / "step_000000000002") &&
-                    fs::is_regular_file(animation / "geometry.vtkhdf") &&
-                    fs::is_regular_file(animation / "animation.pvsm") &&
-                    fs::is_regular_file(animation / "frame_step_000000000002.vtkhdf"),
-                    "A sparse State interval must preserve the fixed model and step-zero snapshot.");
-        }
-
         const auto animation = root / "animation";
         fs::create_directories(animation);
         const auto staleFrame = animation / "stale.vtkhdf";
@@ -923,7 +966,6 @@ namespace
         solver.configure();
         solver.addSphere(0.25);
         solver.addMovingLevelSet();
-        solver.setStateOutputIntervalSteps(2);
         solver.setAnimationOutputIntervalSteps(3);
         AnimationOutputFields fields;
         fields.spheres.add<PointMass::InverseMassField>("inverse_mass");
@@ -934,19 +976,15 @@ namespace
         require(!fs::exists(staleFrame) && !fs::exists(staleModel) &&
                 !fs::exists(staleDirectory) && !fs::exists(staleFile),
                 "The first initialization retained old output.");
-        const auto initialModel = root / "model/init_000001_step_000000000000";
-        const auto state = root / "state";
-        const auto stepZeroSpheres = state / "step_000000000000/spheres.h5";
+        const auto archive = root / "DEM.fstart";
         const auto stepThree = animation / "frame_step_000000000003.vtkhdf";
+        checkFastStartClock(archive, 4);
         require(fs::is_regular_file(animation / "geometry.vtkhdf"), "The shared geometry library is missing.");
         require(fs::is_regular_file(animation / "frame_step_000000000000.vtkhdf"), "The step-zero frame is missing.");
-        require(fs::is_directory(state / "step_000000000002") && fs::is_directory(state / "step_000000000004") &&
-                !fs::exists(state / "step_000000000003"), "State output ignored its interval.");
+        require(!fs::exists(root / "state") && !fs::exists(root / "model"),
+                "The solver created legacy periodic State directories.");
         require(!fs::exists(animation / "frame_step_000000000002.vtkhdf") &&
                 !fs::exists(animation / "frame_step_000000000004.vtkhdf"), "Animation output ignored its interval.");
-        const auto stepZeroForces = readValues(stepZeroSpheres, "/force");
-        require(stepZeroForces.size() == 6 && isNearlyEqual(stepZeroForces[0], -500),
-                "The step-zero State omitted initial contact loads.");
         const auto frameZeroNormalForce = readValues(animation / "frame_step_000000000000.vtkhdf",
             "/ONDEM/Interactions/sphere_sphere_contact/normal_force");
         require(frameZeroNormalForce.size() == 1 && isNearlyEqual(frameZeroNormalForce[0], -500),
@@ -973,11 +1011,9 @@ namespace
         solver.addSteps(1);
         solver.run();
         const auto geometryPath = animation / "geometry.vtkhdf";
-        const auto stepFiveModel = root / "model/init_000002_step_000000000004";
-        require(fs::is_regular_file(stepFiveModel / "geometries.h5") &&
-                !fs::exists(state / "step_000000000005") &&
-                !fs::exists(animation / "frame_step_000000000005.vtkhdf"),
-                "An off-interval run omitted its fixed model or wrote dynamic output.");
+        checkFastStartClock(archive, 5);
+        require(!fs::exists(animation / "frame_step_000000000005.vtkhdf"),
+                "An off-interval run wrote an unscheduled frame.");
         require(readAnimationScene(animation).find("frame_step_000000000003.vtkhdf") != std::string::npos,
                 "Run finalization must republish the saved frames even when no new frame is due.");
         require(!readValues(geometryPath, "/VTKHDF/geometry_1/Points").empty(),
@@ -985,19 +1021,12 @@ namespace
 
         solver.addSteps(1);
         solver.run();
-        const auto continuationModel = root / "model/init_000003_step_000000000005";
-        const auto stepSixSpheres = state / "step_000000000006/spheres.h5";
-        checkSnapshotModel(state / "step_000000000000", initialModel);
-        checkSnapshotModel(state / "step_000000000004", initialModel);
-        checkSnapshotModel(state / "step_000000000006", continuationModel);
-        require(readValues(initialModel / "spheres.h5", "/radius").size() == 2 &&
-                readValues(continuationModel / "spheres.h5", "/radius").size() == 3 &&
-                readValues(stepSixSpheres, "/position").size() == 9,
-                "A continuation State was written with the wrong fixed model.");
-        require(readAttribute(stepSixSpheres, "/", "step_index") == 6 &&
-                isNearlyEqual(readAttribute(stepSixSpheres, "/", "time"), 6 * k_timeStep) &&
-                fs::is_regular_file(animation / "frame_step_000000000006.vtkhdf"),
-                "A continuation output lost its global step and time.");
+        checkFastStartClock(archive, 6);
+        const auto stepSix = animation / "frame_step_000000000006.vtkhdf";
+        require(readValues(stepSix, "/VTKHDF/spheres/Points").size() == 9 &&
+                readAttribute(stepSix, "/ONDEM/Scene", "iteration") == 6 &&
+                isNearlyEqual(readAttribute(stepSix, "/ONDEM/Scene", "time"), 6 * k_timeStep),
+                "A continuation frame lost its new particles or global clock.");
         const auto sceneXml = readAnimationScene(animation);
         require(sceneXml.find("geometry.vtkhdf") != std::string::npos &&
                 sceneXml.find("frame_step_000000000000.vtkhdf") != std::string::npos &&
@@ -1011,13 +1040,12 @@ namespace
     {
         {
             const auto initialOutput = root / "initial";
-            const auto state = initialOutput / "state";
-            const auto blocker = state / "step_000000000000.tmp";
+            const auto animation = initialOutput / "animation";
+            const auto blocker = animation / "frame_step_000000000000.vtkhdf.tmp";
             DEMSolverProbe solver(initialOutput, mode);
             solver.configure();
-            solver.setStateOutputIntervalSteps(1);
             solver.setAnimationOutputIntervalSteps(1);
-            solver.initialStateOutputBlocker = blocker;
+            solver.initialFrameBlocker = blocker;
             solver.addSteps(1);
 
             bool failed = false;
@@ -1030,17 +1058,13 @@ namespace
                 failed = true;
             }
             require(failed && solver.state() == DEMSolverState::Configurating &&
-                    solver.stepIndex() == 0 && solver.time() == 0,
-                    "A step-zero State failure did not finalize the DEMSolver at step zero.");
-            require(fs::remove(blocker), "Could not remove the step-zero State blocker.");
+                    solver.stepIndex() == 0 && solver.time() == 0 && !fs::exists(initialOutput / "DEM.fstart"),
+                    "A step-zero animation failure did not finalize the DEMSolver at step zero.");
+            require(fs::remove(blocker), "Could not remove the step-zero animation blocker.");
 
             solver.run();
-            const auto continuationModel = initialOutput / "model/init_000002_step_000000000000";
-            const auto animation = initialOutput / "animation";
+            checkFastStartClock(initialOutput / "DEM.fstart", 1);
             require(solver.stepIndex() == 1 &&
-                    fs::is_regular_file(continuationModel / "model.h5") &&
-                    !fs::exists(state / "step_000000000000") &&
-                    fs::is_regular_file(state / "step_000000000001/spheres.h5") &&
                     !fs::exists(animation / "frame_step_000000000000.vtkhdf") &&
                     fs::is_regular_file(animation / "frame_step_000000000001.vtkhdf"),
                     "Continuation did not advance past the failed step-zero output.");
@@ -1050,12 +1074,12 @@ namespace
         solver.configure();
         solver.addSphere(0.25);
         solver.addMovingLevelSet();
-        solver.setStateOutputIntervalSteps(1);
         solver.setAnimationOutputIntervalSteps(1);
         solver.addSteps(1);
         solver.run();
 
-        const auto continuationModel = root / "model/init_000002_step_000000000001";
+        const auto archive = root / "DEM.fstart";
+        checkFastStartClock(archive, 1);
         const auto geometryBlocker = root / "animation/geometry.vtkhdf.tmp";
         std::ofstream(geometryBlocker) << "Intentional geometry file collision.";
         require(fs::is_regular_file(geometryBlocker), "Could not block the geometry library output.");
@@ -1069,9 +1093,9 @@ namespace
         {
             initializationFailed = true;
         }
-        require(initializationFailed && solver.state() == DEMSolverState::Configurating &&
-                solver.stepIndex() == 1 && !fs::exists(continuationModel),
-                "A geometry write failure consumed the next continuation directory or advanced integration.");
+        require(initializationFailed && solver.state() == DEMSolverState::Configurating && solver.stepIndex() == 1,
+                "A geometry write failure advanced integration.");
+        checkFastStartClock(archive, 1);
         require(fs::remove(geometryBlocker), "Could not remove the geometry library blocker.");
 
         const auto frame = root / "animation/frame_step_000000000002.vtkhdf";
@@ -1093,23 +1117,23 @@ namespace
                 "The output failure did not finalize the completed step.");
         solver.addSphere(3);
         require(solver.spheres().size() == 3, "Finalizing an output failure did not unlock model additions.");
-        const auto stepTwoSpheres = root / "state/step_000000000002/spheres.h5";
-        require(fs::is_regular_file(stepTwoSpheres) && !fs::exists(frame),
-                "The file collision did not interrupt animation after the State was committed.");
+        require(!fs::exists(frame), "The failed animation frame was published.");
+        checkFastStartClock(archive, 1);
         const auto evaluations = solver.evaluatedSteps;
         require(fs::remove(blocker), "Could not remove the output blocker.");
         solver.addSteps(0);
         solver.run();
         require(solver.state() == DEMSolverState::Configurating && solver.stepIndex() == 2 &&
-                solver.evaluatedSteps == evaluations && !fs::exists(frame) &&
-                !fs::exists(root / "model/init_000003_step_000000000002"),
+                solver.evaluatedSteps == evaluations && !fs::exists(frame),
                 "A run with no remaining steps attempted to replay the failed output.");
+        checkFastStartClock(archive, 1);
 
         solver.addSteps(1);
         solver.run();
         require(solver.stepIndex() == 3 && !fs::exists(frame) &&
                 fs::is_regular_file(root / "animation/frame_step_000000000003.vtkhdf"),
                 "The DEMSolver did not continue at the next step after the output failure.");
+        checkFastStartClock(archive, 3);
     }
 #endif
 } // namespace
@@ -1166,6 +1190,7 @@ int main(int argc, char** argv)
     checkPrescribedMotionOutput(temporary.path / "prescribed_motion");
     checkTorqueFreeRotation(temporary.path / "torque_free", mode);
     checkTorsionHistory(temporary.path / "torsion_history", mode);
+    checkFastStart(temporary.path / "fast_start", mode);
     checkOutputFailure(temporary.path / "output_failure", mode);
     checkCalculationFailure(temporary.path / "calculation_failure", mode);
 #else

@@ -119,9 +119,11 @@ namespace
             auto& particle = particles[id];
             particle.position = 3 * particle.position - Vec3{0.75, 0.75, 0.75};
             particle.velocity.x += 1.e-5 * static_cast<Real>(id);
+            particle.mass *= 1 + 0.015 * static_cast<Real>(id);
         }
 
         SPHBackend backend;
+        SPHBackend restored;
         backend.initialize(config, particles, {}, {}, {}, 0, 4);
         for (int commit = 1; commit <= k_sortCommit + 1; ++commit)
         {
@@ -129,6 +131,33 @@ namespace
             const Real dt = backend.prepareAcousticStep({});
             backend.advancePreparedStep(startTime + dt);
             const auto& snapshot = backend.result();
+            if (commit == k_sortCommit)
+            {
+                SPHBackendFastStartData checkpoint;
+                backend.captureFastStart(checkpoint);
+                restored.restoreFastStart(checkpoint, 4);
+            }
+            else if (commit == k_sortCommit + 1)
+            {
+                require(restored.prepareAcousticStep({}) == dt,
+                        "A restored sorted fluid chose a different acoustic interval.");
+                restored.advancePreparedStep(startTime + dt);
+                const auto& continued = restored.result();
+                require(continued.acceptedTime == snapshot.acceptedTime &&
+                            continued.positionCommitTime == snapshot.positionCommitTime &&
+                            continued.fluid.size() == snapshot.fluid.size(),
+                        "A restored sorted fluid changed the clocks or particle count.");
+                for (std::size_t index = 0; index < snapshot.fluid.size(); ++index)
+                {
+                    const auto& actual = continued.fluid[index];
+                    const auto& expected = snapshot.fluid[index];
+                    require(actual.originalId == expected.originalId && actual.position == expected.position &&
+                                actual.velocity == expected.velocity && actual.density == expected.density &&
+                                actual.pressure == expected.pressure,
+                            "A restored sorted fluid changed the first continued particle state.");
+                }
+            }
+
             const Real positionTime = snapshot.positionCommitTime;
             require(positionTime == snapshot.acceptedTime && positionTime > startTime,
                     "Each step in the sorting fixture must commit the fluid positions.");

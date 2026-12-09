@@ -4,6 +4,7 @@
 #include "solver/DEMSolver.h"
 #include "sph/SPHBackend.h"
 #include "sph/SPHTypes.h"
+#include "sph/output/SPHFastStart.h"
 
 #include <cstddef>
 #include <optional>
@@ -58,12 +59,17 @@ namespace fundem
         using DEMSolver::setExecutionGpu;
         using DEMSolver::setExecutionHybrid;
 
-        struct WallBinding
-        {
-            std::size_t levelSetRow{};
-            int geometryIndex{};
-            bool moving{}; ///< Whether SPHinXsys updates this owner's wall samples during stepping.
-        };
+        /// Identifies the coupled checkpoint format.
+        bool hasSPHFastStart() const noexcept override;
+
+        /// Stages and validates the SPH checkpoint before the base solver commits its DEM model.
+        void readFastStartExtension(const FastStartFile& file, const FastStartData& DEMData) override;
+
+        /// Writes the accepted native SPH state and the coupling history at the final DEM endpoint.
+        void writeFastStartExtension(const FastStartFile& file) const override;
+
+        /// Restores a staged native state without evaluating any forces.
+        void restoreCoupling();
 
         void requireHealthyCoupling() const;
         void requireConfigurableCoupling() const;
@@ -105,11 +111,12 @@ namespace fundem
         std::vector<FluidParticleInput> fluidInputs_;
         std::optional<Real> wallSpacing_;
         Vec3 wallLatticeOrigin_{};
-        std::vector<WallBinding> wallBindings_;
+        std::vector<SPHFastStartBinding> wallBindings_;
         std::vector<WallMotion> previousWallMotions_;
         std::vector<WallMotion> currentWallMotions_;
         std::optional<Real> previousDEMTime_;
         SPHBackend backend_;
+        std::optional<SPHFastStartData> stagedFastStart_; ///< Validated rows awaiting native initialization.
         int cpuThreadCount_{}; ///< Zero selects the native host concurrency.
         bool cpuExecutionSelected_{false};
         bool couplingFailed_{false}; ///< A failed integration may have left DEM or SPH partially advanced.

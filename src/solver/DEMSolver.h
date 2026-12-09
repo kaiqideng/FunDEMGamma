@@ -31,6 +31,8 @@
 
 namespace fundem
 {
+    class FastStartFile;
+    struct FastStartData;
     /// Borrows the kinematic fields available before grid mapping and contact search.
     /// @tparam t_particle Host particle record supplying the four kinematic fields.
     template <class t_particle>
@@ -199,9 +201,10 @@ namespace fundem
         virtual ~DEMSolver() = default;
         /// Defines the model using this solver's protected configuration and storage accessors.
         virtual void configure() = 0;
+        /// Explicitly restores a completed step into a fresh solver before configuring additional steps.
+        void loadFastStart(const std::filesystem::path& path);
         /// Builds the host tables, uploads the selected GPU tables, and prepares the current particle loads.
-        /// In HDF5 builds, clears the output directory on the first initialization and writes the geometry library and fixed State model.
-        /// Writes the initial snapshot and animation frame if integration is scheduled for the first run.
+        /// In HDF5 builds, prepares the output directory, geometry library and first fresh animation frame.
         virtual void initialize();
         /// Publishes device results on the host and returns from Stepping to Configurating.
         /// Unlocks model additions and ordinary solve settings after downloading succeeds.
@@ -283,10 +286,8 @@ namespace fundem
         /// Sets the world-space gravity acceleration [m/s²].
         void setGravity(const Vec3& gravity);
         /// The first call to initialize() locks the output settings permanently.
-        /// Sets the directory for state snapshots and animation frames.
+        /// Sets the directory for animation frames and the final fast-start file.
         void setOutputDirectory(const std::string& directory);
-        /// Sets the positive step interval for scheduled state snapshots.
-        void setStateOutputIntervalSteps(std::size_t intervalSteps);
         /// Sets the positive step interval for scheduled animation frames.
         void setAnimationOutputIntervalSteps(std::size_t intervalSteps);
         /// Replaces the list of extra stored animation fields. An empty list selects the default fields.
@@ -333,15 +334,10 @@ namespace fundem
         {
             return totalSteps_;
         }
-        /// Borrows the configured directory for state snapshots and animation frames.
+        /// Borrows the configured directory for animation and the final fast-start file.
         const std::string& outputDirectory() const noexcept
         {
             return outputDirectory_;
-        }
-        /// Returns the interval between state snapshots in completed steps.
-        std::size_t stateOutputIntervalSteps() const noexcept
-        {
-            return stateOutputIntervalSteps_;
         }
         /// Returns the interval between animation frames in completed steps.
         std::size_t animationOutputIntervalSteps() const noexcept
@@ -416,17 +412,23 @@ namespace fundem
             cudaStream_t stream);
 #endif
 
-        /// Writes the scheduled State snapshot from synchronized host rows.
-        /// @param initializationStep Step at which the current fixed model was written.
-        void writeState(std::size_t initializationStep);
+        /// Selects the coupled checkpoint layout for a derived SPH–DEM solver.
+        virtual bool hasSPHFastStart() const noexcept;
+        /// Reads a derived solver extension after the base model has passed file validation.
+        virtual void readFastStartExtension(const FastStartFile& file, const FastStartData& DEMData);
+        /// Writes the derived solver extension into the same unpublished checkpoint.
+        virtual void writeFastStartExtension(const FastStartFile& file) const;
         /// Writes the scheduled animation frame and updates the ParaView scene.
         void writeAnimationFrame();
 
     private:
 #if FUNDEMGAMMA_HAS_CUDA
-        /// Downloads the rows needed for scheduled State and animation output.
+        /// Downloads the rows needed for scheduled animation output.
         void download(cudaStream_t stream);
 #endif
+
+        /// Publishes the completed fast-start file and the final animation scene.
+        void writeFinalOutput();
 
         /// Requires every positive level-set boundary sample to exceed all sphere radii.
         void validateSphereRadiiAgainstLevelSetGridBoundaries() const;
@@ -495,9 +497,9 @@ namespace fundem
         Vec3 gravity_{0, 0, -9.81}; ///< World acceleration used by the velocity integrator [m/s²].
         Real timeStep_{1.e-6};
         std::size_t totalSteps_{0};
-        std::size_t stateOutputIntervalSteps_{1'000'000};
         std::size_t animationOutputIntervalSteps_{1'000'000};
         std::string outputDirectory_{"output"};
+        std::filesystem::path fastStartInputPath_; ///< Explicitly loaded checkpoint to protect during output cleanup.
         AnimationOutputFields animationOutputFields_{};
 
         bool hasEnteredInitialization_{false}; ///< True from the first entry into initialize(), when execution and output settings are locked.

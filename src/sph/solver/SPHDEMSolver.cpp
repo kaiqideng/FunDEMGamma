@@ -7,12 +7,14 @@
 
 #if defined(FUNDEMGAMMA_SPH_HAS_HDF5)
 #include "sph/output/SPHAnimationScene.h"
+#include "data/FastStart.h"
 #endif
 
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
 #include <stdexcept>
+#include <utility>
 
 #ifdef _OPENMP
 #include <omp.h>
@@ -41,13 +43,13 @@ namespace fundem
         requireHealthyCoupling();
         if (state() == DEMSolverState::Configurating && stepIndex() < totalSteps())
         {
-            if (!backend_.isInitialized())
+            if (stagedFastStart_)
             {
-                if (!fluidConfig_ || fluidInputs_.empty())
-                {
-                    throw std::invalid_argument(
-                        "Configure the fluid and add particles before initializing SPH coupling.");
-                }
+                restoreCoupling();
+            }
+            if (!backend_.isInitialized() && (!fluidConfig_ || fluidInputs_.empty()))
+            {
+                throw std::invalid_argument("Configure the fluid and add particles before initializing SPH coupling.");
             }
             validateWallBindings();
         }
@@ -133,7 +135,7 @@ namespace fundem
         }
         if (std::any_of(wallBindings_.begin(),
                         wallBindings_.end(),
-                        [levelSetRow](const WallBinding& binding)
+                        [levelSetRow](const SPHFastStartBinding& binding)
                         {
                             return binding.levelSetRow == levelSetRow;
                         }))
@@ -148,7 +150,7 @@ namespace fundem
     void SPHDEMSolver::setGravity(const Vec3& worldGravity)
     {
         requireHealthyCoupling();
-        if (backend_.isInitialized() && worldGravity != gravity())
+        if ((backend_.isInitialized() || stagedFastStart_) && worldGravity != gravity())
         {
             throw std::logic_error("Gravity is fixed after SPH initialization.");
         }
@@ -157,8 +159,116 @@ namespace fundem
 
     void SPHDEMSolver::setWallLoadOutputEnabled(bool enabled)
     {
+        if (stagedFastStart_)
+        {
+            stagedFastStart_->wallLoadOutputEnabled = enabled;
+            return;
+        }
         requireConfigurableCoupling();
         wallLoadOutputEnabled_ = enabled;
+    }
+
+    bool SPHDEMSolver::hasSPHFastStart() const noexcept
+    {
+        return true;
+    }
+
+    void SPHDEMSolver::readFastStartExtension(const FastStartFile& file, const FastStartData& DEMData)
+    {
+#if defined(FUNDEMGAMMA_SPH_HAS_HDF5)
+        requireConfigurableCoupling();
+        if (fluidConfig_ || !fluidInputs_.empty() || !wallBindings_.empty())
+        {
+            throw std::logic_error("Load a coupled fast-start file before configuring a fluid or binding DEM walls.");
+        }
+
+        SPHFastStartData data;
+        readSPHFastStart(data, file);
+        SPHBackend::validateFastStart(data.backend);
+
+        const auto ownerCount = data.wallBindings.size();
+        if (data.previousWallMotions.size() != ownerCount || data.backend.initialWallMotions.size() != ownerCount ||
+            data.previousDEMTime != DEMData.time || data.backend.gravity != DEMData.gravity ||
+            data.backend.published.DEMEndpointTime > DEMData.time ||
+            (data.backend.pending && data.backend.pending->endTime <= DEMData.time) ||
+            data.cpuThreadCount < 0 || !isFinite(data.wallLatticeOrigin) ||
+            (!data.wallBindings.empty() && !data.wallSpacing) ||
+            (data.wallSpacing && (!isFinite(*data.wallSpacing) || *data.wallSpacing <= 0)))
+        {
+            throw std::invalid_argument("The coupled fast-start metadata does not match its DEM endpoint.");
+        }
+
+        std::vector<bool> boundRows(DEMData.levelSetParticles.size());
+        for (std::size_t index = 0; index < ownerCount; ++index)
+        {
+            const auto& binding = data.wallBindings[index];
+            const auto& motion = data.previousWallMotions[index];
+            if (binding.levelSetRow >= boundRows.size() || boundRows[binding.levelSetRow] ||
+                binding.geometryIndex != DEMData.levelSetParticles[binding.levelSetRow].geometryIndex() ||
+                (!binding.moving && DEMData.levelSetParticles[binding.levelSetRow].inverseMass() != 0))
+            {
+                throw std::invalid_argument("The coupled fast-start wall bindings do not match the saved DEM model.");
+            }
+            boundRows[binding.levelSetRow] = true;
+
+            const Real orientationNorm = normSquared(motion.orientation);
+            if (!isFinite(motion.position) || !isFinite(orientationNorm) || std::abs(orientationNorm - 1) > 1e-8 ||
+                !isFinite(motion.linearVelocity) || !isFinite(motion.angularVelocity) ||
+                !isFinite(motion.linearAcceleration) || !isFinite(motion.angularAcceleration))
+            {
+                throw std::invalid_argument("The coupled fast-start wall history contains invalid motion.");
+            }
+        }
+        for (const auto& sample : data.backend.wallSamples)
+        {
+            if (sample.ownerIndex >= ownerCount || sample.moving != data.wallBindings[sample.ownerIndex].moving)
+            {
+                throw std::invalid_argument("A coupled fast-start sample does not match its saved DEM wall binding.");
+            }
+        }
+
+        stagedFastStart_.emplace(std::move(data));
+#else
+        (void)file;
+        (void)DEMData;
+        throw std::logic_error("Reading coupled fast-start files requires HDF5 support.");
+#endif
+    }
+
+    void SPHDEMSolver::writeFastStartExtension(const FastStartFile& file) const
+    {
+#if defined(FUNDEMGAMMA_SPH_HAS_HDF5)
+        requireHealthyCoupling();
+        SPHFastStartData data;
+        backend_.captureFastStart(data.backend);
+        data.wallBindings = wallBindings_;
+        data.previousWallMotions = previousWallMotions_;
+        data.previousDEMTime = previousDEMTime_.value();
+        data.wallSpacing = wallSpacing_;
+        data.wallLatticeOrigin = wallLatticeOrigin_;
+        data.wallLoadOutputEnabled = wallLoadOutputEnabled_;
+        data.cpuThreadCount = cpuThreadCount_;
+        writeSPHFastStart(file, data);
+#else
+        (void)file;
+        throw std::logic_error("Writing coupled fast-start files requires HDF5 support.");
+#endif
+    }
+
+    void SPHDEMSolver::restoreCoupling()
+    {
+        auto& data = *stagedFastStart_;
+        const int threadCount = cpuThreadCount_ == 0 ? data.cpuThreadCount : cpuThreadCount_;
+        backend_.restoreFastStart(data.backend, threadCount);
+        cpuThreadCount_ = threadCount;
+        fluidConfig_ = data.backend.config;
+        wallBindings_.swap(data.wallBindings);
+        previousWallMotions_.swap(data.previousWallMotions);
+        previousDEMTime_ = data.previousDEMTime;
+        wallSpacing_ = data.wallSpacing;
+        wallLatticeOrigin_ = data.wallLatticeOrigin;
+        wallLoadOutputEnabled_ = data.wallLoadOutputEnabled;
+        stagedFastStart_.reset();
     }
 
     void SPHDEMSolver::step()
@@ -363,7 +473,7 @@ namespace fundem
     void SPHDEMSolver::requireConfigurableCoupling() const
     {
         requireHealthyCoupling();
-        if (state() != DEMSolverState::Configurating || backend_.isInitialized())
+        if (state() != DEMSolverState::Configurating || backend_.isInitialized() || stagedFastStart_)
         {
             throw std::logic_error("Configure fluid inputs and wall bindings before SPH initialization.");
         }

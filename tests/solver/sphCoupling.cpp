@@ -67,25 +67,44 @@ namespace
     class CouplingProbe final : public SPHDEMSolver
     {
     public:
-        CouplingProbe(const fs::path& output, bool prescribedMotion)
-            : output_(output), prescribedMotion_(prescribedMotion)
+        CouplingProbe(const fs::path& output, bool prescribedMotion, int cpuThreadCount = 4,
+                      KernelCorrection correction = KernelCorrection::None)
+            : output_(output), prescribedMotion_(prescribedMotion), cpuThreadCount_(cpuThreadCount),
+              correction_(correction)
         {
         }
         using DEMSolver::addSteps;
         using DEMSolver::levelSetParticles;
+        using DEMSolver::stepIndex;
         using DEMSolver::time;
         using SPHDEMSolver::step;
 
+#if defined(FUNDEMGAMMA_TEST_HAS_HDF5)
+        /// Supplies only execution and output controls for a model restored from a checkpoint.
+        void configureResume(const fs::path& checkpoint, std::size_t additionalSteps)
+        {
+            setExecutionCpu(cpuThreadCount_);
+            setOutputDirectory(output_.string());
+            loadFastStart(checkpoint);
+            addSteps(additionalSteps);
+        }
+
+        std::size_t externalEvaluationCount() const noexcept
+        {
+            return externalEvaluationCount_;
+        }
+#endif
+
         void configure() override
         {
-            setExecutionCpu(4);
+            setExecutionCpu(cpuThreadCount_);
             setDomain({-1, -1, -1}, {1, 1, 1});
             setTimeStep(k_demTimeStep);
             setGravity({0, -9.81, 0});
             setOutputDirectory(output_.string());
             setWallLoadOutputEnabled(true);
             setFluidConfig({{-1, -1, -1}, {1, 1, 1},
-                            {k_spacing, 1.3 * k_spacing, k_referenceDensity, 20, 0.001}, 1});
+                            {k_spacing, 1.3 * k_spacing, k_referenceDensity, 20, 0.001}, 1, correction_});
             setWallSampling({0, 0, 0}, k_spacing);
 
             ParticleMaterial material;
@@ -142,12 +161,20 @@ namespace
             const SphereRelatedInteractionStorage&, const SphereRelatedInteractionStorage&,
             const LevelSetInteractionStorage&, std::size_t) override
         {
+#if defined(FUNDEMGAMMA_TEST_HAS_HDF5)
+            ++externalEvaluationCount_;
+#endif
             walls[k_wallRow].force += k_externalForce;
             walls[k_wallRow].torque += k_externalTorque;
         }
 
         fs::path output_;
         bool prescribedMotion_;
+        int cpuThreadCount_;
+        KernelCorrection correction_;
+#if defined(FUNDEMGAMMA_TEST_HAS_HDF5)
+        std::size_t externalEvaluationCount_{};
+#endif
     };
 
     void checkCoupling(const fs::path& output, bool prescribedMotion)
@@ -214,6 +241,80 @@ namespace
         require(std::getline(wallLoadsCsv, firstLoad) && !firstLoad.empty(),
                 "The wall-load CSV did not contain a reaction record.");
     }
+
+#if defined(FUNDEMGAMMA_TEST_HAS_HDF5)
+    /// Checks exact published observations in original fluid and wall owner order.
+    void requireEqualResults(const SPHCouplingResult& actual, const SPHCouplingResult& expected)
+    {
+        require(actual.DEMEndpointTime == expected.DEMEndpointTime && actual.acceptedTime == expected.acceptedTime &&
+                    actual.positionCommitTime == expected.positionCommitTime,
+                "The coupled checkpoint changed the published phase clocks.");
+        require(actual.fluid.size() == expected.fluid.size(), "The coupled checkpoint changed fluid count.");
+        for (std::size_t row = 0; row < actual.fluid.size(); ++row)
+        {
+            const auto& a = actual.fluid[row];
+            const auto& b = expected.fluid[row];
+            require(a.originalId == b.originalId && a.position == b.position && a.velocity == b.velocity &&
+                        a.density == b.density && a.pressure == b.pressure,
+                    "The coupled checkpoint changed a published fluid row.");
+        }
+        require(actual.wallLoads.size() == expected.wallLoads.size(), "The coupled checkpoint changed wall loads.");
+        for (std::size_t owner = 0; owner < actual.wallLoads.size(); ++owner)
+        {
+            const auto& a = actual.wallLoads[owner];
+            const auto& b = expected.wallLoads[owner];
+            require(a.force == b.force && a.torque == b.torque && a.torqueCenter == b.torqueCenter &&
+                        a.sampleTime == b.sampleTime && a.wallMotionTime == b.wallMotionTime,
+                    "The coupled checkpoint changed a cached wall reaction.");
+        }
+    }
+
+    /// Compares a fresh loaded solver with uninterrupted execution across a prepared acoustic step.
+    void checkFastStart(const fs::path& output, bool prescribedMotion, std::size_t splitStep)
+    {
+        constexpr std::size_t totalSteps = 240;
+        const auto correction = prescribedMotion ? KernelCorrection::Linear : KernelCorrection::None;
+        CouplingProbe continuous(output / "continuous", prescribedMotion, 1, correction);
+        continuous.configure();
+        continuous.addSteps(totalSteps);
+        continuous.run();
+
+        CouplingProbe first(output / "first", prescribedMotion, 1, correction);
+        first.configure();
+        first.addSteps(splitStep);
+        first.run();
+        const auto checkpoint = output / "first" / "SPHDEM.fstart";
+        require(fs::is_regular_file(checkpoint), "The successful coupled run did not publish a checkpoint.");
+        require(first.result().acceptedTime < first.time(),
+                "The split endpoint did not exercise a carried acoustic phase.");
+
+        {
+            CouplingProbe restored(output / "restored", prescribedMotion, 1);
+            restored.configureResume(checkpoint, totalSteps - splitStep);
+            require(restored.stepIndex() == splitStep && restored.time() == first.time(),
+                    "The fresh solver did not load the saved DEM clock.");
+            restored.initialize();
+            require(restored.externalEvaluationCount() == 0, "Checkpoint initialization reevaluated the saved DEM loads.");
+            requireEqualResults(restored.result(), first.result());
+            restored.finalize();
+        }
+
+        CouplingProbe resumed(output / "resumed", prescribedMotion, 1);
+        resumed.configureResume(checkpoint, totalSteps - splitStep);
+        resumed.run();
+        require(resumed.externalEvaluationCount() == totalSteps - splitStep,
+                "The resumed run repeated or skipped a native load callback.");
+        const auto actualWall = resumed.appliedWallState();
+        const auto expectedWall = continuous.appliedWallState();
+        require(resumed.stepIndex() == totalSteps && resumed.time() == continuous.time() &&
+                    actualWall.position == expectedWall.position && actualWall.force == expectedWall.force &&
+                    actualWall.torque == expectedWall.torque,
+                "The restored DEM trajectory or wall reaction differs from the uninterrupted run.");
+        requireEqualResults(resumed.result(), continuous.result());
+        require(fs::is_regular_file(output / "resumed" / "SPHDEM.fstart"),
+                "A successful continuation did not publish its new coupled checkpoint.");
+    }
+#endif
 } // namespace
 
 int main()
@@ -224,6 +325,10 @@ int main()
         checkBoxWallNormals();
         checkCoupling("DEM-fixed", false);
         checkCoupling("DEM-moving", true);
+#if defined(FUNDEMGAMMA_TEST_HAS_HDF5)
+        checkFastStart("checkpoint-fixed", false, 1);
+        checkFastStart("checkpoint-moving", true, 23);
+#endif
     }
     catch (const std::exception& error)
     {

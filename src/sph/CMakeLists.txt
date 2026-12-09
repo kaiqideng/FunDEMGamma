@@ -93,12 +93,12 @@ add_library(FunDEMGamma::sphCoupling ALIAS FunDEMGamma_sphCoupling)
 target_sources(FunDEMGamma_sphCoupling PUBLIC
     FILE_SET public_headers TYPE HEADERS
     BASE_DIRS "${FUNDEMGAMMA_SOURCE_DIR}"
-    FILES SPHTypes.h SPHBackend.h solver/SPHDEMSolver.h)
+    FILES SPHTypes.h SPHBackend.h SPHFastStartData.h output/SPHFastStart.h solver/SPHDEMSolver.h)
 target_link_libraries(FunDEMGamma_sphCoupling
     PUBLIC FunDEMGamma::solver
     PRIVATE "$<LINK_ONLY:${sphinxsys_library}>")
 if(TARGET FunDEMGamma::output)
-    target_sources(FunDEMGamma_sphCoupling PRIVATE output/SPHAnimationScene.cpp)
+    target_sources(FunDEMGamma_sphCoupling PRIVATE output/SPHAnimationScene.cpp output/SPHFastStart.cpp)
     target_link_libraries(FunDEMGamma_sphCoupling PRIVATE FunDEMGamma::output)
     target_compile_definitions(FunDEMGamma_sphCoupling PRIVATE FUNDEMGAMMA_SPH_HAS_HDF5)
 endif()

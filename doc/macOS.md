@@ -32,8 +32,8 @@ git clone --branch SPHCoupling https://github.com/kaiqideng/FunDEMGamma.git
 cd FunDEMGamma
 ```
 
-Configure and build the tutorial. HDF5 enables the tutorial target and its
-animation and State output. OpenMP with
+Configure and build the tutorial. HDF5 enables the tutorial target, animation
+and the `DEM.fstart` archive. OpenMP with
 Apple Clang requires a separate runtime. This configuration disables OpenMP
 and runs DEM on one CPU thread.
 [Homebrew LLVM OpenMP runtime](https://formulae.brew.sh/formula/libomp)
@@ -120,8 +120,9 @@ mkdir -p "$sph_run"
 
 The square-column example runs 2,500 DEM steps with one SPHinXsys worker.
 It saves paired DEM and fluid frames at DEM times 0 and 0.05 s under
-`$sph_run/output/animation/` and wall forces and torques in
-`$sph_run/output/diagnostics/wall_loads.csv`. Use a separate run directory
+`$sph_run/output/animation/`, wall forces and torques in
+`$sph_run/output/diagnostics/wall_loads.csv`, and the final fast-start archive
+`$sph_run/output/SPHDEM.fstart`. Use a separate run directory
 to keep existing results.
 [Square-column settings](../src/sph/example/README.md)
 

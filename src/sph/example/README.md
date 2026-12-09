@@ -15,7 +15,7 @@ column*. The source project has SHA-256
 | Fluid density, sound speed and viscosity | `1000 kg/m³`, `24.26107994298687 m/s`, `0.001 Pa·s` |
 | Gravity | `(0, 0, −9.81) m/s²` |
 | DEM step and duration | `20 µs`, 150,000 steps, `3.0 s` |
-| State and animation output | Every 2,500 steps, or `0.05 s` |
+| Animation output | Every 2,500 steps, or `0.05 s` |
 
 The original FunDEM solver sampled walls within two smoothing lengths of each
 physical surface. This example represents that region as bounded LevelSet bands
@@ -45,4 +45,5 @@ directories to retain both results when comparing `none` and `linear`.
 
 Open `output/animation/coupling.pvsm` in ParaView. The wall-load log is
 `output/diagnostics/wall_loads.csv`, where LevelSet row 0 is the tank and
-row 1 is the fixed column.
+row 1 is the fixed column. With HDF5, the completed run also saves
+`output/SPHDEM.fstart`.

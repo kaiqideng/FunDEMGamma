@@ -28,12 +28,12 @@ See the [DEM guide](DEM.md) for a complete minimal case and
 | `setGravity(const Vec3& gravity)` | `gravity()` | Set gravity [m/s²]. The default is `(0, 0, −9.81)`. |
 | `setTimeStep(Real timeStep)` | `timeStep()` | Set a positive finite DEM time step [s]. The default is `1e-6` s. |
 | `addSteps(std::size_t stepCount)` | `stepIndex()`, `totalSteps()`, `time()` | Set the stopping step to the current step plus `stepCount`. A second call recomputes the stopping step from the current step. |
-| `setOutputDirectory(const std::string& directory)` | `outputDirectory()` | Set the HDF5 and animation output root. The default is `output/`. |
-| `setStateOutputIntervalSteps(std::size_t intervalSteps)` | `stateOutputIntervalSteps()` | Set the interval between DEM state snapshots in positive steps. |
+| `setOutputDirectory(const std::string& directory)` | `outputDirectory()` | Set the fast-start and animation output root. The default is `output/`. |
+| `loadFastStart(const std::filesystem::path& path)` | `stepIndex()`, `time()`, `timeStep()` | With HDF5, restore a model and its saved clock into a fresh solver. Set execution and output options for the new run, then schedule additional steps with `addSteps()`. |
 | `setAnimationOutputIntervalSteps(std::size_t intervalSteps)` | `animationOutputIntervalSteps()` | Set the interval between animation frames in positive steps. |
 | `setAnimationOutputFields(const AnimationOutputFields& extraFields)` | | Replace the selection of optional animation columns. |
 
-Both output intervals default to 1,000,000 steps. Execution and output
+The animation interval defaults to 1,000,000 steps. Execution and output
 settings lock when `initialize()` is first called. Periodic flags and
 enabled-axis bounds lock after the first successful initialization.
 [Configuration checks](../src/solver/DEMSolver.cpp)

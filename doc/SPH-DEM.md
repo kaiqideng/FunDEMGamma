@@ -92,8 +92,7 @@ Include `"sph/solver/SPHDEMSolver.h"`, derive your case class from
    geometry to create the SPH wall particles. For an infinite-mass wall
    with prescribed motion, call
    `bindLevelSetWall(row, true)`.
-5. Set `setAnimationOutputIntervalSteps(steps)` for both fluid and rigid frames,
-   and `setStateOutputIntervalSteps(steps)` for DEM snapshots. Enable
+5. Set `setAnimationOutputIntervalSteps(steps)` for both fluid and rigid frames. Enable
    `setWallLoadOutputEnabled(true)` if you need force and torque histories.
 
 In `main()`, construct your case, call `solver.configure()`, then call
@@ -107,7 +106,7 @@ reactions. The return value of `bindLevelSetWall(...)` indexes the reaction in
 | --- | --- |
 | `animation/coupling.pvsm` | ParaView scene for synchronized fluid and rigid playback |
 | `animation/frame_step_*.vtkhdf`, `animation/fluid/frame_step_*.vtkhdf` | Rigid geometry poses and fluid particle frames, indexed by DEM step |
-| `model/`, `state/` | DEM model definitions and state snapshots |
+| `SPHDEM.fstart` | Coupled fast-start archive saved when the run finishes |
 | `diagnostics/wall_loads.csv` | Optional SPH force and torque on each bound LevelSet body |
 
 In ParaView 6, choose **File → Load State** and select `output/animation/coupling.pvsm`
@@ -128,6 +127,12 @@ The default output root is `output/` in the run directory. Set
 HDF5 enabled, a new solver clears the selected output directory at its first
 initialization. Give each run a separate directory if you want to keep earlier
 results.
+
+To continue from `SPHDEM.fstart`, construct a fresh coupled case with the
+same application callbacks. Select CPU execution and an output directory,
+call `loadFastStart(path)`, then call `addSteps(n)` and `run()`. The archive
+restores the DEM model, the SPH state and the wall bindings. Use a new output
+directory to retain the source archive.
 
 The [solver header](../src/sph/solver/SPHDEMSolver.h) documents the public and protected
 interfaces. The [tests directory](../tests) contains the native fluid and

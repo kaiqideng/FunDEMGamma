@@ -1,6 +1,7 @@
 /// @file SPHBackend.h
 #pragma once
 
+#include "sph/SPHFastStartData.h"
 #include "sph/SPHTypes.h"
 
 #include <memory>
@@ -48,6 +49,15 @@ namespace fundem
 
         /// Borrows the last accepted observations.
         const SPHCouplingResult& result() const;
+
+        /// Captures healthy native state, including any prepared acoustic step.
+        void captureFastStart(SPHBackendFastStartData& data) const;
+
+        /// Validates checkpoint data without creating or modifying a native system.
+        static void validateFastStart(const SPHBackendFastStartData& data);
+
+        /// Restores a native checkpoint on a fresh backend without advancing its clocks.
+        void restoreFastStart(const SPHBackendFastStartData& data, int cpuThreadCount);
 
     private:
         friend class SPHDEMSolver;

@@ -29,7 +29,7 @@ set yrange [-0.25:9.6]
 set ytics 2
 set ylabel "Tip Z displacement (mm)"
 set key at graph 0.96,0.12 right bottom font "DejaVu Sans,14"
-plot ARG1 using 2:($3*1e3) with lines linestyle 1 title "Gamma State", \
+plot ARG1 using 2:($3*1e3) with lines linestyle 1 title "Gamma tip displacement", \
      ARG1 using 2:($5*1e3) with lines linestyle 2 title "Static beam reference"
 
 unset key
@@ -40,7 +40,7 @@ set format x "%g"
 set autoscale y
 set ytics autofreq
 set xlabel "Time (s)"
-set ylabel "State − reference (µm)"
+set ylabel "Displacement − reference (µm)"
 plot 0 with lines linestyle 3, \
      ARG1 using 2:(($3-$5)*1e6) with lines linestyle 1 linewidth 2.6
 

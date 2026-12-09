@@ -8,7 +8,7 @@
 #include "execution/sharedCore/periodicBoundary.h"
 #if defined(FUNDEMGAMMA_SOLVER_HAS_HDF5)
 #include "data/ParaViewOutput.h"
-#include "data/StateOutput.h"
+#include "data/FastStart.h"
 
 #include <exception>
 #include <iomanip>
@@ -350,19 +350,6 @@ namespace fundem
         outputDirectory_ = directory;
     }
 
-    void DEMSolver::setStateOutputIntervalSteps(std::size_t intervalSteps)
-    {
-        if (hasEnteredInitialization_)
-        {
-            throw std::logic_error("Output settings are locked after the first call to initialize().");
-        }
-        if (intervalSteps == 0)
-        {
-            throw std::invalid_argument("The state output interval must be positive.");
-        }
-        stateOutputIntervalSteps_ = intervalSteps;
-    }
-
     void DEMSolver::setAnimationOutputIntervalSteps(std::size_t intervalSteps)
     {
         if (hasEnteredInitialization_)
@@ -499,6 +486,7 @@ namespace fundem
         hasEnteredInitialization_ = true;
 #if defined(FUNDEMGAMMA_SOLVER_HAS_HDF5)
         const bool isFirstInitialization = initializationIndex_ == 0;
+        const bool restoringFastStart = isFirstInitialization && !fastStartInputPath_.empty();
 #endif
 
         try
@@ -559,22 +547,21 @@ namespace fundem
                     throw std::invalid_argument("The solver output directory must be below the filesystem root.");
                 }
                 std::filesystem::create_directories(outputDirectory);
+                const auto finalName = hasSPHFastStart() ? "SPHDEM.fstart" : "DEM.fstart";
                 for (const auto& entry : std::filesystem::directory_iterator(outputDirectory))
                 {
-                    std::filesystem::remove_all(entry.path());
+                    // Keep the last complete archive and any input archive inside this directory.
+                    const auto entryPath = std::filesystem::weakly_canonical(entry.path());
+                    const auto relativeInput = fastStartInputPath_.lexically_relative(entryPath);
+                    const bool containsInput = !relativeInput.empty() && *relativeInput.begin() != "..";
+                    if (entry.path().filename() != finalName && !containsInput)
+                    {
+                        std::filesystem::remove_all(entry.path());
+                    }
                 }
             }
 
             writeGeometryLibrary(outputDirectory / "animation" / "geometry.vtkhdf", geometries_);
-            std::ostringstream modelDirectoryName;
-            modelDirectoryName << "init_" << std::setfill('0') << std::setw(6) << (initializationIndex_ + 1)
-                               << "_step_" << std::setw(12) << stepIndex_;
-            writeModel(
-                outputDirectory / "model" / modelDirectoryName.str(),
-                particleMaterials_, bondMaterials_, linearContactMaterials_, levelSetContactMaterials_,
-                geometries_, spheres_, levelSetParticles_, sphereSphereInteractions_.bonds(),
-                sphereLevelSetInteractions_.bonds(), levelSetLevelSetInteractions_.bonds(),
-                minimumBoundary_, maximumBoundary_, gravity_, stepIndex_, time_, timeStep_, periodicAxes_);
 #endif
             initializationIndex_++;
             state_ = DEMSolverState::Stepping;
@@ -589,6 +576,13 @@ namespace fundem
         {
             return;
         }
+#if defined(FUNDEMGAMMA_SOLVER_HAS_HDF5)
+        if (restoringFastStart)
+        {
+            // The next velocity-Verlet half kick uses the accepted forces and torques from the file.
+            return;
+        }
+#endif
         initializeParticleLoads();
 
 #if defined(FUNDEMGAMMA_SOLVER_HAS_HDF5)
@@ -599,7 +593,6 @@ namespace fundem
 #if FUNDEMGAMMA_HAS_CUDA
                 download(cudaStreamPerThread);
 #endif
-                writeState(0);
                 writeAnimationFrame();
             }
             catch (...)
@@ -679,19 +672,13 @@ namespace fundem
             return;
         }
 
-#if defined(FUNDEMGAMMA_SOLVER_HAS_HDF5)
-        const std::size_t initializationStep = stepIndex_;
-#endif
         initialize();
 
         while (stepIndex_ < totalSteps_)
         {
             step();
 #if defined(FUNDEMGAMMA_SOLVER_HAS_HDF5)
-            const bool stateOutputDue = stepIndex_ % stateOutputIntervalSteps_ == 0;
-            const bool animationOutputDue = stepIndex_ % animationOutputIntervalSteps_ == 0;
-
-            if (!stateOutputDue && !animationOutputDue)
+            if (stepIndex_ % animationOutputIntervalSteps_ != 0)
             {
                 continue;
             }
@@ -702,14 +689,7 @@ namespace fundem
                 download(cudaStreamPerThread);
 #endif
 
-                if (stateOutputDue)
-                {
-                    writeState(initializationStep);
-                }
-                if (animationOutputDue)
-                {
-                    writeAnimationFrame();
-                }
+                writeAnimationFrame();
             }
             catch (...)
             {
@@ -732,10 +712,7 @@ namespace fundem
         }
 
         finalize();
-#if defined(FUNDEMGAMMA_SOLVER_HAS_HDF5)
-        writeAnimationScene(std::filesystem::path(outputDirectory_) / "animation", minimumBoundary_, maximumBoundary_,
-                            levelSetParticles_);
-#endif
+        writeFinalOutput();
     }
 
     void DEMSolver::step()
@@ -805,28 +782,87 @@ namespace fundem
         }
     }
 
-    void DEMSolver::writeState(std::size_t initializationStep)
+    void DEMSolver::loadFastStart(const std::filesystem::path& path)
     {
 #if defined(FUNDEMGAMMA_SOLVER_HAS_HDF5)
-        std::ostringstream stepDirectoryName;
-        stepDirectoryName << "step_" << std::setfill('0') << std::setw(12) << stepIndex_;
-        const auto stepDirectory = std::filesystem::path(outputDirectory_) / "state" / stepDirectoryName.str();
-        if (std::filesystem::exists(stepDirectory))
+        if (hasEnteredInitialization_ || !fastStartInputPath_.empty() ||
+            spheres_.size() || levelSetParticles_.size() || geometries_.size() || particleMaterials_.size() ||
+            bondMaterials_.size() || linearContactMaterials_.size() || levelSetContactMaterials_.size())
         {
-            return;
+            throw std::logic_error("Load a fast-start file into a fresh DEM solver before adding its model.");
         }
 
-        std::ostringstream modelDirectoryName;
-        modelDirectoryName << "init_" << std::setfill('0') << std::setw(6) << initializationIndex_
-                           << "_step_" << std::setw(12) << initializationStep;
-        const auto relativeModelDirectory = std::filesystem::path("model") / modelDirectoryName.str();
-        writeStateSnapshot(
-            stepDirectory, relativeModelDirectory, spheres_, levelSetParticles_,
-            sphereSphereInteractions_, sphereLevelSetInteractions_, levelSetLevelSetInteractions_,
-            stepIndex_, time_, timeStep_);
+        auto inputPath = std::filesystem::canonical(path);
+        FastStartData data;
+        readFastStartFile(data, inputPath, [this](const FastStartFile& file, const FastStartData& DEMData)
+        {
+            readFastStartExtension(file, DEMData);
+        }, hasSPHFastStart());
+
+        geometries_.swapHostRows(data.geometries);
+        particleMaterials_.replaceHostRows(std::move(data.particleMaterials));
+        bondMaterials_.replaceHostRows(std::move(data.bondMaterials));
+        linearContactMaterials_.replaceHostRows(std::move(data.linearContactMaterials));
+        levelSetContactMaterials_.replaceHostRows(std::move(data.levelSetContactMaterials));
+        spheres_.replaceHostRows(std::move(data.spheres));
+        levelSetParticles_.replaceHostRows(std::move(data.levelSetParticles));
+        sphereSphereInteractions_.bonds().replaceHostRows(std::move(data.sphereSphereBonds));
+        sphereLevelSetInteractions_.bonds().replaceHostRows(std::move(data.sphereLevelSetBonds));
+        levelSetLevelSetInteractions_.bonds().replaceHostRows(std::move(data.levelSetLevelSetBonds));
+
+        const auto installHistory = [](auto& interactions, auto& history)
+        {
+            interactions.contactHistoryRanges().replaceHostRows(std::move(history.ranges));
+            interactions.contactHistories().replaceHostRows(std::move(history.rows));
+        };
+        installHistory(sphereSphereInteractions_, data.sphereSphereHistory);
+        installHistory(sphereLevelSetInteractions_, data.sphereLevelSetHistory);
+        installHistory(levelSetLevelSetInteractions_, data.levelSetLevelSetHistory);
+
+        minimumBoundary_ = data.minimumBoundary;
+        maximumBoundary_ = data.maximumBoundary;
+        gravity_ = data.gravity;
+        periodicAxes_ = data.periodicAxes;
+        stepIndex_ = data.stepIndex;
+        totalSteps_ = data.stepIndex;
+        time_ = data.time;
+        timeStep_ = data.timeStep;
+        fastStartInputPath_.swap(inputPath);
 #else
-        (void)initializationStep;
-        throw std::logic_error("DEMSolver::writeState() requires HDF5 output support.");
+        (void)path;
+        throw std::logic_error("Fast-start reading requires HDF5 support.");
+#endif
+    }
+
+    bool DEMSolver::hasSPHFastStart() const noexcept
+    {
+        return false;
+    }
+
+    void DEMSolver::readFastStartExtension(const FastStartFile&, const FastStartData&)
+    {
+    }
+
+    void DEMSolver::writeFastStartExtension(const FastStartFile&) const
+    {
+    }
+
+    void DEMSolver::writeFinalOutput()
+    {
+#if defined(FUNDEMGAMMA_SOLVER_HAS_HDF5)
+        const bool containsSPH = hasSPHFastStart();
+        const auto outputDirectory = std::filesystem::path(outputDirectory_);
+        const auto archivePath = outputDirectory / (containsSPH ? "SPHDEM.fstart" : "DEM.fstart");
+        const FastStartOutput output{
+            geometries_, particleMaterials_, bondMaterials_, linearContactMaterials_, levelSetContactMaterials_,
+            spheres_, levelSetParticles_, sphereSphereInteractions_, sphereLevelSetInteractions_,
+            levelSetLevelSetInteractions_, minimumBoundary_, maximumBoundary_, gravity_, periodicAxes_,
+            stepIndex_, time_, timeStep_};
+        writeFastStartFile(archivePath, output, [this](const FastStartFile& file)
+        {
+            writeFastStartExtension(file);
+        }, containsSPH);
+        writeAnimationScene(outputDirectory / "animation", minimumBoundary_, maximumBoundary_, levelSetParticles_);
 #endif
     }
 

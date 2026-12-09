@@ -1,21 +1,17 @@
 /// @file bondCantilever.cpp
-#include "data/AnimationOutput.h"
 #include "solver/DEMSolver.h"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstddef>
-#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <limits>
-#include <sstream>
 #include <stdexcept>
 #include <string>
-#include <string_view>
+#include <vector>
 
 namespace
 {
@@ -34,7 +30,8 @@ namespace
     constexpr Real k_globalDampingCoefficient = 0.1;
     constexpr Real k_timeStep = 4.e-5;
     constexpr std::size_t k_stepCount = 250000;
-    constexpr std::size_t k_stateIntervalSteps = 125;
+    constexpr std::size_t k_tipSampleIntervalSteps = 125;
+    constexpr std::size_t k_tipSampleCount = 1 + k_stepCount / k_tipSampleIntervalSteps;
     constexpr Real k_sectionArea = k_pi * k_radius * k_radius;
     constexpr Real k_secondMomentOfArea = 0.25 * k_sectionArea * k_radius * k_radius;
     // The circular section and Young's modulus are both positive.
@@ -58,15 +55,15 @@ namespace
             setOutputDirectory(outputDirectory.string());
         }
 
-        /// Configures the beam, clamp, elastic bonds, and State cadence.
+        /// Configures the beam, clamp and elastic bonds.
         void configure() override
         {
             setExecutionCpu(1);
             setDomain({-k_radius, -k_radius, -k_radius}, {k_beamLength + k_radius, k_radius, k_radius});
             setGravity(Vec3::zero());
             setTimeStep(k_timeStep);
-            setStateOutputIntervalSteps(k_stateIntervalSteps);
             addSteps(k_stepCount);
+            tipSamples_.reserve(k_tipSampleCount);
 
             ParticleMaterial particleMaterial;
             particleMaterial.setDensity(k_density);
@@ -111,7 +108,57 @@ namespace
             }
         }
 
+        /// Writes the sampled tip displacement and checks the final static-beam error.
+        /// @param csvPath Destination for the displacement and force time series.
+        void writeTipDisplacementCsv(const std::filesystem::path& csvPath) const
+        {
+            if (tipSamples_.size() != k_tipSampleCount || tipSamples_.back().step != k_stepCount)
+            {
+                throw std::runtime_error("The cantilever did not record the full tip displacement series.");
+            }
+
+            std::ofstream csv(csvPath);
+            csv << "step,time_s,tip_displacement_z_m,applied_tip_force_z_N,beam_reference_z_m\n"
+                << std::setprecision(std::numeric_limits<Real>::max_digits10);
+
+            const Real initialTipZ = tipSamples_.front().positionZ;
+            Real maximumTipDisplacement = 0;
+            for (const auto& sample : tipSamples_)
+            {
+                const Real tipDisplacement = sample.positionZ - initialTipZ;
+                const Real tipForce = tipForceAtStep(sample.step);
+                maximumTipDisplacement = std::max(maximumTipDisplacement, tipDisplacement);
+                csv << sample.step << ',' << sample.time << ',' << tipDisplacement << ',' << tipForce << ','
+                    << k_tipCompliance * tipForce << '\n';
+            }
+            csv.close();
+            if (!csv)
+            {
+                throw std::runtime_error("Cannot write tip displacement CSV: " + csvPath.string());
+            }
+
+            const Real finalTipDisplacement = tipSamples_.back().positionZ - initialTipZ;
+            const Real referenceTipDisplacement = k_tipCompliance * k_maximumTipForce;
+            std::cout << std::setprecision(10)
+                      << "Tip displacement samples: " << tipSamples_.size() << '\n'
+                      << "Tip Z at 10 s [mm]: " << 1.e3 * finalTipDisplacement << '\n'
+                      << "Maximum sampled tip Z [mm]: " << 1.e3 * maximumTipDisplacement << '\n'
+                      << "Euler-Bernoulli reference [mm]: " << 1.e3 * referenceTipDisplacement << '\n';
+            if (std::abs(finalTipDisplacement - referenceTipDisplacement) > 0.02 * referenceTipDisplacement)
+            {
+                throw std::runtime_error("The final tip displacement differs from the static beam reference by over 2%.");
+            }
+        }
+
     private:
+        /// A scheduled observation of the free-end position.
+        struct TipSample
+        {
+            std::size_t step; ///< Global DEM step.
+            Real time; ///< DEM time [s].
+            Real positionZ; ///< World Z coordinate of the last sphere [m].
+        };
+
         /// Adds the ramped vertical load and damps each particle's resultant force and torque.
         void applyExternalLoadsCpu(
             const DEMParticleStatesHost<Sphere>& sphereStates,
@@ -121,6 +168,16 @@ namespace
             const LevelSetInteractionStorage&,
             std::size_t evaluationStep) override
         {
+            if (evaluationStep % k_tipSampleIntervalSteps == 0)
+            {
+                const auto tipZ = sphereStates[k_tipParticleIndex].position.z;
+                if (sphereStates[0].position != Vec3::zero() || !isFinite(tipZ))
+                {
+                    throw std::runtime_error("Invalid tip position or displaced clamp at step " +
+                                             std::to_string(evaluationStep));
+                }
+                tipSamples_.push_back({evaluationStep, time(), tipZ});
+            }
             sphereStates[k_tipParticleIndex].force.z += tipForceAtStep(evaluationStep);
             for (std::size_t particleIndex = 1; particleIndex < sphereStates.size; ++particleIndex)
             {
@@ -133,86 +190,12 @@ namespace
                 sphere.torque -= dampingTorque;
             }
         }
+
+        std::vector<TipSample> tipSamples_; ///< Observations recorded before each sampled second half-kick.
     };
-
-    /// Reads a single numeric attribute from a State file header.
-    void readStateAttribute(void* value, hid_t file, const char* name, hid_t valueType)
-    {
-        const outputDetail::Attribute attribute{H5Aopen(file, name, H5P_DEFAULT)};
-        const outputDetail::DataSpace shape{H5Aget_space(attribute.id())};
-        if (H5Sget_simple_extent_npoints(shape.id()) != 1 || H5Aread(attribute.id(), valueType, value) < 0)
-        {
-            throw std::runtime_error(std::string("Unable to read State attribute ") + name);
-        }
-    }
-
-    /// Extracts the free-end Z displacement and the static beam reference at every saved step.
-    void writeTipDisplacementCsv(const std::filesystem::path& stateDirectory,
-                                 const std::filesystem::path& csvPath)
-    {
-        std::ofstream csv(csvPath);
-        csv << "step,time_s,tip_displacement_z_m,applied_tip_force_z_N,beam_reference_z_m\n"
-            << std::setprecision(std::numeric_limits<Real>::max_digits10);
-
-        Real initialTipZ{0};
-        Real tipDisplacement{0};
-        Real maximumTipDisplacement{0};
-        for (std::size_t step = 0; step <= k_stepCount; step += k_stateIntervalSteps)
-        {
-            std::ostringstream stepDirectoryName;
-            stepDirectoryName << "step_" << std::setfill('0') << std::setw(12) << step;
-            const auto spheresPath = stateDirectory / stepDirectoryName.str() / "spheres.h5";
-            const outputDetail::File spheres{H5Fopen(spheresPath.string().c_str(), H5F_ACC_RDONLY, H5P_DEFAULT)};
-            const outputDetail::Dataset positionsDataset{H5Dopen2(spheres.id(), "position", H5P_DEFAULT)};
-            const outputDetail::DataSpace shape{H5Dget_space(positionsDataset.id())};
-            std::array<Real, 3 * k_particleCount> positions{};
-            if (H5Sget_simple_extent_npoints(shape.id()) != positions.size() ||
-                H5Dread(positionsDataset.id(), H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, positions.data()) < 0)
-            {
-                throw std::runtime_error("Cannot read the cantilever sphere positions.");
-            }
-
-            std::uint64_t savedStep{0};
-            Real savedTime{0};
-            readStateAttribute(&savedStep, spheres.id(), "step_index", H5T_NATIVE_UINT64);
-            readStateAttribute(&savedTime, spheres.id(), "time", H5T_NATIVE_DOUBLE);
-            const Real tipZ = positions[3 * k_tipParticleIndex + 2];
-            if (savedStep != step || !isFinite(savedTime) || std::abs(savedTime - step * k_timeStep) > 1.e-9 ||
-                positions[0] != 0 || positions[1] != 0 || positions[2] != 0 || !isFinite(tipZ))
-            {
-                throw std::runtime_error("Invalid State or displaced clamp at step " + std::to_string(step));
-            }
-
-            if (step == 0)
-            {
-                initialTipZ = tipZ;
-            }
-            tipDisplacement = tipZ - initialTipZ;
-            maximumTipDisplacement = std::max(maximumTipDisplacement, tipDisplacement);
-            const Real tipForce = tipForceAtStep(step);
-            csv << savedStep << ',' << savedTime << ',' << tipDisplacement << ',' << tipForce << ','
-                << k_tipCompliance * tipForce << '\n';
-        }
-        csv.close();
-        if (!csv)
-        {
-            throw std::runtime_error("Cannot write tip displacement CSV: " + csvPath.string());
-        }
-
-        const Real referenceTipDisplacement = k_tipCompliance * k_maximumTipForce;
-        std::cout << std::setprecision(10)
-                  << "State samples: " << 1 + k_stepCount / k_stateIntervalSteps << '\n'
-                  << "Tip Z at 10 s [mm]: " << 1.e3 * tipDisplacement << '\n'
-                  << "Maximum sampled tip Z [mm]: " << 1.e3 * maximumTipDisplacement << '\n'
-                  << "Euler-Bernoulli reference [mm]: " << 1.e3 * referenceTipDisplacement << '\n';
-        if (std::abs(tipDisplacement - referenceTipDisplacement) > 0.02 * referenceTipDisplacement)
-        {
-            throw std::runtime_error("The final tip displacement differs from the static beam reference by over 2%.");
-        }
-    }
 } // namespace
 
-/// Runs the beam or extracts the displacement curve from a saved State series.
+/// Runs the beam and writes the sampled displacement history beside its outputs.
 int main(int argc, char** argv)
 {
     try
@@ -222,15 +205,10 @@ int main(int argc, char** argv)
             BondCantilever solver(argv[1]);
             solver.configure();
             solver.run();
+            solver.writeTipDisplacementCsv(std::filesystem::path(argv[1]) / "tipDisplacement.csv");
             return 0;
         }
-        if (argc == 4 && std::string_view(argv[1]) == "--extract")
-        {
-            writeTipDisplacementCsv(argv[2], argv[3]);
-            return 0;
-        }
-        std::cerr << "Usage: bondCantilever OUTPUT_DIRECTORY\n"
-                  << "       bondCantilever --extract STATE_DIRECTORY CSV_PATH\n";
+        std::cerr << "Usage: bondCantilever OUTPUT_DIRECTORY\n";
     }
     catch (const std::exception& error)
     {

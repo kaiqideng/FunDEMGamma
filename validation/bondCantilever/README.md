@@ -11,7 +11,7 @@ Eleven spheres lie along X with 0.4 m center spacing. The center-to-center span 
 | Tip force | Linear ramp from 0 to +100 kN in Z over 0–1 s, then held to 10 s |
 | Global damping coefficient | 0.1 |
 | Time step and duration | 40 µs × 250,000 steps = 10 s |
-| State output cadence | Every 125 steps, including step 0 (5 ms) |
+| Tip displacement sampling | Every 125 steps, including step 0 (5 ms) |
 
 The density, loading direction, damping law and beam stiffness definitions follow the prior FunDEM fiber case. The time step follows the FunDEMBeta FiberTest. Sphere contact stiffness is set to zero. After the tip load is applied, the damping force is \( -0.1\,|\mathbf F|\,\hat{\mathbf v} \), with the corresponding torque term based on angular velocity.
 
@@ -28,13 +28,15 @@ case_bin=../.build/FunDEMGamma/wsl-debug/validation/bondCantilever/bondCantileve
 run_dir=$(mktemp -d /tmp/fundem-bond-cantilever.XXXXXX)
 
 "$case_bin" "$run_dir"
-"$case_bin" --extract "$run_dir/state" "$run_dir/tipDisplacement.csv"
 gnuplot -c validation/bondCantilever/plotTipDisplacement.gp \
   "$run_dir/tipDisplacement.csv" "$run_dir/tipDisplacement.png"
 ~~~
 
-The extraction command reads the saved step, time and sphere positions from `state/step_<step>/spheres.h5`. It checks the fixed center and compares the final displacement with the static reference.
+The solver samples the free-end position in the load callback and writes
+`tipDisplacement.csv` alongside the final `DEM.fstart`. The callback checks
+the fixed center, and the validation compares the final displacement with
+the static reference.
 
 ## Recorded result
 
-The CPU `DEMSolver` produced 2,001 State snapshots. The free-end displacement at 1 s was +8.518032 mm. The peak sampled displacement was +8.610080 mm at 1.010 s. At 10 s the displacement was +8.488224 mm, compared with +8.488264 mm for the static reference.
+The recorded CPU run sampled the free end 2,001 times. The displacement at 1 s was +8.518032 mm. The peak sampled displacement was +8.610080 mm at 1.010 s. At 10 s the displacement was +8.488224 mm, compared with +8.488264 mm for the static reference.

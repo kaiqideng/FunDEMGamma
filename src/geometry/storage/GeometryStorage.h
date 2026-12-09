@@ -61,6 +61,9 @@ namespace fundem
         /// @throws std::length_error if any packed table or grid exceeds the supported int count.
         int add(const GeometryInput& input);
 
+        /// Exchanges validated host geometry tables before a full device upload.
+        void swapHostRows(GeometryStorage& other) noexcept;
+
         /// Returns the number of stored geometries.
         std::size_t size() const;
 

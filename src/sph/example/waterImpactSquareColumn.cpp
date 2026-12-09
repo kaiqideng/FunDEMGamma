@@ -145,7 +145,6 @@ namespace
             setTimeStep(k_timeStep);
             setWallSampling({}, k_spacing);
             setAnimationOutputIntervalSteps(k_outputInterval);
-            setStateOutputIntervalSteps(k_outputInterval);
             setWallLoadOutputEnabled(true);
             addSteps(stepCount_);
 
