@@ -16,6 +16,7 @@ the CPU.
 | [DEM on Ubuntu and Windows WSL](doc/DEM.md) | Installation, CPU and CUDA builds, tutorials, and custom C++ cases |
 | [macOS](doc/macOS.md) | Apple Silicon and Intel setup, CPU builds, DEM and SPH–DEM examples, and ParaView |
 | [SPH–DEM quick start](doc/SPH-DEM.md) | SPHinXsys setup, LevelSet wall coupling, and fluid and rigid output |
+| [Configuration API](doc/Configuration.md) | Solver functions, model classes, setters, getters, and registration order |
 
 ## Cases and development
 

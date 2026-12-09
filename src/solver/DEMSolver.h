@@ -428,6 +428,8 @@ namespace fundem
         void download(cudaStream_t stream);
 #endif
 
+        /// Requires every positive level-set boundary sample to exceed all sphere radii.
+        void validateSphereRadiiAgainstLevelSetGridBoundaries() const;
         /// Validates the positive finite period of each enabled axis before building the grids.
         void validatePeriodicDomainLengths() const;
         /// Validates the contact search reach against each period after building the grids.

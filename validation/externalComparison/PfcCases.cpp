@@ -24,7 +24,7 @@ namespace fundem::validation
         constexpr Real k_poissonRatio = 0.33;
         constexpr Real k_wallSideLength = 2;
         constexpr Real k_wallBoundingRadius = 1.4142135623730951;
-        constexpr Real k_wallGridSpacing = 0.025;
+        constexpr Real k_wallGridSpacing = 0.03125;
         constexpr std::array<Real, 4> k_contactStiffness{50000, 0, 0, 0};
         constexpr std::array<Real, 4> k_contactDashpots{};
         constexpr std::array<Real, 3> k_contactFriction{};
@@ -37,7 +37,7 @@ namespace fundem::validation
         const int wallMaterial = solver.addParticleMaterial(
             k_youngModulus, k_poissonRatio, wallRestitution, k_density);
         levelset::PlaneWall plane(Vec3::unitZ(), k_wallSideLength);
-        // An 85^3 signed-distance grid with a centered origin at (-1.05, -1.05, -1.05).
+        // The first positive distance on a lateral grid face must exceed the drop-ball radius.
         plane.buildLevelsetGrid(k_wallGridSpacing, 2);
         solver.addWall("wall", plane, wallPosition, {}, {}, {}, wallMaterial);
 

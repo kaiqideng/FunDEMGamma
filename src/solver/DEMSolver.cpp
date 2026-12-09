@@ -25,6 +25,7 @@
 #include <cstddef>
 #include <limits>
 #include <stdexcept>
+#include <string>
 
 namespace fundem
 {
@@ -384,6 +385,71 @@ namespace fundem
         animationOutputFields_ = AnimationOutputFields{extraFields};
     }
 
+    void DEMSolver::validateSphereRadiiAgainstLevelSetGridBoundaries() const
+    {
+        const std::size_t sphereCount = spheres_.size();
+        const std::size_t geometryCount = geometries_.size();
+        if (sphereCount == 0 || geometryCount == 0)
+        {
+            return;
+        }
+
+        Real maximumSphereRadius = 0;
+        for (std::size_t sphereIndex = 0; sphereIndex < sphereCount; ++sphereIndex)
+        {
+            maximumSphereRadius = std::max(maximumSphereRadius, spheres_.host(sphereIndex).radius());
+        }
+
+        for (std::size_t geometryIndex = 0; geometryIndex < geometryCount; ++geometryIndex)
+        {
+            const auto& counts = geometries_.geometry(geometryIndex).gridNodeCountsPerAxis();
+            const auto* signedDistances = geometries_.signedDistanceData(geometryIndex);
+            const int rowStride = counts[0];
+            const int planeStride = rowStride * counts[1];
+            const int lastX = counts[0] - 1;
+            const int lastY = counts[1] - 1;
+            const int lastZ = counts[2] - 1;
+            Real minimumPositiveBoundaryDistance = std::numeric_limits<Real>::infinity();
+            const auto includeBoundarySample = [&](int nodeIndex)
+            {
+                const Real distance = signedDistances[nodeIndex].value();
+                if (distance > 0)
+                {
+                    minimumPositiveBoundaryDistance = std::min(minimumPositiveBoundaryDistance, distance);
+                }
+            };
+
+            for (int z = 0; z <= lastZ; ++z)
+            {
+                for (int y = 0; y <= lastY; ++y)
+                {
+                    const int firstNode = z * planeStride + y * rowStride;
+                    if (z == 0 || z == lastZ || y == 0 || y == lastY)
+                    {
+                        for (int x = 0; x <= lastX; ++x)
+                        {
+                            includeBoundarySample(firstNode + x);
+                        }
+                    }
+                    else
+                    {
+                        includeBoundarySample(firstNode);
+                        includeBoundarySample(firstNode + lastX);
+                    }
+                }
+            }
+
+            if (maximumSphereRadius >= minimumPositiveBoundaryDistance)
+            {
+                throw std::invalid_argument(
+                    "Maximum sphere radius must be less than every positive grid boundary signed distance for "
+                    "level-set geometry " + std::to_string(geometryIndex) + " (radius " +
+                    std::to_string(maximumSphereRadius) + " m, minimum positive boundary distance " +
+                    std::to_string(minimumPositiveBoundaryDistance) + " m).");
+            }
+        }
+    }
+
     void DEMSolver::validatePeriodicDomainLengths() const
     {
         if (!hasPeriodicAxes(periodicAxes_))
@@ -437,6 +503,7 @@ namespace fundem
 
         try
         {
+            validateSphereRadiiAgainstLevelSetGridBoundaries();
             validatePeriodicDomainLengths();
             linearContactMaterials_.ensureParticleMaterialCount(particleMaterials_.size());
             levelSetContactMaterials_.ensureParticleMaterialCount(particleMaterials_.size());

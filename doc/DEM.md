@@ -229,6 +229,9 @@ from `fundem::DEMSolver`, and override `configure()`. In `main()`, create the
 case, call `configure()`, and then call `run()`. The solver initializes,
 advances, and finalizes the run.
 
+See the [Configuration API](Configuration.md) for the full list of model
+classes, setters, getters, and registration order.
+
 ### Solver settings in configure()
 
 | What you configure | Calls on the derived solver |

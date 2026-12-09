@@ -141,12 +141,12 @@ namespace
             addSphere({0.19, 0.08, 0.02}, 0.25, {0, 0.5, 0});
 
             levelset::BoxWall wall({0.5, 0.6, 0.6});
-            wall.buildLevelsetGrid(0.0625, 4);
+            wall.buildLevelsetGrid(0.0625, 5);
             const int wallId = add(wall);
             addLevelSet({-0.2, 0, -0.02}, wallId, {});
             levelset::BoxParticle box({0.4, 0.42, 0.38});
             box.setTargetSurfaceSpacing(0.1);
-            box.buildLevelsetGrid(0.0625, 4);
+            box.buildLevelsetGrid(0.0625, 5);
             const int boxId = add(box);
             addLevelSet({0.19, 4.115, 0.035}, boxId, {0, 0.2, 0});
             addLevelSet({-0.2, 4, -0.02}, wallId, {});

@@ -52,6 +52,9 @@ kernel correction.
 
 ## 3. Set up your own coupled case
 
+See the [Configuration API](Configuration.md#sph-and-dem-coupling) for
+coupled solver methods and fluid input fields.
+
 If your case lives in a separate CMake project, add the FunDEMGamma source
 tree and link your executable to the coupling target. Configure that project
 with the CPU and SPHinXsys options from step 1.

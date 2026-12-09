@@ -464,6 +464,46 @@ namespace
         solver.setAnimationOutputIntervalSteps(3);
     }
 
+    /// Checks strict radius clearance using a face node and a smaller interior distance.
+    void checkLevelSetGridBoundaryClearance(const fs::path& root)
+    {
+        for (const Real boundaryDistance : {-k_sphereRadius, Real{0}, 0.5 * k_sphereRadius,
+                                           k_sphereRadius, 2 * k_sphereRadius})
+        {
+            const auto output = root / std::to_string(boundaryDistance);
+            DEMSolverProbe solver(output);
+            solver.configure();
+
+            GeometryInput geometry;
+            geometry.setGrid({-1, -1, -1}, {3, 3, 3}, 1);
+            std::vector<SignedDistance> distances(27);
+            distances[4].setValue(boundaryDistance);
+            distances[13].setValue(0.25 * k_sphereRadius);
+            geometry.setSignedDistances(std::move(distances));
+            solver.add(geometry);
+
+            bool rejected = false;
+            try
+            {
+                solver.initialize();
+                solver.finalize();
+            }
+            catch (const std::invalid_argument& error)
+            {
+                rejected = std::string_view(error.what()).find("positive grid boundary signed distance") !=
+                           std::string_view::npos;
+                require(rejected, "Unexpected error in the level-set grid boundary test.");
+            }
+            const bool expectRejection = boundaryDistance > 0 && boundaryDistance <= k_sphereRadius;
+            require(rejected == expectRejection, "The positive boundary distance must strictly exceed the sphere radius.");
+            if (expectRejection)
+            {
+                require(solver.state() == DEMSolverState::Configurating && !fs::exists(output),
+                        "An invalid boundary distance must fail before initializing output.");
+            }
+        }
+    }
+
     /// A newly added contact must contribute the first half-kick on the next run.
     void checkNewModelForces(const fs::path& root)
     {
@@ -928,7 +968,7 @@ namespace
         require(fs::remove(animation / "animation.pvsm"), "Could not remove the existing scene before continuation.");
         solver.addSphere(3);
         levelset::PlaneWall plane(Vec3::unitZ(), 1);
-        plane.buildLevelsetGrid(Real{0.5});
+        plane.buildLevelsetGrid(Real{1.25});
         solver.add(plane);
         solver.addSteps(1);
         solver.run();
@@ -1096,6 +1136,7 @@ int main(int argc, char** argv)
             require(rejected, "A CPU-only DEMSolver must reject CUDA execution modes.");
         }
 #endif
+        checkLevelSetGridBoundaryClearance(temporary.path / "boundary_clearance");
         checkNewModelForces(temporary.path / "new_model");
         checkCouplingLoads(temporary.path / "coupling_loads", DEMExecutionMode::Cpu);
         checkBondMaterial(temporary.path / "bond_material");
