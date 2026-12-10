@@ -25,7 +25,7 @@ interactions use the SPHinXsys backend.
 
 ## Build and run
 
-Configure the Gamma build with the [pinned SPHinXsys source](../../../doc/SPH-DEM.md) and
+Configure the Gamma build with the [pinned SPHinXsys source](../../doc/SPH-DEM.md) and
 `FUNDEMGAMMA_BUILD_EXAMPLES=ON`. Enable HDF5 to write the fluid and rigid
 visualization.
 
@@ -33,7 +33,7 @@ visualization.
 cmake --build /path/to/build --target sphWaterImpactSquareColumn
 mkdir -p square-column-run
 cd square-column-run
-/path/to/build/src/sph/example/sphWaterImpactSquareColumn
+/path/to/build/sph/example/sphWaterImpactSquareColumn
 ```
 
 The executable accepts optional positional arguments `[steps] [cpuThreads]
@@ -77,7 +77,7 @@ Each cube has its own pose, contact history and fluid reaction.
 cmake --build /path/to/build --target sphWaterImpactStackedBoxes
 mkdir -p three-box-run
 cd three-box-run
-/path/to/build/src/sph/example/sphWaterImpactStackedBoxes
+/path/to/build/sph/example/sphWaterImpactStackedBoxes
 ~~~
 
 The executable accepts optional step and CPU thread counts. For example,

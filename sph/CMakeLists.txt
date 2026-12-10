@@ -79,6 +79,7 @@ if(FUNDEMGAMMA_SPHINXSYS_BUILD_DIR)
 endif()
 
 add_library(FunDEMGamma_sphBackend OBJECT SPHBackend.cpp)
+target_include_directories(FunDEMGamma_sphBackend PRIVATE "${PROJECT_SOURCE_DIR}")
 target_link_libraries(FunDEMGamma_sphBackend PRIVATE FunDEMGamma::math ${sphinxsys_library})
 
 add_library(FunDEMGamma_sphCoupling STATIC
@@ -92,7 +93,7 @@ add_library(FunDEMGamma::sphCoupling ALIAS FunDEMGamma_sphCoupling)
 
 target_sources(FunDEMGamma_sphCoupling PUBLIC
     FILE_SET public_headers TYPE HEADERS
-    BASE_DIRS "${FUNDEMGAMMA_SOURCE_DIR}"
+    BASE_DIRS "${PROJECT_SOURCE_DIR}"
     FILES SPHTypes.h SPHBackend.h SPHFastStartData.h output/SPHFastStart.h solver/SPHDEMSolver.h)
 target_link_libraries(FunDEMGamma_sphCoupling
     PUBLIC FunDEMGamma::solver

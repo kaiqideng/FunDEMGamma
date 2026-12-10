@@ -32,6 +32,7 @@ endif()
 set(FUNDEMGAMMA_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src")
 
 add_subdirectory(src)
+add_subdirectory(sph)
 
 add_library(FunDEMGamma INTERFACE)
 add_library(FunDEMGamma::FunDEMGamma ALIAS FunDEMGamma)

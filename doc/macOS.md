@@ -115,7 +115,7 @@ cmake --build "$sph_build" --target sphWaterImpactSquareColumn --parallel 4
 
 sph_run="$sph_build/square-column-run"
 mkdir -p "$sph_run"
-(cd "$sph_run" && "$sph_build/src/sph/example/sphWaterImpactSquareColumn" 2500 1)
+(cd "$sph_run" && "$sph_build/sph/example/sphWaterImpactSquareColumn" 2500 1)
 ```
 
 The square-column example runs 2,500 DEM steps with one SPHinXsys worker.
@@ -124,7 +124,7 @@ It saves paired DEM and fluid frames at DEM times 0 and 0.05 s under
 `$sph_run/output/diagnostics/wall_loads.csv`, and the final fast-start archive
 `$sph_run/output/SPHDEM.fstart`. Use a separate run directory
 to keep existing results.
-[Square-column settings](../src/sph/example/README.md)
+[Square-column settings](../sph/example/README.md)
 
 ## 4. View the results
 

@@ -22,7 +22,7 @@ the CPU.
 
 - [Sphere rebound](tutorial/sphereBounce/README.md) and
   [Gömböc drop](tutorial/gombocDrop/README.md)
-- [Water impact on a square column](src/sph/example/README.md)
+- [Water impact on a square column](sph/example/README.md)
 - [Bonded cantilever](validation/bondCantilever/README.md) and
   [LAMMPS and PFC comparisons](validation/externalComparison/README.md)
 - [Solver design and code style](DESIGN.md)

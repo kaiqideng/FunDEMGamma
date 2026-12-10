@@ -2,7 +2,7 @@
 
 Implement `configure()` in a class derived from
 [`fundem::DEMSolver`](../src/solver/DEMSolver.h) or
-[`fundem::SPHDEMSolver`](../src/sph/solver/SPHDEMSolver.h). From `main()`,
+[`fundem::SPHDEMSolver`](../sph/solver/SPHDEMSolver.h). From `main()`,
 construct the case, call `solver.configure()`, then call `solver.run()`.
 Use SI units. Positions, linear and angular velocities, and applied loads
 are in world coordinates unless a row explicitly says otherwise.
@@ -470,7 +470,7 @@ setAnimationOutputFields(fields);
 one 3D fluid body and CPU execution. Set shared gravity, add the fluid
 configuration and initial particles, and register each LevelSet wall owner
 before initialization.
-[SPH–DEM guide](SPH-DEM.md) · [SPHDEMSolver.h](../src/sph/solver/SPHDEMSolver.h)
+[SPH–DEM guide](SPH-DEM.md) · [SPHDEMSolver.h](../sph/solver/SPHDEMSolver.h)
 
 | Setter or action | Use |
 | --- | --- |
@@ -485,7 +485,7 @@ before initialization.
 
 The SPH inputs are aggregate types with public fields. Assign or read the
 fields directly.
-[SPHTypes.h](../src/sph/SPHTypes.h)
+[SPHTypes.h](../sph/SPHTypes.h)
 
 | Type | Fields | Constraints and units |
 | --- | --- | --- |

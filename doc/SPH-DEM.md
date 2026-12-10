@@ -40,12 +40,12 @@ From the same shell, launch the example in a dedicated case directory.
 run_dir="$PWD/../square-column-run"
 mkdir -p "$run_dir"
 cd "$run_dir"
-"$build_dir/src/sph/example/sphWaterImpactSquareColumn" 2500 8
+"$build_dir/sph/example/sphWaterImpactSquareColumn" 2500 8
 ```
 
 The arguments select 2,500 DEM steps and eight CPU threads. With HDF5, this
 short run writes paired fluid and rigid frames at `0` and `0.05 s`. Run the
-executable without arguments for the full `3 s` case. The [case README](../src/sph/example/README.md)
+executable without arguments for the full `3 s` case. The [case README](../sph/example/README.md)
 lists its physical parameters. An optional third argument selects kernel
 correction. Use `none` for the default or `linear` to enable SPHinXsys linear
 kernel correction.
@@ -68,7 +68,7 @@ target_link_libraries(myCoupledCase PRIVATE FunDEMGamma::sphCoupling)
 
 Include `"sph/solver/SPHDEMSolver.h"`, derive your case class from
 `fundem::SPHDEMSolver`, and override `configure()`. Follow the setup in the
-[complete square-column source](../src/sph/example/waterImpactSquareColumn.cpp).
+[complete square-column source](../sph/example/waterImpactSquareColumn.cpp).
 
 1. Select `setExecutionCpu(threads)`. Set the DEM domain, gravity, and time step
    with `setDomain(minimum, maximum)`, `setGravity(gravity)`, and
@@ -134,6 +134,6 @@ call `loadFastStart(path)`, then call `addSteps(n)` and `run()`. The archive
 restores the DEM model, the SPH state and the wall bindings. Use a new output
 directory to retain the source archive.
 
-The [solver header](../src/sph/solver/SPHDEMSolver.h) documents the public and protected
+The [solver header](../sph/solver/SPHDEMSolver.h) documents the public and protected
 interfaces. The [tests directory](../tests) contains the native fluid and
 coupling regressions.
