@@ -102,7 +102,7 @@ namespace fundem
         sortedParticles_.upload(stream);
         for (int gridLevelIndex = 0; gridLevelIndex < gridLevelCount_; ++gridLevelIndex)
         {
-            gridLevels_[gridLevelIndex].cellRowEnd = hostCellRowEnd(gridLevelIndex);
+            gridLevels_[gridLevelIndex].cellRowEnd = cellRowEndHost(gridLevelIndex);
         }
         particleIndicesByGridLevel_.upload(stream);
     }
@@ -193,7 +193,7 @@ namespace fundem
         return selectedGridLevel.cellRowEnd - selectedGridLevel.cellRowBegin;
     }
 
-    int SpatialGridStorage::hostCellRowEnd(int gridLevelIndex) const
+    int SpatialGridStorage::cellRowEndHost(int gridLevelIndex) const
     {
         const auto& gridLevel = this->gridLevel(gridLevelIndex);
         if (gridLevel.sortedParticleRowBegin == gridLevel.sortedParticleRowEnd)
@@ -328,9 +328,9 @@ namespace fundem
         }
         std::vector<GridCell> cellRows(particleCount);
         std::vector<SortedGridParticle> gridLevelParticles = sortedGridParticles;
-        cells_.replaceHostRows(std::move(cellRows));
-        sortedParticles_.replaceHostRows(std::move(sortedGridParticles));
-        particleIndicesByGridLevel_.replaceHostRows(std::move(gridLevelParticles));
+        cells_.replaceRowsHost(std::move(cellRows));
+        sortedParticles_.replaceRowsHost(std::move(sortedGridParticles));
+        particleIndicesByGridLevel_.replaceRowsHost(std::move(gridLevelParticles));
         minimumBoundary_ = minimumBoundary;
         maximumBoundary_ = expandedMaximumBoundary;
         std::copy_n(gridLevels, k_maximumGridLevelCount, gridLevels_);

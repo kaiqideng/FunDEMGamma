@@ -59,8 +59,8 @@ namespace fundem
         using DEMSolver::setExecutionGpu;
         using DEMSolver::setExecutionHybrid;
 
-        /// Identifies the coupled checkpoint format.
-        bool hasSPHFastStart() const noexcept override;
+        /// Identifies the SPH extension in a fast-start archive.
+        std::string_view fastStartExtensionKind() const noexcept override;
 
         /// Stages and validates the SPH checkpoint before the base solver commits its DEM model.
         void readFastStartExtension(const FastStartFile& file, const FastStartData& DEMData) override;

@@ -31,15 +31,12 @@ namespace fundem
         /// Each table must have an initialized device layout.
         void download(cudaStream_t stream);
 
-        /// Reads the scanned contact total and grows the device contact rows if needed.
+        /// Reads and saves the scanned contact total and grows the device contact rows if needed.
         /// Reacquire the contact view before launching the fill kernel. Host contact rows grow on download.
         int downloadContactCount(cudaStream_t stream);
 
-        /// Snapshots the active device contacts and their owner range ends after spring updates on the given stream.
+        /// Snapshots device contacts and owner range ends using the count saved during upload or search.
         void captureContactHistory(cudaStream_t stream);
-
-        /// Copies the device history using the active contact count returned by this batch's current search.
-        void captureContactHistory(std::size_t activeContactCount, cudaStream_t stream);
 #endif
 
         // Operations without a stream
@@ -89,7 +86,9 @@ namespace fundem
     private:
 #if FUNDEMGAMMA_HAS_CUDA
         /// Reads only the final scanned offset, leaving both the contact buffer and host ranges untouched.
-        int readDeviceContactCount(cudaStream_t stream) const;
+        int readContactCountDevice(cudaStream_t stream) const;
+
+        int contactCountDevice_{0}; ///< Active contact count of the current device ranges.
 #endif
 
         NeighborRangeStorage contactRanges_; ///< Current contact ranges indexed by master sphere.

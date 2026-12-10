@@ -21,13 +21,13 @@
 
 namespace fundem
 {
-    std::array<int, SpatialGridStorage::k_maximumGridLevelCount> hostCellRowEndsByGridLevel(
+    std::array<int, SpatialGridStorage::k_maximumGridLevelCount> cellRowEndsByGridLevelHost(
         const SpatialGridStorage& grid)
     {
         std::array<int, SpatialGridStorage::k_maximumGridLevelCount> cellRowEndsByGridLevel{};
         for (int gridLevelIndex = 0; gridLevelIndex < grid.gridLevelCount(); ++gridLevelIndex)
         {
-            cellRowEndsByGridLevel[gridLevelIndex] = grid.hostCellRowEnd(gridLevelIndex);
+            cellRowEndsByGridLevel[gridLevelIndex] = grid.cellRowEndHost(gridLevelIndex);
         }
         return cellRowEndsByGridLevel;
     }
@@ -114,7 +114,7 @@ namespace fundem
             int searchBlockCount)
         {
             std::vector<t_row> mergedRows;
-            if (searchBlockCount > 1 && static_cast<std::size_t>(totalRowCount) > destination.hostCapacity())
+            if (searchBlockCount > 1 && static_cast<std::size_t>(totalRowCount) > destination.capacityHost())
             {
                 mergedRows.reserve(totalRowCount);
             }
@@ -135,18 +135,18 @@ namespace fundem
             static_assert(std::is_nothrow_move_constructible_v<t_row> && std::is_nothrow_move_assignable_v<t_row>);
             if (rowsByBlock.size() == 1)
             {
-                destination.swapHostRows(rowsByBlock.front());
+                destination.swapRowsHost(rowsByBlock.front());
                 return;
             }
             if (mergedRows.capacity() == 0)
             {
-                destination.swapHostRows(mergedRows);
+                destination.swapRowsHost(mergedRows);
                 mergedRows.clear();
             }
             else
             {
                 // A larger buffer is ready. Release the old table before touching the new pages.
-                destination.replaceHostRows({});
+                destination.replaceRowsHost({});
             }
             for (auto& blockRows : rowsByBlock)
             {
@@ -155,7 +155,7 @@ namespace fundem
                     std::make_move_iterator(blockRows.begin()), std::make_move_iterator(blockRows.end()));
                 std::vector<t_row>().swap(blockRows);
             }
-            destination.swapHostRows(mergedRows);
+            destination.swapRowsHost(mergedRows);
         }
 
         /// Looks up the contact in its owner range and restores its previous spring state on a match.
@@ -457,7 +457,7 @@ namespace fundem
             const int totalContactCount = NeighborRange::computeEndOffsets(sphereContactRanges);
             auto mergedContacts = prepareMergeBuffer(interactions.contacts(), totalContactCount, searchBlockCount);
             publishSearchBlocks(interactions.contacts(), contactsByBlock, mergedContacts);
-            interactions.contactRanges().replaceHostRows(std::move(sphereContactRanges));
+            interactions.contactRanges().replaceRowsHost(std::move(sphereContactRanges));
             return totalContactCount;
         }
     } // namespace
@@ -467,7 +467,7 @@ namespace fundem
         const SphereStorage& spheres,
         const SpatialGridStorage& sphereGrid)
     {
-        const auto cellRowEndsByGridLevel = hostCellRowEndsByGridLevel(sphereGrid);
+        const auto cellRowEndsByGridLevel = cellRowEndsByGridLevelHost(sphereGrid);
         return launchSearchSphereContacts(
             interactions,
             [&](std::vector<SphereRelatedContact>& blockContacts, int masterParticleIndex)
@@ -487,7 +487,7 @@ namespace fundem
         const Vec3& domainLength,
         const FixedArray<bool, 3>& periodicAxes)
     {
-        const auto cellRowEndsByGridLevel = hostCellRowEndsByGridLevel(sphereGrid);
+        const auto cellRowEndsByGridLevel = cellRowEndsByGridLevelHost(sphereGrid);
         return launchSearchSphereContacts(
             interactions,
             [&](std::vector<SphereRelatedContact>& blockContacts, int masterParticleIndex)
@@ -507,7 +507,7 @@ namespace fundem
         const GeometryStorage& geometries,
         const SpatialGridStorage& levelSetGrid)
     {
-        const auto cellRowEndsByGridLevel = hostCellRowEndsByGridLevel(levelSetGrid);
+        const auto cellRowEndsByGridLevel = cellRowEndsByGridLevelHost(levelSetGrid);
         return launchSearchSphereContacts(
             interactions,
             [&](std::vector<SphereRelatedContact>& blockContacts, int masterParticleIndex)
@@ -531,7 +531,7 @@ namespace fundem
         const Vec3& domainLength,
         const FixedArray<bool, 3>& periodicAxes)
     {
-        const auto cellRowEndsByGridLevel = hostCellRowEndsByGridLevel(levelSetGrid);
+        const auto cellRowEndsByGridLevel = cellRowEndsByGridLevelHost(levelSetGrid);
         return launchSearchSphereContacts(
             interactions,
             [&](std::vector<SphereRelatedContact>& blockContacts, int masterParticleIndex)
@@ -664,7 +664,7 @@ namespace fundem
         std::vector<NeighborRange> particleNeighborRanges(levelSetParticleCount);
         std::vector<NeighborRange> nodeContactRanges(globalSurfaceNodeCount);
 
-        const auto cellRowEndsByGridLevel = hostCellRowEndsByGridLevel(levelSetGrid);
+        const auto cellRowEndsByGridLevel = cellRowEndsByGridLevelHost(levelSetGrid);
 
         // The host mapping groups each owner's nodes contiguously in original particle order.
         std::vector<std::size_t> surfaceNodeOffsetsByParticle(levelSetParticles.size() + 1);
@@ -753,8 +753,8 @@ namespace fundem
         auto mergedContacts = prepareMergeBuffer(interactions.contacts(), totalContactCount, searchBlockCount);
         publishSearchBlocks(interactions.particleNeighbors(), particleNeighborsByBlock, mergedNeighbors);
         publishSearchBlocks(interactions.contacts(), contactsByBlock, mergedContacts);
-        interactions.particleNeighborRanges().replaceHostRows(std::move(particleNeighborRanges));
-        interactions.nodeContactRanges().replaceHostRows(std::move(nodeContactRanges));
+        interactions.particleNeighborRanges().replaceRowsHost(std::move(particleNeighborRanges));
+        interactions.nodeContactRanges().replaceRowsHost(std::move(nodeContactRanges));
         return totalContactCount;
     }
 

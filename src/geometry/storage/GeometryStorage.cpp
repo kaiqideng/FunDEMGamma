@@ -247,15 +247,15 @@ namespace fundem
         return static_cast<int>(geometries_.add(storedGeometry));
     }
 
-    void GeometryStorage::swapHostRows(GeometryStorage& other) noexcept
+    void GeometryStorage::swapRowsHost(GeometryStorage& other) noexcept
     {
         const auto exchange = [](auto& first, auto& second)
         {
             using Row = std::decay_t<decltype(first.host(0))>;
             std::vector<Row> rows;
-            first.swapHostRows(rows);
-            second.swapHostRows(rows);
-            first.swapHostRows(rows);
+            first.swapRowsHost(rows);
+            second.swapRowsHost(rows);
+            first.swapRowsHost(rows);
         };
         exchange(geometries_, other.geometries_);
         exchange(signedDistances_, other.signedDistances_);

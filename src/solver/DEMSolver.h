@@ -27,6 +27,7 @@
 #include <filesystem>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <type_traits>
 
 namespace fundem
@@ -412,8 +413,8 @@ namespace fundem
             cudaStream_t stream);
 #endif
 
-        /// Selects the coupled checkpoint layout for a derived SPH–DEM solver.
-        virtual bool hasSPHFastStart() const noexcept;
+        /// Returns the fast-start extension kind, or an empty view for a standalone DEM solver.
+        virtual std::string_view fastStartExtensionKind() const noexcept;
         /// Reads a derived solver extension after the base model has passed file validation.
         virtual void readFastStartExtension(const FastStartFile& file, const FastStartData& DEMData);
         /// Writes the derived solver extension into the same unpublished checkpoint.
@@ -449,12 +450,12 @@ namespace fundem
         void updateParticleGridCellMappingsHybrid(cudaStream_t stream);
 #endif
 
-        /// Updates host interaction loads, applies external loads and saves contact history.
+        /// Captures host contact history before rebuilding the contacts and updating particle loads.
         void updateParticleLoadsCpu(Real historyTimeStep);
 #if FUNDEMGAMMA_HAS_CUDA
-        /// Updates device interaction loads, applies external loads and saves contact history on the stream.
+        /// Captures device contact history before searching and updating particle loads on the stream.
         void updateParticleLoadsGpu(Real historyTimeStep, cudaStream_t stream);
-        /// Updates hybrid interaction loads, applies external loads on both backends and saves contact history.
+        /// Captures hybrid contact history before searching and updating particle loads on both backends.
         void updateParticleLoadsHybrid(Real historyTimeStep, cudaStream_t stream);
 #endif
 
@@ -478,8 +479,8 @@ namespace fundem
 
         SphereStorage spheres_;
         LevelSetParticleStorage levelSetParticles_;
-        SpatialGridStorage sphereGrid_;
-        SpatialGridStorage levelSetGrid_;
+        SpatialGridStorage sphereSpatialGrid_;
+        SpatialGridStorage levelSetParticleSpatialGrid_;
         SphereRelatedInteractionStorage sphereSphereInteractions_;
         SphereRelatedInteractionStorage sphereLevelSetInteractions_;
         LevelSetInteractionStorage levelSetLevelSetInteractions_;
@@ -500,6 +501,7 @@ namespace fundem
         std::size_t animationOutputIntervalSteps_{1'000'000};
         std::string outputDirectory_{"output"};
         std::filesystem::path fastStartInputPath_; ///< Explicitly loaded checkpoint to protect during output cleanup.
+        std::filesystem::path fastStartInputExtensionPath_; ///< Companion of the selected input checkpoint.
         AnimationOutputFields animationOutputFields_{};
 
         bool hasEnteredInitialization_{false}; ///< True from the first entry into initialize(), when execution and output settings are locked.

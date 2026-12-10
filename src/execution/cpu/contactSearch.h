@@ -72,7 +72,7 @@ namespace fundem
     int findParticleSearchGridLevel(const SpatialGridStorage& grid, Real particleRadius);
 
     /// Gets the current host cell ranges once for a batch of candidate searches.
-    std::array<int, SpatialGridStorage::k_maximumGridLevelCount> hostCellRowEndsByGridLevel(
+    std::array<int, SpatialGridStorage::k_maximumGridLevelCount> cellRowEndsByGridLevelHost(
         const SpatialGridStorage& grid);
 
     /// Visits original particle indices from the requested host grid levels in ascending cell-hash order.
@@ -165,7 +165,7 @@ namespace fundem
         int firstGridLevelIndex)
     {
         visitGridCandidates(
-            grid, queryPosition, hostCellRowEndsByGridLevel(grid),
+            grid, queryPosition, cellRowEndsByGridLevelHost(grid),
             visitCandidate,
             searchRadius, firstGridLevelIndex);
     }

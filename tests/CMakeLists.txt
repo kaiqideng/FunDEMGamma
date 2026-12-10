@@ -104,6 +104,7 @@ if(TARGET FunDEMGamma::sphCoupling)
     target_link_libraries(nativeFluid PRIVATE FunDEMGamma::sphCoupling)
     target_link_libraries(sphCoupling PRIVATE FunDEMGamma::sphCoupling)
     if(TARGET FunDEMGamma::output)
+        target_link_libraries(sphCoupling PRIVATE FunDEMGamma::output)
         target_compile_definitions(sphCoupling PRIVATE FUNDEMGAMMA_TEST_HAS_HDF5)
     endif()
 

@@ -105,7 +105,7 @@ namespace
     /// @tparam t_springField Stored sliding or tangential spring field.
     /// @tparam t_contactStorage Backing device contact table.
     template <class t_springField, class t_contactStorage>
-    Vec3 readDeviceSpring(const t_contactStorage& contacts, int row, cudaStream_t stream)
+    Vec3 readSpringDevice(const t_contactStorage& contacts, int row, cudaStream_t stream)
     {
         const auto view = contacts.template device<
             Contact::MasterParticleIndexField, Contact::SlaveParticleIndexField, t_springField>();
@@ -250,7 +250,7 @@ namespace
         {
             if (useLevelSets_)
             {
-                recordHostNodeSpring(levelSetLevelSetInteractions.hostView(), evaluationStep);
+                recordNodeSpringHost(levelSetLevelSetInteractions.viewHost(), evaluationStep);
             }
             else
             {
@@ -280,13 +280,13 @@ namespace
                 const auto [first, end] =
                     readContactRange(levelSetLevelSetInteractions.nodeContactRanges(), masterSurfaceNode_, stream);
                 require(end - first == 1, "Expected exactly one device contact at the master face center.");
-                record(readDeviceSpring<LevelSetContact::TangentialSpringDeformationField>(
+                record(readSpringDevice<LevelSetContact::TangentialSpringDeformationField>(
                            levelSetLevelSetInteractions.contacts(), first, stream),
                        evaluationStep);
             }
             else
             {
-                recordDeviceSphereSpring(sphereSphereInteractions, evaluationStep, stream);
+                recordSphereSpringDevice(sphereSphereInteractions, evaluationStep, stream);
             }
             clearLoads(sphereStates, stream);
             clearLoads(levelSetParticleStates, stream);
@@ -304,11 +304,11 @@ namespace
         {
             if (useLevelSets_)
             {
-                recordHostNodeSpring(levelSetLevelSetInteractions, evaluationStep);
+                recordNodeSpringHost(levelSetLevelSetInteractions, evaluationStep);
             }
             else
             {
-                recordDeviceSphereSpring(sphereSphereInteractions, evaluationStep, stream);
+                recordSphereSpringDevice(sphereSphereInteractions, evaluationStep, stream);
             }
             clearLoads(sphereStates, stream);
             clearLoads(levelSetParticleStates);
@@ -324,7 +324,7 @@ namespace
         }
 
         /// Observes the level-set node at the center of the facing master surface.
-        void recordHostNodeSpring(
+        void recordNodeSpringHost(
             const LevelSetInteractionStorage::ConstHostView& interactions, std::size_t evaluationStep)
         {
             const auto& range = interactions.nodeContactRanges().host(masterSurfaceNode_);
@@ -338,12 +338,12 @@ namespace
 
 #if FUNDEMGAMMA_HAS_CUDA
         /// Verifies that the device search produced one contact from master 0 to slave 1.
-        void recordDeviceSphereSpring(
+        void recordSphereSpringDevice(
             const SphereRelatedInteractionStorage& interactions, std::size_t evaluationStep, cudaStream_t stream)
         {
             const auto [first, end] = readContactRange(interactions.contactRanges(), 1, stream);
             require(first == 1 && end == 1, "Expected one device sphere contact owned by the first particle.");
-            record(readDeviceSpring<SphereRelatedContact::SlidingSpringDeformationField>(
+            record(readSpringDevice<SphereRelatedContact::SlidingSpringDeformationField>(
                        interactions.contacts(), 0, stream),
                    evaluationStep);
         }

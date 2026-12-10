@@ -168,9 +168,9 @@ namespace fundem
         wallLoadOutputEnabled_ = enabled;
     }
 
-    bool SPHDEMSolver::hasSPHFastStart() const noexcept
+    std::string_view SPHDEMSolver::fastStartExtensionKind() const noexcept
     {
-        return true;
+        return "sph";
     }
 
     void SPHDEMSolver::readFastStartExtension(const FastStartFile& file, const FastStartData& DEMData)

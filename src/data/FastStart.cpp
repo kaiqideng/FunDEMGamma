@@ -8,7 +8,11 @@
 #include <array>
 #include <cstdint>
 #include <limits>
+#include <optional>
+#include <random>
 #include <stdexcept>
+#include <string>
+#include <system_error>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -18,7 +22,12 @@ namespace fundem
     namespace
     {
         using namespace outputDetail;
-        constexpr std::int64_t k_fastStartVersion = 1;
+        constexpr std::int64_t k_contactTableVersion = 2;
+        constexpr std::int64_t k_fastStartVersion = 3;
+        constexpr std::size_t k_checkpointIDLength = 32;
+        constexpr std::size_t k_maxExtensionKindLength = 64;
+        constexpr std::size_t k_maxExtensionNameLength =
+            k_maxExtensionKindLength + k_checkpointIDLength + sizeof("restart...fstart") - 1;
 
         template <class t_member>
         auto column(const char* name, t_member member)
@@ -124,27 +133,49 @@ namespace fundem
                 column("mixed_mode_critical_energy_release_rate", Bond::MixedModeCriticalEnergyReleaseRateField::k_member));
         }
 
-        auto fields(const ContactHistoryRange*)
+        auto fields(const NeighborRange*)
         {
             return std::make_tuple(
-                column("end_offset", ContactHistoryRange::EndOffsetField::k_member));
+                column("count", NeighborRange::CountField::k_member),
+                column("end_offset", NeighborRange::EndOffsetField::k_member));
         }
 
-        auto fields(const SphereRelatedContactHistory*)
+        auto fields(const Contact*)
         {
             return std::make_tuple(
-                column("slave_particle_index", SphereRelatedContactHistory::SlaveParticleIndexField::k_member),
-                column("sliding_spring_deformation", SphereRelatedContactHistory::SlidingSpringDeformationField::k_member),
-                column("rolling_spring_deformation", SphereRelatedContactHistory::RollingSpringDeformationField::k_member),
-                column("torsional_spring_deformation", SphereRelatedContactHistory::TorsionalSpringDeformationField::k_member),
-                column("normal", SphereRelatedContactHistory::NormalField::k_member));
+                column("master_particle_index", Contact::MasterParticleIndexField::k_member),
+                column("slave_particle_index", Contact::SlaveParticleIndexField::k_member),
+                column("force", Contact::ForceField::k_member),
+                column("point", Contact::PointField::k_member),
+                column("normal", Contact::NormalField::k_member),
+                column("overlap", Contact::OverlapField::k_member),
+                column("effective_mass", Contact::EffectiveMassField::k_member),
+                column("normal_force_magnitude", Contact::NormalForceMagnitudeField::k_member),
+                column("normal_elastic_energy", Contact::NormalElasticEnergyField::k_member));
         }
 
-        auto fields(const LevelSetContactHistory*)
+        auto fields(const SphereRelatedContact*)
         {
-            return std::make_tuple(
-                column("slave_particle_index", LevelSetContactHistory::SlaveParticleIndexField::k_member),
-                column("tangential_spring_deformation", LevelSetContactHistory::TangentialSpringDeformationField::k_member));
+            using Row = SphereRelatedContact;
+            return std::tuple_cat(fields(static_cast<const Contact*>(nullptr)), std::make_tuple(
+                column("torque", Row::TorqueField::k_member),
+                column("effective_radius", Row::EffectiveRadiusField::k_member),
+                column("sliding_elastic_energy", Row::SlidingElasticEnergyField::k_member),
+                column("rolling_elastic_energy", Row::RollingElasticEnergyField::k_member),
+                column("torsional_elastic_energy", Row::TorsionalElasticEnergyField::k_member),
+                column("sliding_spring_deformation", Row::SlidingSpringDeformationField::k_member),
+                column("rolling_spring_deformation", Row::RollingSpringDeformationField::k_member),
+                column("torsional_spring_deformation", Row::TorsionalSpringDeformationField::k_member)));
+        }
+
+        auto fields(const LevelSetContact*)
+        {
+            using Row = LevelSetContact;
+            return std::tuple_cat(fields(static_cast<const Contact*>(nullptr)), std::make_tuple(
+                column("global_surface_node_index", Row::GlobalSurfaceNodeIndexField::k_member),
+                column("area", Row::AreaField::k_member),
+                column("tangential_elastic_energy", Row::TangentialElasticEnergyField::k_member),
+                column("tangential_spring_deformation", Row::TangentialSpringDeformationField::k_member)));
         }
 
         auto fields(const SignedDistance*)
@@ -247,6 +278,111 @@ namespace fundem
                 throw std::overflow_error(std::string("Fast-start count is out of range: ") + name);
             }
             writeScalar(group, name, static_cast<std::int64_t>(value));
+        }
+
+        /// Reads a bounded fixed-size ASCII scalar containing archive metadata.
+        std::string readTextAttribute(hid_t file, const char* name)
+        {
+            const Attribute attribute{H5Aopen(file, name, H5P_DEFAULT)};
+            const DataSpace space{H5Aget_space(attribute.id())};
+            const DataType type{H5Aget_type(attribute.id())};
+            const auto length = H5Tget_size(type.id());
+            if (H5Sget_simple_extent_type(space.id()) != H5S_SCALAR ||
+                H5Tget_class(type.id()) != H5T_STRING || H5Tis_variable_str(type.id()) != 0 ||
+                length == 0 || length > k_maxExtensionNameLength)
+            {
+                throw std::invalid_argument(std::string("Invalid fast-start text attribute: ") + name);
+            }
+            std::string value(length, '\0');
+            checkRead(H5Aread(attribute.id(), type.id(), value.data()), name);
+            return value;
+        }
+
+        /// Checks that a module identifier is safe within an archive basename.
+        bool isExtensionKind(std::string_view kind)
+        {
+            return !kind.empty() && kind.size() <= k_maxExtensionKindLength &&
+                   std::all_of(kind.begin(), kind.end(), [](char character)
+                   {
+                       return (character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z') ||
+                              (character >= '0' && character <= '9') || character == '-' || character == '_';
+                   });
+        }
+
+        /// Checks that a generation identifier matches its canonical hexadecimal representation.
+        bool isCheckpointID(std::string_view id)
+        {
+            return id.size() == k_checkpointIDLength &&
+                   std::all_of(id.begin(), id.end(), [](char character)
+                   {
+                       return (character >= '0' && character <= '9') || (character >= 'a' && character <= 'f');
+                   });
+        }
+
+        /// Generates an identifier for a new archive generation.
+        std::string generateCheckpointID()
+        {
+            constexpr char k_hexDigits[] = "0123456789abcdef";
+            std::random_device source;
+            std::uniform_int_distribution<std::size_t> nextDigit(0, 15);
+            std::string id(k_checkpointIDLength, '0');
+            for (auto& character : id)
+            {
+                character = k_hexDigits[nextDigit(source)];
+            }
+            return id;
+        }
+
+        /// Forms the only permitted relative filename for a coupled archive's sidecar.
+        std::filesystem::path extensionFileName(std::string_view kind, std::string_view checkpointID)
+        {
+            std::string fileName{"restart."};
+            fileName.append(kind).append(".").append(checkpointID).append(".fstart");
+            return fileName;
+        }
+
+        /// Opens a matching regular sibling sidecar and verifies its generation and DEM step.
+        /// @param extensionPath Matched sidecar written only after its metadata has passed validation.
+        /// @param mainPath Main archive path, used to resolve the sidecar sibling.
+        /// @param mainFile Main HDF5 file containing the extension metadata.
+        /// @param expectedKind Coupling kind required by the caller.
+        /// @param demStep Main archive's last completed DEM step.
+        File openFastStartExtension(
+            std::filesystem::path& extensionPath,
+            const std::filesystem::path& mainPath,
+            hid_t mainFile,
+            std::string_view expectedKind,
+            std::size_t demStep)
+        {
+            const auto kind = readTextAttribute(mainFile, "extension_kind");
+            const auto checkpointID = readTextAttribute(mainFile, "checkpoint_id");
+            if (!isExtensionKind(kind) || (!expectedKind.empty() && kind != expectedKind) ||
+                !isCheckpointID(checkpointID))
+            {
+                throw std::invalid_argument("Invalid fast-start extension kind or checkpoint identifier.");
+            }
+
+            const auto fileName = extensionFileName(kind, checkpointID);
+            if (readTextAttribute(mainFile, "extension_file") != fileName.string())
+            {
+                throw std::invalid_argument("Invalid fast-start extension filename.");
+            }
+
+            auto sidecarPath = mainPath.parent_path() / fileName;
+            if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(sidecarPath)))
+            {
+                throw std::invalid_argument("Fast-start extension must be a regular sibling file: " + sidecarPath.string());
+            }
+
+            File sidecar{H5Fopen(sidecarPath.string().c_str(), H5F_ACC_RDONLY, H5P_DEFAULT)};
+            if (readTextAttribute(sidecar.id(), "extension_kind") != kind ||
+                readTextAttribute(sidecar.id(), "checkpoint_id") != checkpointID ||
+                readCount(sidecar.id(), "dem_step") != demStep)
+            {
+                throw std::invalid_argument("Fast-start extension belongs to a different checkpoint generation.");
+            }
+            extensionPath = std::move(sidecarPath);
+            return sidecar;
         }
 
         template <class t_value>
@@ -398,13 +534,19 @@ namespace fundem
         }
 
         template <class t_row>
-        void readRows(std::vector<t_row>& rows, hid_t parent, const char* name)
+        void readRows(
+            std::vector<t_row>& rows, hid_t parent, const char* name,
+            std::optional<std::size_t> expectedCount = std::nullopt)
         {
             const Group group{H5Gopen2(parent, name, H5P_DEFAULT)};
             const auto count = readCount(group.id(), "row_count");
             if (count > static_cast<std::size_t>(std::numeric_limits<int>::max()))
             {
                 throw std::length_error(std::string("Fast-start table has too many indexed rows: ") + name);
+            }
+            if (expectedCount && count != *expectedCount)
+            {
+                throw std::invalid_argument(std::string("Unexpected fast-start table row count: ") + name);
             }
 
             // Verify the stored extent before allocating rows according to the file's count.
@@ -488,60 +630,72 @@ namespace fundem
             }
         }
 
-        template <class t_interactions>
-        void writeHistory(const t_interactions& interactions, hid_t parent, const char* name)
+        /// Writes the scanned prefix of the current contact storage.
+        template <class t_contacts>
+        void writeContacts(
+            const NeighborRangeStorage& ranges, const t_contacts& contacts, hid_t parent, const char* name)
         {
-            const auto group = createGroup(parent, name);
-            const auto& ranges = interactions.contactHistoryRanges();
-            const auto& contacts = interactions.contactHistories();
-            const auto count = ranges.size() == 0 ? 0 : static_cast<std::size_t>(ranges.host(ranges.size() - 1).endOffset());
-            if (count > contacts.size())
+            const int activeCount = ranges.size() == 0 ? 0 : ranges.host(ranges.size() - 1).endOffset();
+            if (activeCount < 0 || static_cast<std::size_t>(activeCount) > contacts.size())
             {
-                throw std::logic_error("The active contact history exceeds its host table.");
+                throw std::logic_error("The active contacts exceed their host table.");
             }
+
+            const auto group = createGroup(parent, name);
             writeRows(ranges, group.id(), "owner_ranges");
             writeRows([&](std::size_t index) -> const auto& { return contacts.host(index); },
-                      group.id(), "contacts", count);
-        }
-
-        template <class t_history>
-        void readHistory(FastStartContactHistory<t_history>& batch, hid_t parent, const char* name,
-                         std::size_t owners, std::size_t slaves)
-        {
-            const Group group{H5Gopen2(parent, name, H5P_DEFAULT)};
-            readRows(batch.ranges, group.id(), "owner_ranges");
-            readRows(batch.rows, group.id(), "contacts");
-            if (batch.ranges.size() != owners)
-            {
-                throw std::invalid_argument("Fast-start history owner count does not match its model.");
-            }
-            int previousEnd = 0;
-            for (const auto& owner : batch.ranges)
-            {
-                const int end = owner.endOffset();
-                if (end < previousEnd || static_cast<std::size_t>(end) > batch.rows.size())
-                {
-                    throw std::invalid_argument("Invalid fast-start contact history offsets.");
-                }
-                previousEnd = end;
-            }
-            if (static_cast<std::size_t>(previousEnd) != batch.rows.size())
-            {
-                throw std::invalid_argument("Fast-start history does not cover its saved contact rows.");
-            }
-            for (const auto& row : batch.rows)
-            {
-                const int slave = row.slaveParticleIndex();
-                if (slave < 0 || static_cast<std::size_t>(slave) >= slaves)
-                {
-                    throw std::invalid_argument("Fast-start contact history refers to an invalid slave particle.");
-                }
-            }
+                      group.id(), "contacts", static_cast<std::size_t>(activeCount));
         }
 
         bool validIndex(int index, std::size_t count)
         {
             return index >= 0 && static_cast<std::size_t>(index) < count;
+        }
+
+        /// Validates the range layout and the contact keys used by the next search.
+        template <class t_contact, class t_owner_check>
+        void readContacts(
+            FastStartContactTable<t_contact>& table, const t_owner_check& ownsContact,
+            hid_t parent, const char* name, std::size_t owners, std::size_t masters,
+            std::size_t slaves, bool samePopulation)
+        {
+            const Group group{H5Gopen2(parent, name, H5P_DEFAULT)};
+            readRows(table.ranges, group.id(), "owner_ranges", owners);
+            int previousEnd = 0;
+            for (const auto& range : table.ranges)
+            {
+                const int end = range.endOffset();
+                if (end < previousEnd || range.count() != end - previousEnd)
+                {
+                    throw std::invalid_argument(std::string("Invalid fast-start contact ranges: ") + name);
+                }
+                previousEnd = end;
+            }
+
+            readRows(table.rows, group.id(), "contacts", static_cast<std::size_t>(previousEnd));
+            if (table.rows.empty())
+            {
+                return;
+            }
+            std::vector<int> ownerBySlave(slaves, -1);
+            for (std::size_t owner = 0; owner < table.ranges.size(); ++owner)
+            {
+                const auto& range = table.ranges[owner];
+                const int ownerIndex = static_cast<int>(owner);
+                for (int contactIndex = range.beginOffset(); contactIndex < range.endOffset(); ++contactIndex)
+                {
+                    const auto& contact = table.rows[contactIndex];
+                    const int master = contact.masterParticleIndex();
+                    const int slave = contact.slaveParticleIndex();
+                    if (!validIndex(master, masters) || !validIndex(slave, slaves) ||
+                        (samePopulation && master == slave) || !ownsContact(contact, ownerIndex) ||
+                        ownerBySlave[slave] == ownerIndex)
+                    {
+                        throw std::invalid_argument(std::string("Invalid fast-start contact key: ") + name);
+                    }
+                    ownerBySlave[slave] = ownerIndex;
+                }
+            }
         }
 
         template <class t_row>
@@ -589,7 +743,7 @@ namespace fundem
             }
         }
 
-        std::size_t validateModel(const FastStartData& data)
+        std::vector<int> validateModel(const FastStartData& data)
         {
             validateRows(data.particleMaterials, "particle_materials");
             validateRows(data.bondMaterials, "bond_materials");
@@ -605,6 +759,8 @@ namespace fundem
                 }
             }
 
+            std::vector<int> surfaceNodeEnds;
+            surfaceNodeEnds.reserve(data.levelSetParticles.size());
             std::size_t surfaceNodeCount = 0;
             for (const auto& particle : data.levelSetParticles)
             {
@@ -619,6 +775,7 @@ namespace fundem
                     throw std::length_error("Fast-start surface-node owner count exceeds the index range.");
                 }
                 surfaceNodeCount += nodeCount;
+                surfaceNodeEnds.push_back(static_cast<int>(surfaceNodeCount));
             }
 
             const auto spheres = data.spheres.size();
@@ -627,27 +784,61 @@ namespace fundem
             validateBonds(data.sphereSphereBonds, Bond::PairType::SphereSphere, spheres, spheres, materials);
             validateBonds(data.sphereLevelSetBonds, Bond::PairType::SphereLevelSet, spheres, levelSets, materials);
             validateBonds(data.levelSetLevelSetBonds, Bond::PairType::LevelSetLevelSet, levelSets, levelSets, materials);
-            return surfaceNodeCount;
+            return surfaceNodeEnds;
         }
     } // namespace
+
+    std::filesystem::path findFastStartExtensionPath(const std::filesystem::path& path)
+    {
+        std::filesystem::path extensionPath;
+        H5E_BEGIN_TRY
+        {
+            try
+            {
+                const File file{H5Fopen(path.string().c_str(), H5F_ACC_RDONLY, H5P_DEFAULT)};
+                if (readScalar<std::int64_t>(file.id(), "format_version") == k_fastStartVersion &&
+                    readScalar<std::int64_t>(file.id(), "solver_kind") == 1)
+                {
+                    const Group simulation{H5Gopen2(file.id(), "simulation", H5P_DEFAULT)};
+                    const auto demStep = readCount(simulation.id(), "step_index");
+                    openFastStartExtension(extensionPath, path, file.id(), {}, demStep);
+                }
+            }
+            catch (const std::exception&)
+            {
+                extensionPath.clear();
+            }
+        }
+        H5E_END_TRY;
+        return extensionPath;
+    }
 
     void readFastStartFile(
         FastStartData& data,
         const std::filesystem::path& path,
         const std::function<void(const FastStartFile&, const FastStartData&)>& readExtension,
-        bool expectsSPH)
+        std::string_view extensionKind)
     {
         const File file{H5Fopen(path.string().c_str(), H5F_ACC_RDONLY, H5P_DEFAULT)};
-        if (readScalar<std::int64_t>(file.id(), "format_version") != k_fastStartVersion)
+        const auto version = readScalar<std::int64_t>(file.id(), "format_version");
+        if (version != k_fastStartVersion && version != k_contactTableVersion)
         {
             throw std::invalid_argument("Unsupported Gamma fast-start version.");
         }
-        if (readScalar<std::int64_t>(file.id(), "solver_kind") != static_cast<std::int64_t>(expectsSPH))
+        const bool hasExtension = !extensionKind.empty();
+        if (readScalar<std::int64_t>(file.id(), "solver_kind") != static_cast<std::int64_t>(hasExtension) ||
+            (version != k_fastStartVersion && hasExtension && extensionKind != "sph"))
         {
             throw std::invalid_argument("The fast-start file belongs to a different solver type.");
         }
         const Group simulation{H5Gopen2(file.id(), "simulation", H5P_DEFAULT)};
         data.stepIndex = readCount(simulation.id(), "step_index");
+        data.extensionPath.clear();
+        std::optional<File> extension;
+        if (hasExtension && version == k_fastStartVersion)
+        {
+            extension.emplace(openFastStartExtension(data.extensionPath, path, file.id(), extensionKind, data.stepIndex));
+        }
         data.time = readScalar<Real>(simulation.id(), "time");
         data.timeStep = readScalar<Real>(simulation.id(), "time_step");
         data.minimumBoundary = readValueColumn<Vec3>(simulation.id(), "minimum_boundary");
@@ -681,25 +872,63 @@ namespace fundem
         readRows(data.sphereLevelSetBonds, state.id(), "sphere_level_set_bonds");
         readRows(data.levelSetLevelSetBonds, state.id(), "level_set_level_set_bonds");
 
-        const auto nodes = validateModel(data);
+        const auto surfaceNodeEnds = validateModel(data);
+        const auto nodes = surfaceNodeEnds.empty() ? 0 : static_cast<std::size_t>(surfaceNodeEnds.back());
         const auto spheres = data.spheres.size();
         const auto levelSets = data.levelSetParticles.size();
-        readHistory(data.sphereSphereHistory, state.id(), "sphere_sphere_history", spheres, spheres);
-        readHistory(data.sphereLevelSetHistory, state.id(), "sphere_level_set_history", spheres, levelSets);
-        readHistory(data.levelSetLevelSetHistory, state.id(), "level_set_level_set_history", nodes, levelSets);
-        readExtension(FastStartFile{file.id()}, data);
+        const auto ownsSphereContact = [](const SphereRelatedContact& contact, int owner)
+        {
+            return contact.masterParticleIndex() == owner;
+        };
+        const auto ownsNodeContact = [&](const LevelSetContact& contact, int owner)
+        {
+            const int master = contact.masterParticleIndex();
+            return contact.globalSurfaceNodeIndex() == owner && owner < surfaceNodeEnds[master] &&
+                   (master == 0 || owner >= surfaceNodeEnds[master - 1]);
+        };
+        readContacts(data.sphereSphereContacts, ownsSphereContact,
+                     state.id(), "sphere_sphere_contacts", spheres, spheres, spheres, true);
+        readContacts(data.sphereLevelSetContacts, ownsSphereContact,
+                     state.id(), "sphere_level_set_contacts", spheres, spheres, levelSets, false);
+        readContacts(data.levelSetLevelSetContacts, ownsNodeContact,
+                     state.id(), "level_set_level_set_contacts", nodes, levelSets, levelSets, true);
+        readExtension(FastStartFile{extension ? extension->id() : file.id()}, data);
     }
 
     void writeFastStartFile(
         const std::filesystem::path& path,
         const FastStartOutput& output,
         const std::function<void(const FastStartFile&)>& writeExtension,
-        bool containsSPH)
+        std::string_view extensionKind)
     {
-        writeFile(path, [&](hid_t file)
+        const bool hasExtension = !extensionKind.empty();
+        if (hasExtension && !isExtensionKind(extensionKind))
         {
-            writeScalar(file, "format_version", k_fastStartVersion);
-            writeScalar(file, "solver_kind", static_cast<std::int64_t>(containsSPH));
+            throw std::invalid_argument("Invalid fast-start extension kind.");
+        }
+
+        std::string checkpointID;
+        std::filesystem::path sidecarPath;
+        if (hasExtension)
+        {
+            do
+            {
+                checkpointID = generateCheckpointID();
+                sidecarPath = path.parent_path() / extensionFileName(extensionKind, checkpointID);
+            }
+            while (std::filesystem::exists(std::filesystem::symlink_status(sidecarPath)));
+        }
+
+        const auto writeMain = [&](hid_t file)
+        {
+            writeScalar(file, "format_version", hasExtension ? k_fastStartVersion : k_contactTableVersion);
+            writeScalar(file, "solver_kind", static_cast<std::int64_t>(hasExtension));
+            if (hasExtension)
+            {
+                writeTextAttribute(file, "extension_kind", extensionKind);
+                writeTextAttribute(file, "checkpoint_id", checkpointID);
+                writeTextAttribute(file, "extension_file", sidecarPath.filename().string());
+            }
             const auto simulation = createGroup(file, "simulation");
             writeCount(simulation.id(), "step_index", output.stepIndex);
             writeScalar(simulation.id(), "time", output.time);
@@ -723,10 +952,50 @@ namespace fundem
             writeRows(output.sphereSphere.bonds(), state.id(), "sphere_sphere_bonds");
             writeRows(output.sphereLevelSet.bonds(), state.id(), "sphere_level_set_bonds");
             writeRows(output.levelSetLevelSet.bonds(), state.id(), "level_set_level_set_bonds");
-            writeHistory(output.sphereSphere, state.id(), "sphere_sphere_history");
-            writeHistory(output.sphereLevelSet, state.id(), "sphere_level_set_history");
-            writeHistory(output.levelSetLevelSet, state.id(), "level_set_level_set_history");
+            writeContacts(output.sphereSphere.contactRanges(), output.sphereSphere.contacts(),
+                          state.id(), "sphere_sphere_contacts");
+            writeContacts(output.sphereLevelSet.contactRanges(), output.sphereLevelSet.contacts(),
+                          state.id(), "sphere_level_set_contacts");
+            writeContacts(output.levelSetLevelSet.nodeContactRanges(), output.levelSetLevelSet.contacts(),
+                          state.id(), "level_set_level_set_contacts");
+        };
+        if (!hasExtension)
+        {
+            writeFile(path, [&](hid_t file)
+            {
+                writeMain(file);
+                writeExtension(FastStartFile{file});
+            });
+            return;
+        }
+
+        auto pendingMainPath = sidecarPath;
+        pendingMainPath += ".main";
+        writeFile(sidecarPath, [&](hid_t file)
+        {
+            writeTextAttribute(file, "extension_kind", extensionKind);
+            writeTextAttribute(file, "checkpoint_id", checkpointID);
+            writeCount(file, "dem_step", output.stepIndex);
             writeExtension(FastStartFile{file});
         });
+
+        bool mainStaged = false;
+        try
+        {
+            writeFile(pendingMainPath, writeMain);
+            mainStaged = true;
+            // The stable main file is the commit point for the whole generation.
+            std::filesystem::rename(pendingMainPath, path);
+        }
+        catch (...)
+        {
+            std::error_code error;
+            if (mainStaged)
+            {
+                std::filesystem::remove(pendingMainPath, error);
+            }
+            std::filesystem::remove(sidecarPath, error);
+            throw;
+        }
     }
 } // namespace fundem

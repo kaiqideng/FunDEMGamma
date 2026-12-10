@@ -94,7 +94,7 @@ namespace fundem
         int cellCount(int gridLevelIndex) const;
 
         /// Returns the active host cell end after CPU mapping. Throws std::out_of_range for an invalid level.
-        int hostCellRowEnd(int gridLevelIndex) const;
+        int cellRowEndHost(int gridLevelIndex) const;
 
 #if FUNDEMGAMMA_HAS_CUDA
         /// Borrows the uploaded tables for reading. Reacquire the view after grid level metadata changes.

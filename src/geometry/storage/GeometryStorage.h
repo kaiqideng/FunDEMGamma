@@ -62,7 +62,7 @@ namespace fundem
         int add(const GeometryInput& input);
 
         /// Exchanges validated host geometry tables before a full device upload.
-        void swapHostRows(GeometryStorage& other) noexcept;
+        void swapRowsHost(GeometryStorage& other) noexcept;
 
         /// Returns the number of stored geometries.
         std::size_t size() const;

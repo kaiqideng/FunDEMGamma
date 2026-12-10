@@ -5,12 +5,18 @@
 #include "sph/solver/SPHDEMSolver.h"
 #include "sph/wall/SPHWallNormals.h"
 
+#if defined(FUNDEMGAMMA_TEST_HAS_HDF5)
+#include <hdf5.h>
+#endif
+
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 namespace
 {
@@ -243,6 +249,128 @@ namespace
     }
 
 #if defined(FUNDEMGAMMA_TEST_HAS_HDF5)
+    /// Identifies the SPH sidecar referenced from a checked main archive.
+    class CheckpointPair
+    {
+    public:
+        std::string id;
+        fs::path sidecar;
+    };
+
+    /// Reads a fixed-size string attribute from a checkpoint header.
+    std::string readArchiveString(hid_t file, const char* name)
+    {
+        const outputDetail::Attribute attribute{H5Aopen(file, name, H5P_DEFAULT)};
+        const outputDetail::DataType type{H5Aget_type(attribute.id())};
+        require(H5Tget_class(type.id()) == H5T_STRING && H5Tis_variable_str(type.id()) == 0,
+                "A checkpoint header must use fixed-size text.");
+        std::string value(H5Tget_size(type.id()), '\0');
+        require(H5Aread(attribute.id(), type.id(), value.data()) >= 0, "Could not read a checkpoint string.");
+        const auto terminator = value.find('\0');
+        if (terminator != std::string::npos)
+        {
+            value.resize(terminator);
+        }
+        return value;
+    }
+
+    /// Reads a checkpoint metadata integer from its owning file or group.
+    std::int64_t readArchiveInteger(hid_t object, const char* name)
+    {
+        const outputDetail::Attribute attribute{H5Aopen(object, name, H5P_DEFAULT)};
+        std::int64_t value{};
+        require(H5Aread(attribute.id(), H5T_NATIVE_INT64, &value) >= 0, "Could not read a checkpoint integer.");
+        return value;
+    }
+
+    /// Checks the v3 DEM main file and its matching SPH sidecar for the requested saved step.
+    CheckpointPair readCheckpointPair(const fs::path& main, std::size_t step)
+    {
+        const outputDetail::File mainFile{H5Fopen(main.string().c_str(), H5F_ACC_RDONLY, H5P_DEFAULT)};
+        const outputDetail::Group simulation{H5Gopen2(mainFile.id(), "/simulation", H5P_DEFAULT)};
+        const std::string id = readArchiveString(mainFile.id(), "checkpoint_id");
+        const std::string kind = readArchiveString(mainFile.id(), "extension_kind");
+        const auto name = readArchiveString(mainFile.id(), "extension_file");
+        require(readArchiveInteger(mainFile.id(), "format_version") == 3 &&
+                    readArchiveInteger(mainFile.id(), "solver_kind") == 1 &&
+                    readArchiveInteger(simulation.id(), "step_index") == static_cast<std::int64_t>(step),
+                "The main archive must identify a coupled checkpoint at the saved DEM step.");
+        require(H5Lexists(mainFile.id(), "/state", H5P_DEFAULT) > 0 &&
+                    H5Lexists(mainFile.id(), "/SPH", H5P_DEFAULT) == 0,
+                "The main archive must keep DEM state and publish SPH state separately.");
+        require(kind == "sph" && id.size() == 32 && id.find_first_not_of("0123456789abcdef") == std::string::npos &&
+                    name == "restart.sph." + id + ".fstart",
+                "The main archive must reference its generation-specific sibling.");
+
+        const auto sidecar = main.parent_path() / name;
+        const outputDetail::File extension{H5Fopen(sidecar.string().c_str(), H5F_ACC_RDONLY, H5P_DEFAULT)};
+        require(readArchiveString(extension.id(), "extension_kind") == kind &&
+                    readArchiveString(extension.id(), "checkpoint_id") == id &&
+                    readArchiveInteger(extension.id(), "dem_step") == static_cast<std::int64_t>(step),
+                "The SPH sidecar must match the main archive's kind, generation and DEM step.");
+        require(H5Lexists(extension.id(), "/SPH", H5P_DEFAULT) > 0,
+                "The SPH sidecar omitted its native solver state.");
+        return {id, sidecar};
+    }
+
+    /// Creates the historical v2 layout from the current DEM data and unchanged SPH payload.
+    void writeLegacyCheckpoint(const fs::path& legacy, const fs::path& main, const fs::path& sidecar)
+    {
+        fs::copy_file(main, legacy);
+        const outputDetail::File file{H5Fopen(legacy.string().c_str(), H5F_ACC_RDWR, H5P_DEFAULT)};
+        const outputDetail::File extension{H5Fopen(sidecar.string().c_str(), H5F_ACC_RDONLY, H5P_DEFAULT)};
+        const outputDetail::Attribute version{H5Aopen(file.id(), "format_version", H5P_DEFAULT)};
+        constexpr std::int64_t k_legacyVersion = 2;
+        require(H5Ocopy(extension.id(), "/SPH", file.id(), "/SPH", H5P_DEFAULT, H5P_DEFAULT) >= 0 &&
+                    H5Awrite(version.id(), H5T_NATIVE_INT64, &k_legacyVersion) >= 0,
+                "Could not create a legacy inline v2 checkpoint.");
+        for (const char* name : {"checkpoint_id", "extension_kind", "extension_file"})
+        {
+            require(H5Adelete(file.id(), name) >= 0, "Could not clear sidecar metadata from the legacy fixture.");
+        }
+    }
+
+    /// Exercises missing and mismatching sidecars before retrying on the same fresh solver.
+    void checkInvalidCheckpointPairs(
+        const fs::path& directory, const fs::path& main, const CheckpointPair& pair,
+        const CheckpointPair& differentPair, std::size_t step)
+    {
+        fs::create_directories(directory);
+        const auto brokenMain = directory / main.filename();
+        const auto expectedSidecar = directory / pair.sidecar.filename();
+        fs::copy_file(main, brokenMain);
+        CouplingProbe retry(directory, false, 1);
+        const auto checkRejected = [&](const char* message)
+        {
+            bool rejected = false;
+            try
+            {
+                retry.loadFastStart(brokenMain);
+            }
+            catch (const std::exception&)
+            {
+                rejected = true;
+            }
+            require(rejected && retry.state() == DEMSolverState::Configurating && retry.stepIndex() == 0 &&
+                        retry.time() == 0 && retry.levelSetParticles().size() == 0, message);
+        };
+        checkRejected("A missing sidecar must fail before publishing DEM state.");
+        fs::copy_file(differentPair.sidecar, expectedSidecar);
+        checkRejected("A sidecar from a different checkpoint must fail before publishing DEM state.");
+        fs::copy_file(pair.sidecar, expectedSidecar, fs::copy_options::overwrite_existing);
+        {
+            const outputDetail::File file{H5Fopen(expectedSidecar.string().c_str(), H5F_ACC_RDWR, H5P_DEFAULT)};
+            const outputDetail::Attribute attribute{H5Aopen(file.id(), "dem_step", H5P_DEFAULT)};
+            const auto wrongStep = static_cast<std::int64_t>(step + 1);
+            require(H5Awrite(attribute.id(), H5T_NATIVE_INT64, &wrongStep) >= 0, "Could not change the sidecar step.");
+        }
+        checkRejected("A sidecar with an incorrect DEM step must fail before publishing DEM state.");
+        fs::copy_file(pair.sidecar, expectedSidecar, fs::copy_options::overwrite_existing);
+        retry.loadFastStart(brokenMain);
+        require(retry.stepIndex() == step && retry.levelSetParticles().size() == 2,
+                "A rejected checkpoint must leave the solver reusable for a valid pair.");
+    }
+
     /// Checks exact published observations in original fluid and wall owner order.
     void requireEqualResults(const SPHCouplingResult& actual, const SPHCouplingResult& expected)
     {
@@ -269,6 +397,46 @@ namespace
         }
     }
 
+    /// Fails an extension write while retaining the committed coupled archive in place.
+    void checkCheckpointPublicationFailure(const fs::path& checkpoint, std::size_t savedStep)
+    {
+        class FailingWriter final : public DEMSolver
+        {
+        public:
+            using DEMSolver::addSteps;
+            using DEMSolver::setExecutionCpu;
+            using DEMSolver::setOutputDirectory;
+            using DEMSolver::stepIndex;
+
+            void configure() override {}
+
+        private:
+            std::string_view fastStartExtensionKind() const noexcept override { return "sph"; }
+
+            void writeFastStartExtension(const FastStartFile&) const override
+            {
+                throw std::runtime_error("Intentional checkpoint extension write failure.");
+            }
+        };
+
+        FailingWriter writer;
+        writer.setExecutionCpu(1);
+        writer.setOutputDirectory(checkpoint.parent_path().string());
+        writer.loadFastStart(checkpoint);
+        writer.addSteps(1);
+        bool publicationFailed = false;
+        try
+        {
+            writer.run();
+        }
+        catch (const std::runtime_error& error)
+        {
+            publicationFailed = std::string_view(error.what()) == "Intentional checkpoint extension write failure.";
+        }
+        require(publicationFailed && writer.stepIndex() == savedStep + 1,
+                "An extension publication error must occur after the run's last requested DEM step.");
+    }
+
     /// Compares a fresh loaded solver with uninterrupted execution across a prepared acoustic step.
     void checkFastStart(const fs::path& output, bool prescribedMotion, std::size_t splitStep)
     {
@@ -283,23 +451,57 @@ namespace
         first.configure();
         first.addSteps(splitStep);
         first.run();
-        const auto checkpoint = output / "first" / "SPHDEM.fstart";
-        require(fs::is_regular_file(checkpoint), "The successful coupled run did not publish a checkpoint.");
+        const auto checkpoint = output / "first" / "restart.fstart";
+        require(fs::is_regular_file(checkpoint), "The successful coupled run did not publish restart.fstart.");
+        require(!fs::exists(checkpoint.parent_path() / "SPHDEM.fstart"),
+                "A new coupled run wrote the legacy checkpoint name.");
         require(first.result().acceptedTime < first.time(),
                 "The split endpoint did not exercise a carried acoustic phase.");
+        const auto pair = readCheckpointPair(checkpoint, splitStep);
 
+        class DEMLoadProbe final : public DEMSolver
         {
-            CouplingProbe restored(output / "restored", prescribedMotion, 1);
-            restored.configureResume(checkpoint, totalSteps - splitStep);
+        public:
+            void configure() override {}
+        };
+        DEMLoadProbe demOnly;
+        bool rejectedOtherKind = false;
+        try
+        {
+            demOnly.loadFastStart(checkpoint);
+        }
+        catch (const std::invalid_argument& error)
+        {
+            rejectedOtherKind = std::string(error.what()) == "The fast-start file belongs to a different solver type.";
+        }
+        require(rejectedOtherKind, "Pure DEM must reject the coupled restart.fstart based on its solver kind.");
+
+        const auto restoredDirectory = output / "restored";
+        fs::create_directories(restoredDirectory);
+        const auto legacyArchive = restoredDirectory / "SPHDEM.fstart";
+        writeLegacyCheckpoint(legacyArchive, checkpoint, pair.sidecar);
+        {
+            CouplingProbe restored(restoredDirectory, prescribedMotion, 1);
+            restored.configureResume(legacyArchive, totalSteps - splitStep);
             require(restored.stepIndex() == splitStep && restored.time() == first.time(),
                     "The fresh solver did not load the saved DEM clock.");
             restored.initialize();
+            require(fs::is_regular_file(legacyArchive), "Output cleanup removed the selected input archive.");
             require(restored.externalEvaluationCount() == 0, "Checkpoint initialization reevaluated the saved DEM loads.");
             requireEqualResults(restored.result(), first.result());
             restored.finalize();
         }
 
-        CouplingProbe resumed(output / "resumed", prescribedMotion, 1);
+        if (!prescribedMotion)
+        {
+            const auto differentPair = readCheckpointPair(output / "continuous" / "restart.fstart", totalSteps);
+            checkInvalidCheckpointPairs(output / "invalid-pair", checkpoint, pair, differentPair, splitStep);
+            checkCheckpointPublicationFailure(checkpoint, splitStep);
+            require(readCheckpointPair(checkpoint, splitStep).id == pair.id,
+                    "A failed publication replaced the previous committed checkpoint pair.");
+        }
+
+        CouplingProbe resumed(checkpoint.parent_path(), prescribedMotion, 1);
         resumed.configureResume(checkpoint, totalSteps - splitStep);
         resumed.run();
         require(resumed.externalEvaluationCount() == totalSteps - splitStep,
@@ -311,8 +513,9 @@ namespace
                     actualWall.torque == expectedWall.torque,
                 "The restored DEM trajectory or wall reaction differs from the uninterrupted run.");
         requireEqualResults(resumed.result(), continuous.result());
-        require(fs::is_regular_file(output / "resumed" / "SPHDEM.fstart"),
-                "A successful continuation did not publish its new coupled checkpoint.");
+        const auto resumedPair = readCheckpointPair(checkpoint, totalSteps);
+        require(resumedPair.id != pair.id && !fs::exists(pair.sidecar),
+                "A successful same-directory continuation must replace the previous checkpoint generation.");
     }
 #endif
 } // namespace

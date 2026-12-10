@@ -26,37 +26,43 @@ namespace fundem
         const Vec3 domainLength = maximumBoundary_ - minimumBoundary_;
         if (hasPeriodicAxes(periodicAxes_))
         {
-            launchUpdateParticleGridCellMapping(sphereGrid_, spheres_, domainLength, periodicAxes_, stream);
-            launchUpdateParticleGridCellMapping(levelSetGrid_, levelSetParticles_, domainLength, periodicAxes_, stream);
+            launchUpdateParticleGridCellMapping(sphereSpatialGrid_, spheres_, domainLength, periodicAxes_, stream);
+            launchUpdateParticleGridCellMapping(
+                levelSetParticleSpatialGrid_, levelSetParticles_, domainLength, periodicAxes_, stream);
         }
         else
         {
-            launchUpdateParticleGridCellMapping(sphereGrid_, spheres_, stream);
-            launchUpdateParticleGridCellMapping(levelSetGrid_, levelSetParticles_, stream);
+            launchUpdateParticleGridCellMapping(sphereSpatialGrid_, spheres_, stream);
+            launchUpdateParticleGridCellMapping(levelSetParticleSpatialGrid_, levelSetParticles_, stream);
         }
         throwOnCudaError(cudaGetLastError());
     }
 
     void DEMSolver::updateParticleLoadsGpu(Real historyTimeStep, cudaStream_t stream)
     {
+        sphereSphereInteractions_.captureContactHistory(stream);
+        sphereLevelSetInteractions_.captureContactHistory(stream);
+        levelSetLevelSetInteractions_.captureContactHistory(stream);
+
         const bool usesPeriodicBoundary = hasPeriodicAxes(periodicAxes_);
         const Vec3 domainLength = maximumBoundary_ - minimumBoundary_;
         const int sphereSphereContactCount = usesPeriodicBoundary
             ? launchSearchSphereSphereContacts(
-                sphereSphereInteractions_, spheres_, sphereGrid_, domainLength, periodicAxes_, stream)
-            : launchSearchSphereSphereContacts(sphereSphereInteractions_, spheres_, sphereGrid_, stream);
+                sphereSphereInteractions_, spheres_, sphereSpatialGrid_, domainLength, periodicAxes_, stream)
+            : launchSearchSphereSphereContacts(sphereSphereInteractions_, spheres_, sphereSpatialGrid_, stream);
         const int sphereLevelSetContactCount = usesPeriodicBoundary
             ? launchSearchSphereLevelSetContacts(
-                sphereLevelSetInteractions_, spheres_, levelSetParticles_, geometries_, levelSetGrid_,
+                sphereLevelSetInteractions_, spheres_, levelSetParticles_, geometries_, levelSetParticleSpatialGrid_,
                 domainLength, periodicAxes_, stream)
             : launchSearchSphereLevelSetContacts(
-                sphereLevelSetInteractions_, spheres_, levelSetParticles_, geometries_, levelSetGrid_, stream);
+                sphereLevelSetInteractions_, spheres_, levelSetParticles_, geometries_,
+                levelSetParticleSpatialGrid_, stream);
         const int levelSetLevelSetContactCount = usesPeriodicBoundary
             ? launchSearchLevelSetLevelSetContacts(
-                levelSetLevelSetInteractions_, levelSetParticles_, geometries_, levelSetGrid_,
+                levelSetLevelSetInteractions_, levelSetParticles_, geometries_, levelSetParticleSpatialGrid_,
                 domainLength, periodicAxes_, stream)
             : launchSearchLevelSetLevelSetContacts(
-                levelSetLevelSetInteractions_, levelSetParticles_, geometries_, levelSetGrid_, stream);
+                levelSetLevelSetInteractions_, levelSetParticles_, geometries_, levelSetParticleSpatialGrid_, stream);
 
         launchClearParticleLoads(spheres_, stream);
         launchClearParticleLoads(levelSetParticles_, stream);
@@ -101,10 +107,6 @@ namespace fundem
             sphereStates, levelSetStates, sphereSphereInteractions_,
             sphereLevelSetInteractions_, levelSetLevelSetInteractions_, stepIndex_, stream);
         applyCouplingGpu(sphereStates, levelSetStates, stream);
-
-        sphereSphereInteractions_.captureContactHistory(stream);
-        sphereLevelSetInteractions_.captureContactHistory(stream);
-        levelSetLevelSetInteractions_.captureContactHistory(stream);
     }
 
     void DEMSolver::launchIntegrateVelocitiesGpu(Real timeStep, cudaStream_t stream)

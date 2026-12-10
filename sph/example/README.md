@@ -46,7 +46,8 @@ directories to retain both results when comparing `none` and `linear`.
 Open `output/animation/coupling.pvsm` in ParaView. The wall-load log is
 `output/diagnostics/wall_loads.csv`, where LevelSet row 0 is the tank and
 row 1 is the fixed column. With HDF5, the completed run also saves
-`output/SPHDEM.fstart`.
+`output/restart.fstart` and `output/restart.sph.<checkpoint_id>.fstart`.
+Keep both files together for a restart and pass the main archive to `loadFastStart()`.
 
 ## Water impact on three stacked boxes
 
@@ -65,7 +66,7 @@ demonstration of the coupled dynamics. The experimental gate opened over
 | SPH | 80,640 fluid particles, 25 mm fluid and wall spacing, 32.5 mm smoothing length, 40 m/s sound speed, 0.001 Pa·s viscosity, linear correction |
 | DEM | 12.5 mm cube SDF and surface spacing, 50 µs step, 32,000 steps to 1.60 s |
 | DEM contact | Normal and tangential stiffness per unit area of 2 × 10⁸ and 8 × 10⁷ N/m³. Friction coefficients of 0.35 at the flume and 0.45 between cubes. Restitution input 0.40. |
-| Output | Animation every 0.02 s, box motion every 0.005 s, and an SPHDEM.fstart archive at completion |
+| Output | Animation every 0.02 s, box motion every 0.005 s, and the main archive and SPH companion at completion |
 
 The numerical flume is a 0.70 m high LevelSet cavity. The cubes are released
 with zero velocity and interact with one another, the flume, and the water

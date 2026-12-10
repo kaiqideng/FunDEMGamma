@@ -489,7 +489,7 @@ namespace fundem
                 return interactions.downloadContactCount(stream);
             }
             // On the first step each owner has an empty history range and there are no saved history rows.
-            interactions.contactHistories().ensureDeviceRows(0, stream);
+            interactions.contactHistories().ensureRowsDevice(0, stream);
             const auto contactHistories = interactions.contactHistories().readOnlyDevice();
             launchContactPass(
                 contactRanges, SphereRelatedContactStorage::DeviceView{},
@@ -845,7 +845,7 @@ namespace fundem
         }
         NeighborRange::launchComputePrefixSumOnDevice(particleNeighborRanges, stream);
         const int totalNeighborCount = interactions.downloadParticleNeighborCount(stream);
-        interactions.particleNeighbors().resizeDeviceRows(totalNeighborCount, stream);
+        interactions.particleNeighbors().resizeRowsDevice(totalNeighborCount, stream);
         const auto particleNeighbors = interactions.particleNeighbors().device();
         if (totalNeighborCount > 0)
         {
@@ -855,7 +855,7 @@ namespace fundem
                 domainLength, periodicAxes, true);
         }
 
-        interactions.contactHistories().ensureDeviceRows(0, stream);
+        interactions.contactHistories().ensureRowsDevice(0, stream);
         const auto contactHistories = interactions.contactHistories().readOnlyDevice();
         const auto readOnlyParticleNeighborRanges = particleNeighborRanges.readOnlyDevice();
         const int surfaceNodeCount = static_cast<int>(globalSurfaceNodes.size);

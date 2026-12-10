@@ -19,6 +19,11 @@ namespace fundem
 #if FUNDEMGAMMA_HAS_CUDA
     void LevelSetInteractionStorage::upload(cudaStream_t stream)
     {
+        const int uploadedContactCount = contactCount();
+        if (uploadedContactCount < 0)
+        {
+            throw std::range_error("The final host contact range end offset is negative.");
+        }
         const auto nodeCount = globalSurfaceNodes_.size();
         if (nodeContactRanges_.size() != nodeCount || contactHistoryRanges_.size() != nodeCount)
         {
@@ -50,6 +55,7 @@ namespace fundem
         globalSurfaceNodes_.upload(stream);
         particleNeighborRanges_.upload(stream);
         particleNeighbors_.upload(stream);
+        contactCountDevice_ = uploadedContactCount;
     }
 
     void LevelSetInteractionStorage::download(cudaStream_t stream)
@@ -66,32 +72,29 @@ namespace fundem
 
     int LevelSetInteractionStorage::downloadParticleNeighborCount(cudaStream_t stream)
     {
-        const int activeNeighborCount = readDeviceRangeCount(particleNeighborRanges_, stream);
-        particleNeighbors_.ensureDeviceRows(static_cast<std::size_t>(activeNeighborCount), stream);
+        const int activeNeighborCount = readRangeCountDevice(particleNeighborRanges_, stream);
+        particleNeighbors_.ensureRowsDevice(static_cast<std::size_t>(activeNeighborCount), stream);
         return activeNeighborCount;
     }
 
     int LevelSetInteractionStorage::downloadContactCount(cudaStream_t stream)
     {
-        const int activeContactCount = readDeviceRangeCount(nodeContactRanges_, stream);
-        contacts_.ensureDeviceRows(static_cast<std::size_t>(activeContactCount), stream);
-        return activeContactCount;
+        const int activeContactCount = readRangeCountDevice(nodeContactRanges_, stream);
+        contacts_.ensureRowsDevice(static_cast<std::size_t>(activeContactCount), stream);
+        contactCountDevice_ = activeContactCount;
+        return contactCountDevice_;
     }
 
     void LevelSetInteractionStorage::captureContactHistory(cudaStream_t stream)
     {
-        captureContactHistory(static_cast<std::size_t>(readDeviceRangeCount(nodeContactRanges_, stream)), stream);
-    }
-
-    void LevelSetInteractionStorage::captureContactHistory(std::size_t activeContactCount, cudaStream_t stream)
-    {
+        const auto activeContactCount = static_cast<std::size_t>(contactCountDevice_);
         const auto currentContactRangeOffsetEnds = nodeContactRanges_.device<NeighborRange::EndOffsetField>();
         if (activeContactCount > 0 && activeContactCount > contacts_.device().size)
         {
             throw std::out_of_range("Scanned contact count exceeds the available device contacts.");
         }
-        contactHistories_.ensureDeviceRows(activeContactCount, stream);
-        contactHistoryRanges_.ensureDeviceRows(currentContactRangeOffsetEnds.size, stream);
+        contactHistories_.ensureRowsDevice(activeContactCount, stream);
+        contactHistoryRanges_.ensureRowsDevice(currentContactRangeOffsetEnds.size, stream);
 
         const auto copyRows = [stream](auto destination, auto source, std::size_t rowCount)
         {
@@ -121,8 +124,8 @@ namespace fundem
                 throw std::runtime_error(cudaGetErrorString(status));
             }
         }
-        contactHistories_.resizeDeviceRows(activeContactCount, stream);
-        contactHistoryRanges_.resizeDeviceRows(currentContactRangeOffsetEnds.size, stream);
+        contactHistories_.resizeRowsDevice(activeContactCount, stream);
+        contactHistoryRanges_.resizeRowsDevice(currentContactRangeOffsetEnds.size, stream);
     }
 #endif
 
@@ -255,18 +258,18 @@ namespace fundem
         nodeContactRanges_.reserveHost(globalNodeCount);
         contactHistoryRanges_.reserveHost(globalNodeCount);
         particleNeighborRanges_.resizeHost(particleCount);
+        const std::size_t previousContactRangeCount = nodeContactRanges_.size();
         nodeContactRanges_.resizeHost(globalNodeCount);
-        const std::size_t previousHistoryRangeCount = contactHistoryRanges_.size();
-        contactHistoryRanges_.resizeHost(globalNodeCount);
-        if (previousHistoryRangeCount > 0 && previousHistoryRangeCount < globalNodeCount)
+        if (previousContactRangeCount > 0 && previousContactRangeCount < globalNodeCount)
         {
-            const int historyEndOffset = contactHistoryRanges_.host(previousHistoryRangeCount - 1).endOffset();
-            for (std::size_t globalNodeIndex = previousHistoryRangeCount; globalNodeIndex < globalNodeCount; ++globalNodeIndex)
+            const int contactEndOffset = nodeContactRanges_.host(previousContactRangeCount - 1).endOffset();
+            for (std::size_t globalNodeIndex = previousContactRangeCount; globalNodeIndex < globalNodeCount; ++globalNodeIndex)
             {
-                contactHistoryRanges_.host(globalNodeIndex).setEndOffset(historyEndOffset);
+                nodeContactRanges_.host(globalNodeIndex).setEndOffset(contactEndOffset);
             }
         }
-        globalSurfaceNodes_.replaceHostRows(std::move(globalNodes));
+        contactHistoryRanges_.resizeHost(globalNodeCount);
+        globalSurfaceNodes_.replaceRowsHost(std::move(globalNodes));
     }
 
     void LevelSetInteractionStorage::captureContactHistory()
@@ -297,7 +300,7 @@ namespace fundem
     }
 
 #if FUNDEMGAMMA_HAS_CUDA
-    int LevelSetInteractionStorage::readDeviceRangeCount(
+    int LevelSetInteractionStorage::readRangeCountDevice(
         const NeighborRangeStorage& ranges,
         cudaStream_t stream) const
     {
@@ -314,7 +317,7 @@ namespace fundem
         {
             status = cudaStreamSynchronize(stream);
         }
-        if (status != cudaSuccess)
+        else
         {
             throw std::runtime_error(cudaGetErrorString(status));
         }

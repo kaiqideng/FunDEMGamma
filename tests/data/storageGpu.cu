@@ -85,7 +85,7 @@ namespace
         }
     }
 
-    void launchCheckDeviceRowGrowth(cudaStream_t stream)
+    void launchCheckRowGrowthDevice(cudaStream_t stream)
     {
         ParticleMaterialStorage particleMaterials(1);
         particleMaterials.host(0) = makeParticleMaterial(2);
@@ -95,7 +95,7 @@ namespace
         particleMaterials.host(0).setYoungModulus(83);
         particleMaterials.host(0).setDensity(7);
 
-        particleMaterials.ensureDeviceRows(3, stream);
+        particleMaterials.ensureRowsDevice(3, stream);
         require(particleMaterials.size() == 1 && particleMaterials.device().size == 3 && particleMaterials.host(0).youngModulus() == 83,
                 "device growth preserves the independent host prefix");
         const Real tailDensity = 13;
@@ -110,37 +110,37 @@ namespace
                 particleMaterials.host(2).youngModulus() == 0 && particleMaterials.host(2).density() == 0,
                 "partial download retains the GPU prefix and defaults unselected fields on new host rows");
 
-        particleMaterials.ensureDeviceRows(4, stream);
+        particleMaterials.ensureRowsDevice(4, stream);
         particleMaterials.download(stream);
         require(particleMaterials.size() == 4 && particleMaterials.host(0).density() == 7 && particleMaterials.host(2).density() == 13,
                 "full download appends rows and preserves device values beyond the partial upload");
-        particleMaterials.ensureDeviceRows(5, stream);
+        particleMaterials.ensureRowsDevice(5, stream);
         particleMaterials.upload(stream);
         require(particleMaterials.device().size == 4, "full upload restores the host row count");
-        particleMaterials.ensureDeviceRows(5, stream);
+        particleMaterials.ensureRowsDevice(5, stream);
         particleMaterials.removeAt(1);
         checkNeedsFullUpload(particleMaterials, stream);
     }
 
-    void checkDeviceRowShrink(cudaStream_t stream)
+    void checkRowShrinkDevice(cudaStream_t stream)
     {
         ParticleMaterialStorage particleMaterials(2);
         particleMaterials.host(1) = makeParticleMaterial(13);
         particleMaterials.upload(stream);
         const Real* allocation = particleMaterials.device<ParticleMaterial::DensityField>().data;
-        particleMaterials.resizeDeviceRows(1, stream);
+        particleMaterials.resizeRowsDevice(1, stream);
         particleMaterials.host(0).setDensity(5);
         particleMaterials.upload<ParticleMaterial::DensityField>(stream);
         require(particleMaterials.device().size == 1 && particleMaterials.size() == 2 && particleMaterials.host(1).density() == 13,
                 "shrink device rows independently and upload the common prefix");
 
-        particleMaterials.resizeDeviceRows(2, stream);
+        particleMaterials.resizeRowsDevice(2, stream);
         require(particleMaterials.device<ParticleMaterial::DensityField>().data == allocation, "reuse allocation after shrink");
         particleMaterials.download(stream);
         require(particleMaterials.host(0).density() == 5 && particleMaterials.host(1).density() == 0 &&
                 particleMaterials.host(1).youngModulus() == 0, "default newly exposed device rows");
 
-        particleMaterials.resizeDeviceRows(0, stream);
+        particleMaterials.resizeRowsDevice(0, stream);
         particleMaterials.upload<ParticleMaterial::DensityField>(stream);
         require(particleMaterials.size() == 2 && particleMaterials.device().size == 0, "field upload respects empty device layout");
         particleMaterials.download<ParticleMaterial::DensityField>(stream);
@@ -196,8 +196,8 @@ int main()
     const test::CudaTestStream testStream;
     const cudaStream_t stream = testStream.get();
 
-    launchCheckDeviceRowGrowth(stream);
-    checkDeviceRowShrink(stream);
+    launchCheckRowGrowthDevice(stream);
+    checkRowShrinkDevice(stream);
     launchCheckResizeRows(stream);
 
     ParticleMaterialStorage emptyParticleMaterials;

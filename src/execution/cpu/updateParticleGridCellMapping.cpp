@@ -27,8 +27,8 @@ namespace fundem
             const FixedArray<bool, 3>& periodicAxes)
         {
 #if FUNDEMGAMMA_HAS_CUDA
-            cells.invalidateDeviceRows();
-            sortedParticles.invalidateDeviceRows();
+            cells.invalidateRowsDevice();
+            sortedParticles.invalidateRowsDevice();
 #endif
             const Vec3& minimumBoundary = grid.minimumBoundary();
             const int gridLevelCount = grid.gridLevelCount();

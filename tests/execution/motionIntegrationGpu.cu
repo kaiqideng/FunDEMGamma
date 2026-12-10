@@ -83,7 +83,7 @@ namespace
             particles.download(stream);
 
             auto expected = particle;
-            test::applyHostMotionStage(expected, gravity, stage, timeStep);
+            test::applyMotionStageHost(expected, gravity, stage, timeStep);
             particle = particles.host(1);
             test::checkMotion(particle.position(), expected.position(), "device position");
             test::checkMotion(particle.velocity(), expected.velocity(), "device velocity");

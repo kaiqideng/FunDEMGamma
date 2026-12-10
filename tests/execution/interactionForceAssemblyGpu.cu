@@ -35,7 +35,7 @@ namespace
         spheres.upload(stream);
         batch.build(spheres);
         batch.upload(stream);
-        batch.contacts().ensureDeviceRows(8, stream);
+        batch.contacts().ensureRowsDevice(8, stream);
 
         SpatialGridStorage grid;
         grid.build(spheres, {-1, -1, -1}, {3, 1, 1});

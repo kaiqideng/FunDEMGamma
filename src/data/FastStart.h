@@ -15,6 +15,7 @@
 
 #include <filesystem>
 #include <functional>
+#include <string_view>
 #include <vector>
 
 namespace fundem
@@ -30,12 +31,12 @@ namespace fundem
         hid_t id_;
     };
 
-    /// History rows and the one-past-end offset of each owner in native row order.
-    template <class t_history>
-    struct FastStartContactHistory
+    /// Active contacts and the corresponding native master or node ranges.
+    template <class t_contact>
+    struct FastStartContactTable
     {
-        std::vector<ContactHistoryRange> ranges;
-        std::vector<t_history> rows;
+        std::vector<NeighborRange> ranges;
+        std::vector<t_contact> rows;
     };
 
     /// A validated host checkpoint staged before it is installed in the solver.
@@ -58,9 +59,10 @@ namespace fundem
         std::vector<Bond> sphereSphereBonds;
         std::vector<Bond> sphereLevelSetBonds;
         std::vector<Bond> levelSetLevelSetBonds;
-        FastStartContactHistory<SphereRelatedContactHistory> sphereSphereHistory;
-        FastStartContactHistory<SphereRelatedContactHistory> sphereLevelSetHistory;
-        FastStartContactHistory<LevelSetContactHistory> levelSetLevelSetHistory;
+        FastStartContactTable<SphereRelatedContact> sphereSphereContacts;
+        FastStartContactTable<SphereRelatedContact> sphereLevelSetContacts;
+        FastStartContactTable<LevelSetContact> levelSetLevelSetContacts;
+        std::filesystem::path extensionPath;
     };
 
     /// Borrows synchronized solver tables for the duration of a checkpoint write.
@@ -85,17 +87,29 @@ namespace fundem
         Real timeStep;
     };
 
+    /// Finds the valid sibling extension of a split checkpoint, if present.
+    /// @param path Main Gamma fast-start archive.
+    std::filesystem::path findFastStartExtensionPath(const std::filesystem::path& path);
+
     /// Reads and validates a checkpoint, then opens its extension for the derived solver.
+    /// @param data Staged DEM tables and matched extension path.
+    /// @param path Main Gamma fast-start archive.
+    /// @param readExtension Reads from the sidecar for split archives or the main file for legacy archives.
+    /// @param extensionKind Coupling module identifier, empty for standalone DEM.
     void readFastStartFile(
         FastStartData& data,
         const std::filesystem::path& path,
         const std::function<void(const FastStartFile&, const FastStartData&)>& readExtension,
-        bool expectsSPH);
+        std::string_view extensionKind);
 
-    /// Publishes one complete checkpoint, including the derived solver's extension.
+    /// Publishes a checkpoint after the optional extension has been written.
+    /// @param path Stable path of the main Gamma fast-start archive.
+    /// @param output Synchronized DEM tables and time state to write.
+    /// @param writeExtension Writes to the sidecar for coupled archives.
+    /// @param extensionKind Coupling module identifier, empty for standalone DEM.
     void writeFastStartFile(
         const std::filesystem::path& path,
         const FastStartOutput& output,
         const std::function<void(const FastStartFile&)>& writeExtension,
-        bool containsSPH);
+        std::string_view extensionKind);
 } // namespace fundem

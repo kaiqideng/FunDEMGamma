@@ -26,7 +26,7 @@ namespace fundem
 
         /// Allocates device scratch space and returns an owner that enqueues release on the same stream.
         /// @param stream Stream ordering buffer allocation, use and release.
-        auto allocateDeviceBufferOnStream(std::size_t bufferBytes, cudaStream_t stream)
+        auto allocateBufferOnStreamDevice(std::size_t bufferBytes, cudaStream_t stream)
         {
             void* deviceBuffer{};
             throwOnCudaError(cudaMallocAsync(&deviceBuffer, bufferBytes, stream));
@@ -135,7 +135,7 @@ namespace fundem
             const std::size_t mappingBufferBytes =
                 static_cast<std::size_t>(maxParticlesPerGridLevel) * sizeof(std::int64_t) +
                 gridLevelCount * sizeof(int);
-            const auto mappingBuffer = allocateDeviceBufferOnStream(mappingBufferBytes, stream);
+            const auto mappingBuffer = allocateBufferOnStreamDevice(mappingBufferBytes, stream);
             auto* unsortedCellHashes = static_cast<std::int64_t*>(mappingBuffer.get());
             auto* deviceOccupiedCellCounts = reinterpret_cast<int*>(unsortedCellHashes + maxParticlesPerGridLevel);
             throwOnCudaError(cudaMemsetAsync(deviceOccupiedCellCounts, 0, gridLevelCount * sizeof(int), stream));
@@ -191,7 +191,7 @@ namespace fundem
                 std::size_t sortWorkspaceBytes{}, selectWorkspaceBytes{};
                 launchSortParticlesByCellHash(sortWorkspaceBytes, nullptr);
                 launchSelectOccupiedCells(selectWorkspaceBytes, nullptr);
-                const auto workspace = allocateDeviceBufferOnStream(
+                const auto workspace = allocateBufferOnStreamDevice(
                     std::max(sortWorkspaceBytes, selectWorkspaceBytes),
                     stream);
                 launchSortParticlesByCellHash(sortWorkspaceBytes, workspace.get());

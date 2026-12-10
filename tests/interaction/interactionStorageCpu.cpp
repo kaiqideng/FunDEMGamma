@@ -99,16 +99,24 @@ namespace
         require(spheres.bonds().host(0).damageFactor() == 0.25 && mixed.bonds().size() == 0,
                 "persistent damage belongs to its bond batch");
 
+        rebuilt.setSlidingSpringDeformation(Vec3::unitZ());
+        sphereSphere.contacts().add(rebuilt);
+        sphereSphere.contactRanges().host(0) = range(1, 1);
         spheresForBond.resizeHost(3);
         sphereSphere.build(spheresForBond);
         require(spheres.contactHistoryRanges().size() == 3 && spheres.contactHistoryRanges().host(0).endOffset() == 1,
                 "sphere build retains the original history range");
         for (std::size_t owner = 1; owner < 3; ++owner)
         {
-            require(spheres.contactHistoryRanges().host(owner).endOffset() == 1 &&
-                    spheres.contactRanges().host(owner).count() == 0 && spheres.contactRanges().host(owner).endOffset() == 0,
-                    "new sphere owners have empty history intervals at the retained end");
+            require(spheres.contactHistoryRanges().host(owner).endOffset() == 0 &&
+                    spheres.contactRanges().host(owner).count() == 0 && spheres.contactRanges().host(owner).endOffset() == 1,
+                    "new sphere owners inherit the active end and default-initialize history");
         }
+        sphereSphere.captureContactHistory();
+        require(spheres.contactHistoryRanges().host(1).endOffset() == 1 &&
+                spheres.contactHistoryRanges().host(2).endOffset() == 1 &&
+                spheres.contactHistories().host(0).slidingSpringDeformation() == Vec3::unitZ(),
+                "sphere capture fills newly added history ranges from the active table");
     }
 
     void checkLevelSetOwners()
@@ -181,9 +189,20 @@ namespace
                 "level-set build retains existing node histories and appends an empty particle neighbor range");
         for (std::size_t nodeIndex = 3; nodeIndex < 6; ++nodeIndex)
         {
-            require(stored.contactHistoryRanges().host(nodeIndex).endOffset() == 1 &&
-                    stored.nodeContactRanges().host(nodeIndex).count() == 0 && stored.nodeContactRanges().host(nodeIndex).endOffset() == 0,
-                    "new surface nodes have empty history intervals at the retained end");
+            require(stored.contactHistoryRanges().host(nodeIndex).endOffset() == 0 &&
+                    stored.nodeContactRanges().host(nodeIndex).count() == 0 &&
+                    stored.nodeContactRanges().host(nodeIndex).endOffset() == 1,
+                    "new surface nodes inherit the active end and default-initialize history");
+        }
+        batch.contacts().host(0).setTangentialSpringDeformation(Vec3::unitY());
+        batch.captureContactHistory();
+        require(stored.contactHistories().size() == 1 &&
+                stored.contactHistories().host(0).tangentialSpringDeformation() == Vec3::unitY(),
+                "level-set capture copies the active contact state");
+        for (std::size_t nodeIndex = 3; nodeIndex < 6; ++nodeIndex)
+        {
+            require(stored.contactHistoryRanges().host(nodeIndex).endOffset() == 1,
+                    "level-set capture fills newly added history ranges from the active table");
         }
     }
 

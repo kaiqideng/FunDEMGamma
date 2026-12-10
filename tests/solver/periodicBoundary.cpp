@@ -51,7 +51,7 @@ namespace
 
 #if FUNDEMGAMMA_HAS_CUDA
     /// Reads the total from the current GPU scan on the stream supplied to the DEMSolver callback.
-    int deviceCount(const NeighborRangeStorage& ranges, cudaStream_t stream)
+    int countDevice(const NeighborRangeStorage& ranges, cudaStream_t stream)
     {
         const auto ends = ranges.device<NeighborRange::EndOffsetField>();
         if (ends.size == 0)
@@ -278,8 +278,8 @@ namespace
             const SphereRelatedInteractionStorage& ss, const SphereRelatedInteractionStorage& sl,
             const LevelSetInteractionStorage& ll, std::size_t step, cudaStream_t stream) override
         {
-            contactCounts_.at(step) = {deviceCount(ss.contactRanges(), stream), deviceCount(sl.contactRanges(), stream),
-                                       deviceCount(ll.nodeContactRanges(), stream)};
+            contactCounts_.at(step) = {countDevice(ss.contactRanges(), stream), countDevice(sl.contactRanges(), stream),
+                                       countDevice(ll.nodeContactRanges(), stream)};
         }
 
         void applyExternalLoadsHybrid(
@@ -287,7 +287,7 @@ namespace
             const SphereRelatedInteractionStorage& ss, const SphereRelatedInteractionStorage& sl,
             const LevelSetInteractionStorage::ConstHostView& ll, std::size_t step, cudaStream_t stream) override
         {
-            contactCounts_.at(step) = {deviceCount(ss.contactRanges(), stream), deviceCount(sl.contactRanges(), stream),
+            contactCounts_.at(step) = {countDevice(ss.contactRanges(), stream), countDevice(sl.contactRanges(), stream),
                                        ll.contactCount()};
         }
 #endif

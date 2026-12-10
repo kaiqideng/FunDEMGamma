@@ -19,7 +19,7 @@ namespace fundem::test
     };
 
     template <class t_particle>
-    void applyHostMotionStage(t_particle& particle, const Vec3& gravity, MotionStage stage, Real timeStep)
+    void applyMotionStageHost(t_particle& particle, const Vec3& gravity, MotionStage stage, Real timeStep)
     {
         if (stage == MotionStage::Velocity)
         {

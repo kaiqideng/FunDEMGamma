@@ -15,6 +15,11 @@ namespace fundem
 #if FUNDEMGAMMA_HAS_CUDA
     void SphereRelatedInteractionStorage::upload(cudaStream_t stream)
     {
+        const int uploadedContactCount = contactCount();
+        if (uploadedContactCount < 0)
+        {
+            throw std::range_error("The final host contact range end offset is negative.");
+        }
         const auto sphereCount = contactRanges_.size();
         if (contactHistoryRanges_.size() != sphereCount)
         {
@@ -38,6 +43,7 @@ namespace fundem
         contactHistoryRanges_.upload(stream);
         contactHistories_.upload(stream);
         bonds_.upload(stream);
+        contactCountDevice_ = uploadedContactCount;
     }
 
     void SphereRelatedInteractionStorage::download(cudaStream_t stream)
@@ -51,25 +57,22 @@ namespace fundem
 
     int SphereRelatedInteractionStorage::downloadContactCount(cudaStream_t stream)
     {
-        const int activeContactCount = readDeviceContactCount(stream);
-        contacts_.ensureDeviceRows(static_cast<std::size_t>(activeContactCount), stream);
-        return activeContactCount;
+        const int activeContactCount = readContactCountDevice(stream);
+        contacts_.ensureRowsDevice(static_cast<std::size_t>(activeContactCount), stream);
+        contactCountDevice_ = activeContactCount;
+        return contactCountDevice_;
     }
 
     void SphereRelatedInteractionStorage::captureContactHistory(cudaStream_t stream)
     {
-        captureContactHistory(static_cast<std::size_t>(readDeviceContactCount(stream)), stream);
-    }
-
-    void SphereRelatedInteractionStorage::captureContactHistory(std::size_t activeContactCount, cudaStream_t stream)
-    {
+        const auto activeContactCount = static_cast<std::size_t>(contactCountDevice_);
         const auto currentContactRangeOffsetEnds = contactRanges_.device<NeighborRange::EndOffsetField>();
         if (activeContactCount > 0 && activeContactCount > contacts_.device().size)
         {
             throw std::out_of_range("Scanned contact count exceeds the available device contacts.");
         }
-        contactHistories_.ensureDeviceRows(activeContactCount, stream);
-        contactHistoryRanges_.ensureDeviceRows(currentContactRangeOffsetEnds.size, stream);
+        contactHistories_.ensureRowsDevice(activeContactCount, stream);
+        contactHistoryRanges_.ensureRowsDevice(currentContactRangeOffsetEnds.size, stream);
 
         const auto copyRows = [stream](auto destination, auto source, std::size_t rowCount)
         {
@@ -105,8 +108,8 @@ namespace fundem
                 throw std::runtime_error(cudaGetErrorString(status));
             }
         }
-        contactHistories_.resizeDeviceRows(activeContactCount, stream);
-        contactHistoryRanges_.resizeDeviceRows(currentContactRangeOffsetEnds.size, stream);
+        contactHistories_.resizeRowsDevice(activeContactCount, stream);
+        contactHistoryRanges_.resizeRowsDevice(currentContactRangeOffsetEnds.size, stream);
     }
 #endif
 
@@ -173,17 +176,17 @@ namespace fundem
         }
         contactRanges_.reserveHost(sphereCount);
         contactHistoryRanges_.reserveHost(sphereCount);
+        const std::size_t previousContactRangeCount = contactRanges_.size();
         contactRanges_.resizeHost(sphereCount);
-        const std::size_t previousHistoryRangeCount = contactHistoryRanges_.size();
-        contactHistoryRanges_.resizeHost(sphereCount);
-        if (previousHistoryRangeCount > 0 && previousHistoryRangeCount < sphereCount)
+        if (previousContactRangeCount > 0 && previousContactRangeCount < sphereCount)
         {
-            const int historyEndOffset = contactHistoryRanges_.host(previousHistoryRangeCount - 1).endOffset();
-            for (std::size_t sphereIndex = previousHistoryRangeCount; sphereIndex < sphereCount; ++sphereIndex)
+            const int contactEndOffset = contactRanges_.host(previousContactRangeCount - 1).endOffset();
+            for (std::size_t sphereIndex = previousContactRangeCount; sphereIndex < sphereCount; ++sphereIndex)
             {
-                contactHistoryRanges_.host(sphereIndex).setEndOffset(historyEndOffset);
+                contactRanges_.host(sphereIndex).setEndOffset(contactEndOffset);
             }
         }
+        contactHistoryRanges_.resizeHost(sphereCount);
     }
 
     void SphereRelatedInteractionStorage::captureContactHistory()
@@ -214,7 +217,7 @@ namespace fundem
     }
 
 #if FUNDEMGAMMA_HAS_CUDA
-    int SphereRelatedInteractionStorage::readDeviceContactCount(cudaStream_t stream) const
+    int SphereRelatedInteractionStorage::readContactCountDevice(cudaStream_t stream) const
     {
         const auto endOffsets = contactRanges_.device<NeighborRange::EndOffsetField>();
         if (endOffsets.size == 0)
@@ -229,7 +232,7 @@ namespace fundem
         {
             status = cudaStreamSynchronize(stream);
         }
-        if (status != cudaSuccess)
+        else
         {
             throw std::runtime_error(cudaGetErrorString(status));
         }

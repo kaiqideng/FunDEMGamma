@@ -25,7 +25,7 @@ namespace
             ranges.get<NeighborRange::EndOffsetField>(ownerIndex);
     }
 
-    __global__ void assignDeviceCountsKernel(NeighborRangeStorage::DeviceView ranges)
+    __global__ void assignCountsKernelDevice(NeighborRangeStorage::DeviceView ranges)
     {
         const std::size_t ownerIndex = blockIdx.x * blockDim.x + threadIdx.x;
         if (ownerIndex < ranges.size)
@@ -34,7 +34,7 @@ namespace
         }
     }
 
-    bool launchCheckDevicePrefixSum(cudaStream_t stream)
+    bool launchCheckPrefixSumDevice(cudaStream_t stream)
     {
         NeighborRangeStorage empty;
         empty.upload(stream);
@@ -49,7 +49,7 @@ namespace
         constexpr int k_blockCount = (k_ownerCount + k_threadsPerBlock - 1) / k_threadsPerBlock;
         NeighborRangeStorage ranges(k_ownerCount);
         ranges.upload(stream);
-        assignDeviceCountsKernel<<<k_blockCount, k_threadsPerBlock, 0, stream>>>(ranges.device());
+        assignCountsKernelDevice<<<k_blockCount, k_threadsPerBlock, 0, stream>>>(ranges.device());
         if (cudaGetLastError() != cudaSuccess)
         {
             return false;
@@ -113,7 +113,7 @@ int main()
 {
     const fundem::test::CudaTestStream testStream;
     const cudaStream_t stream = testStream.get();
-    if (!launchCheckDevicePrefixSum(stream))
+    if (!launchCheckPrefixSumDevice(stream))
     {
         std::fprintf(stderr, "Device prefix sum failed for an empty or multi-block range table\n");
         return 1;

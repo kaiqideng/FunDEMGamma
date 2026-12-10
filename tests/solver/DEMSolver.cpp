@@ -12,7 +12,9 @@
 #include <hdf5.h>
 #endif
 
+#include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -97,6 +99,7 @@ namespace
         using DEMSolver::step;
         using DEMSolver::stepIndex;
         using DEMSolver::time;
+        using DEMSolver::writeAnimationFrame;
 
         /// Selects the fixture backend and output directory for a fresh or restored case.
         void configureExecution()
@@ -177,6 +180,72 @@ namespace
             particle.setVelocity({0, 2, 0});
             particle.setAngularVelocity(angularVelocity);
             add(particle);
+        }
+
+        /// Creates exactly one contact of each type with nonzero tangential or rotational history.
+        void configureContactArchive()
+        {
+            configure();
+
+            LinearContactMaterial sphereLaw;
+            sphereLaw.setParticleMaterialIndices(particleMaterials(), 0, 0);
+            sphereLaw.setNormalStiffness(k_normalStiffness);
+            sphereLaw.setSlidingStiffness(12);
+            sphereLaw.setRollingStiffness(8);
+            sphereLaw.setTorsionalStiffness(k_torsionalStiffness);
+            sphereLaw.setSlidingFrictionCoefficient(10);
+            sphereLaw.setRollingFrictionCoefficient(10);
+            sphereLaw.setTorsionalFrictionCoefficient(10);
+            sphereLaw.setStiffnessEnabled(true);
+            add(sphereLaw);
+
+            const auto addSpinningSphere = [&](Real x, const Vec3& velocity)
+            {
+                Sphere sphere;
+                sphere.setRadiusAndParticleMaterialIndex(particleMaterials(), k_sphereRadius, 0);
+                sphere.setPosition({x, 0, 0});
+                sphere.setVelocity(velocity);
+                sphere.setAngularVelocity({1, 0, 1});
+                add(sphere);
+            };
+            addSpinningSphere(0.25, {});
+            addSpinningSphere(3.9, {0, 1, 0});
+
+            LevelSetContactMaterial levelSetLaw;
+            levelSetLaw.setParticleMaterialIndices(particleMaterials(), 0, 0);
+            levelSetLaw.setNormalStiffnessPerUnitArea(1000);
+            levelSetLaw.setTangentialStiffnessPerUnitArea(20);
+            levelSetLaw.setTangentialFrictionCoefficient(10);
+            add(levelSetLaw);
+
+            levelset::BoxParticle box(Vec3{1, 1, 1});
+            box.buildLevelsetGrid(0.25, 4);
+            GeometryInput geometry = box;
+            SurfaceNode contactNode;
+            contactNode.setLocalPosition({0.5, 0, 0});
+            contactNode.setArea(1);
+            geometry.setSurfaceNodes({contactNode});
+            geometry.setSurfaceTriangles({});
+            const int geometryIndex = add(geometry);
+
+            const auto addBox = [&](const Vec3& position, bool fixed)
+            {
+                LevelSetParticle particle;
+                particle.setGeometryAndParticleMaterialIndices(geometries(), particleMaterials(), geometryIndex, 0);
+                particle.setPosition(position);
+                if (fixed)
+                {
+                    particle.setInfiniteMass();
+                }
+                else
+                {
+                    particle.setVelocity({0, 1, 0});
+                }
+                add(particle);
+            };
+            addBox({3, 0, 0}, true);
+            addBox({-0.25, 3, 0}, false);
+            addBox({0.65, 3, 0}, true);
         }
 
         std::vector<std::size_t> evaluatedSteps;
@@ -270,8 +339,8 @@ namespace
                     spheres[row].force = spheres[row].torque = Vec3::zero();
                 }
             }
-            setHostExternalCouplingLoads(spheres, k_sphereLoads, evaluationStep);
-            setHostExternalCouplingLoads(levelSets, k_levelSetLoads, evaluationStep);
+            setExternalCouplingLoadsHost(spheres, k_sphereLoads, evaluationStep);
+            setExternalCouplingLoadsHost(levelSets, k_levelSetLoads, evaluationStep);
             recordLoadEvaluation(evaluationStep);
         }
 
@@ -311,8 +380,8 @@ namespace
                 throwOnCudaError(cudaMemsetAsync(
                     spheres.fieldData<RigidBody::TorqueField>(), 0, spheres.size * sizeof(Vec3), stream));
             }
-            setDeviceExternalCouplingLoads(spheres, k_sphereLoads, evaluationStep, stream);
-            setDeviceExternalCouplingLoads(levelSets, k_levelSetLoads, evaluationStep, stream);
+            setExternalCouplingLoadsDevice(spheres, k_sphereLoads, evaluationStep, stream);
+            setExternalCouplingLoadsDevice(levelSets, k_levelSetLoads, evaluationStep, stream);
             recordLoadEvaluation(evaluationStep);
         }
 
@@ -329,8 +398,8 @@ namespace
                 throwOnCudaError(cudaMemsetAsync(
                     spheres.fieldData<RigidBody::TorqueField>(), 0, spheres.size * sizeof(Vec3), stream));
             }
-            setDeviceExternalCouplingLoads(spheres, k_sphereLoads, evaluationStep, stream);
-            setHostExternalCouplingLoads(levelSets, k_levelSetLoads, evaluationStep);
+            setExternalCouplingLoadsDevice(spheres, k_sphereLoads, evaluationStep, stream);
+            setExternalCouplingLoadsHost(levelSets, k_levelSetLoads, evaluationStep);
             recordLoadEvaluation(evaluationStep);
         }
 
@@ -348,28 +417,28 @@ namespace
                         "The device coupling hook received the wrong backend or particle rows.");
                 if (hasDeviceLevelSets)
                 {
-                    addDeviceProbedCouplingLoads(levelSetCoupledSteps, levelSets, k_levelSetLoads, stream);
+                    addProbedCouplingLoadsDevice(levelSetCoupledSteps, levelSets, k_levelSetLoads, stream);
                 }
-                addDeviceProbedCouplingLoads(sphereCoupledSteps, spheres, k_sphereLoads, stream);
+                addProbedCouplingLoadsDevice(sphereCoupledSteps, spheres, k_sphereLoads, stream);
             }
         }
 
         /// Seeds the external force and torque for one device fixture row.
         template <class t_storage>
-        void setDeviceExternalCouplingLoads(const DEMParticleStatesDevice<t_storage>& particles,
+        void setExternalCouplingLoadsDevice(const DEMParticleStatesDevice<t_storage>& particles,
                                             const CouplingLoads& loads, std::size_t evaluationStep, cudaStream_t stream)
         {
             if (probeCouplingLoads)
             {
                 require(particles.size == 1, "The external load hook did not receive its device fixture row.");
                 const Real scale = 1 + static_cast<Real>(evaluationStep);
-                writeDeviceCouplingLoads(particles, scale * loads.externalForce, scale * loads.externalTorque, stream);
+                writeCouplingLoadsDevice(particles, scale * loads.externalForce, scale * loads.externalTorque, stream);
             }
         }
 
         /// Reads the assembled device loads before adding the coupling loads on the callback stream.
         template <class t_storage>
-        void addDeviceProbedCouplingLoads(
+        void addProbedCouplingLoadsDevice(
             std::vector<std::size_t>& coupledSteps,
             const DEMParticleStatesDevice<t_storage>& particles,
             const CouplingLoads& loads,
@@ -383,12 +452,12 @@ namespace
                                              sizeof(Vec3), cudaMemcpyDeviceToHost, stream));
             throwOnCudaError(cudaStreamSynchronize(stream));
             addProbedCouplingLoads(force, torque, coupledSteps, loads);
-            writeDeviceCouplingLoads(particles, force, torque, stream);
+            writeCouplingLoadsDevice(particles, force, torque, stream);
         }
 
         /// Copies the fixture loads to the device and keeps the source values alive until completion.
         template <class t_storage>
-        static void writeDeviceCouplingLoads(const DEMParticleStatesDevice<t_storage>& particles,
+        static void writeCouplingLoadsDevice(const DEMParticleStatesDevice<t_storage>& particles,
                                              const Vec3& force, const Vec3& torque, cudaStream_t stream)
         {
             throwOnCudaError(cudaMemcpyAsync(particles.template fieldData<PointMass::ForceField>(), &force,
@@ -401,7 +470,7 @@ namespace
 
         /// Seeds the external force and torque for one host fixture row.
         template <class t_particle>
-        void setHostExternalCouplingLoads(const DEMParticleStatesHost<t_particle>& particles,
+        void setExternalCouplingLoadsHost(const DEMParticleStatesHost<t_particle>& particles,
                                           const CouplingLoads& loads, std::size_t evaluationStep)
         {
             if (probeCouplingLoads)
@@ -733,10 +802,11 @@ namespace
         return value;
     }
 
-    /// Checks the saved clock and required top-level model and state groups.
+    /// Checks the pure DEM archive kind, saved clock and required model and state groups.
     void checkFastStartClock(const fs::path& path, std::size_t expectedStep)
     {
-        require(fs::is_regular_file(path), "The completed run did not publish DEM.fstart.");
+        require(fs::is_regular_file(path), "The completed run did not publish restart.fstart.");
+        require(readAttribute(path, "/", "solver_kind") == 0, "A pure DEM archive must report the DEM solver kind.");
         require(readAttribute(path, "/simulation", "step_index") == static_cast<double>(expectedStep) &&
                 isNearlyEqual(readAttribute(path, "/simulation", "time"), expectedStep * k_timeStep) &&
                 readAttribute(path, "/simulation", "time_step") == k_timeStep,
@@ -827,8 +897,9 @@ namespace
         configureModel(split);
         split.addSteps(1);
         split.run();
-        const auto source = splitDirectory / "DEM.fstart";
+        const auto source = splitDirectory / "restart.fstart";
         checkFastStartClock(source, 1);
+        require(!fs::exists(splitDirectory / "DEM.fstart"), "A new pure DEM run wrote the legacy checkpoint name.");
 
         const auto restoredDirectory = root / "restored";
         DEMSolverProbe restored(restoredDirectory, mode);
@@ -853,7 +924,7 @@ namespace
                 "A loaded model advanced or generated output before the caller scheduled new steps.");
         restored.addSteps(1);
         restored.run();
-        checkFastStartClock(restoredDirectory / "DEM.fstart", 2);
+        checkFastStartClock(restoredDirectory / "restart.fstart", 2);
         require(restored.evaluatedSteps == std::vector<std::size_t>{2} &&
                 !fs::exists(restoredDirectory / "animation/frame_step_000000000001.vtkhdf"),
                 "A loaded model re-evaluated or re-recorded its saved step.");
@@ -874,6 +945,183 @@ namespace
                 "The resumed level-set body differs from the uninterrupted calculation.");
     }
 
+    /// Checks complete contact fields and the signed spring seed at a split step in all execution modes.
+    void checkActiveContactFastStart(const fs::path& root, DEMExecutionMode mode)
+    {
+        DEMSolverProbe continuous(root / "continuous", mode);
+        continuous.configureContactArchive();
+        continuous.addSteps(2);
+        continuous.run();
+
+        DEMSolverProbe split(root / "split", mode);
+        split.configureContactArchive();
+        split.addSteps(1);
+        split.run();
+        const auto source = root / "split/restart.fstart";
+        checkFastStartClock(source, 1);
+        require(readAttribute(source, "/", "format_version") == 2, "Pure DEM must publish a version-two checkpoint.");
+
+        constexpr const char* k_batches[] = {
+            "sphere_sphere_contacts", "sphere_level_set_contacts", "level_set_level_set_contacts"};
+
+        const auto invalidSource = root / "invalid.fstart";
+        fs::copy_file(source, invalidSource);
+        {
+            const outputDetail::File file{H5Fopen(invalidSource.c_str(), H5F_ACC_RDWR, H5P_DEFAULT)};
+            const outputDetail::Dataset count{H5Dopen2(
+                file.id(), "/state/sphere_sphere_contacts/owner_ranges/count", H5P_DEFAULT)};
+            constexpr std::int64_t k_invalidCounts[]{1, 1, 0};
+            require(H5Dwrite(count.id(), H5T_NATIVE_INT64, H5S_ALL, H5S_ALL, H5P_DEFAULT, k_invalidCounts) >= 0,
+                    "Could not corrupt the active contact range fixture.");
+        }
+        DEMSolverProbe invalid(root / "invalid", mode);
+        invalid.configureExecution();
+        bool rejected = false;
+        try
+        {
+            invalid.loadFastStart(invalidSource);
+        }
+        catch (const std::invalid_argument&)
+        {
+            rejected = true;
+        }
+        require(rejected && invalid.stepIndex() == 0 && invalid.spheres().size() == 0,
+                "Fast start must reject a corrupt contact range before publishing the model.");
+
+        const auto copyDirectory = root / "copied";
+        const auto copied = copyDirectory / "animation/frame_step_000000000001.vtkhdf";
+        AnimationOutputFields copiedFields;
+        copiedFields.sphereRelatedContacts.add<Contact::ForceField>("force");
+        copiedFields.sphereRelatedContacts.add<SphereRelatedContact::TorqueField>("torque");
+        copiedFields.sphereRelatedContacts.add<SphereRelatedContact::SlidingSpringDeformationField>("sliding_spring_deformation");
+        copiedFields.levelSetContacts.add<Contact::ForceField>("force");
+        copiedFields.levelSetContacts.add<LevelSetContact::TangentialSpringDeformationField>("tangential_spring_deformation");
+        DEMSolverProbe copy(copyDirectory, mode);
+        copy.configureExecution();
+        copy.setAnimationOutputFields(copiedFields);
+        copy.loadFastStart(source);
+        copy.initialize();
+        copy.writeAnimationFrame();
+        copy.finalize();
+        require(copy.stepIndex() == 1 && copy.evaluatedSteps.empty(),
+                "Inspecting restored active contacts must preserve the saved state without searching.");
+
+        const auto restoredDirectory = root / "restored";
+        DEMSolverProbe restored(restoredDirectory, mode);
+        restored.configureExecution();
+        restored.loadFastStart(source);
+        restored.addSteps(1);
+        restored.run();
+        require(restored.evaluatedSteps == std::vector<std::size_t>{2}, "The saved contact step was re-evaluated.");
+
+        const auto expected = root / "continuous/restart.fstart";
+        const auto actual = restoredDirectory / "restart.fstart";
+        checkFastStartClock(actual, 2);
+        constexpr const char* k_frameBatches[] = {
+            "sphere_sphere_contact", "sphere_level_set_contact", "level_set_level_set_contact"};
+        const std::vector<double> ownerEnds[] = {{1, 1, 1}, {0, 0, 1}, {0, 1, 1}};
+        const std::vector<double> ownerCounts[] = {{1, 0, 0}, {0, 0, 1}, {0, 1, 0}};
+        constexpr const char* k_baseColumns[] = {
+            "master_particle_index", "slave_particle_index", "force", "point", "normal", "overlap",
+            "effective_mass", "normal_force_magnitude", "normal_elastic_energy"};
+        constexpr const char* k_sphereColumns[] = {
+            "torque", "effective_radius", "sliding_elastic_energy", "rolling_elastic_energy", "torsional_elastic_energy",
+            "sliding_spring_deformation", "rolling_spring_deformation", "torsional_spring_deformation"};
+        constexpr const char* k_levelSetColumns[] = {
+            "global_surface_node_index", "area", "tangential_elastic_energy", "tangential_spring_deformation"};
+        for (std::size_t batch = 0; batch < 3; ++batch)
+        {
+            const std::string group = std::string("/state/") + k_batches[batch];
+            for (const auto& archive : {source, expected, actual})
+            {
+                require(readValues(archive, (group + "/owner_ranges/count").c_str()) == ownerCounts[batch] &&
+                        readValues(archive, (group + "/owner_ranges/end_offset").c_str()) == ownerEnds[batch],
+                        "A restored active contact has missing or incorrectly ordered owner ranges.");
+            }
+            const std::string frameGroup = std::string("/ONDEM/Interactions/") + k_frameBatches[batch];
+            const auto checkRestoredColumn = [&](const char* checkpointColumn, const char* frameColumn)
+            {
+                require(readValues(source, (group + "/contacts/" + checkpointColumn).c_str()) ==
+                            readValues(copied, (frameGroup + "/" + frameColumn).c_str()),
+                        "The loaded active contact differs at the saved step.");
+            };
+            checkRestoredColumn("point", "contact_point");
+            checkRestoredColumn("normal", "normal");
+            checkRestoredColumn("force", "force");
+            if (batch < 2)
+            {
+                checkRestoredColumn("torque", "torque");
+                checkRestoredColumn("sliding_spring_deformation", "sliding_spring_deformation");
+            }
+            else
+            {
+                checkRestoredColumn("tangential_spring_deformation", "tangential_spring_deformation");
+            }
+
+            const auto checkColumn = [&](const char* column)
+            {
+                const auto dataset = group + "/contacts/" + column;
+                require(readValues(expected, dataset.c_str()) == readValues(actual, dataset.c_str()),
+                        "The resumed active contact field differs from the continuous run.");
+            };
+            for (const char* column : k_baseColumns)
+            {
+                checkColumn(column);
+            }
+            if (batch < 2)
+            {
+                for (const char* column : k_sphereColumns)
+                {
+                    checkColumn(column);
+                }
+            }
+            else
+            {
+                for (const char* column : k_levelSetColumns)
+                {
+                    checkColumn(column);
+                }
+            }
+
+            const auto checkNonzero = [&](const fs::path& archive, const char* column)
+            {
+                const auto values = readValues(archive, (group + "/contacts/" + column).c_str());
+                require(std::any_of(values.begin(), values.end(), [](double value) { return value != 0; }),
+                        "The contact archive fixture did not generate the expected nonzero state.");
+            };
+            for (const auto& archive : {source, actual})
+            {
+                for (const char* column : {"force", "point", "normal", "overlap", "effective_mass",
+                                          "normal_force_magnitude", "normal_elastic_energy"})
+                {
+                    checkNonzero(archive, column);
+                }
+                if (batch < 2)
+                {
+                    for (const char* column : {"torque", "sliding_spring_deformation", "rolling_spring_deformation",
+                                              "torsional_spring_deformation"})
+                    {
+                        checkNonzero(archive, column);
+                    }
+                }
+                else
+                {
+                    checkNonzero(archive, "tangential_spring_deformation");
+                }
+            }
+        }
+
+        for (const char* bodyTable : {"spheres", "level_set_particles"})
+        {
+            for (const char* column : {"position", "orientation", "velocity", "angular_velocity", "force", "torque"})
+            {
+                const auto dataset = std::string("/state/") + bodyTable + '/' + column;
+                require(readValues(expected, dataset.c_str()) == readValues(actual, dataset.c_str()),
+                        "Active contact restart changed the completed rigid-body state.");
+            }
+        }
+    }
+
     /// Checks animation cadence, initial loads and the archive written at the end of each successful run.
     void checkScheduledOutputs(const fs::path& root, DEMExecutionMode mode)
     {
@@ -882,7 +1130,7 @@ namespace
             DEMSolverProbe solver(initializationOnly, mode);
             solver.configure();
             solver.initialize();
-            require(!fs::exists(initializationOnly / "DEM.fstart") &&
+            require(!fs::exists(initializationOnly / "restart.fstart") &&
                     fs::is_regular_file(initializationOnly / "animation/geometry.vtkhdf") &&
                     !fs::exists(initializationOnly / "animation/frame_step_000000000000.vtkhdf"),
                     "Initialization with no remaining steps must write only the animation geometry.");
@@ -897,7 +1145,7 @@ namespace
             solver.initialize();
             const auto animation = initializationOutput / "animation";
             require(solver.stepIndex() == 0 && solver.evaluatedSteps == std::vector<std::size_t>{0} &&
-                    !fs::exists(initializationOutput / "DEM.fstart") &&
+                    !fs::exists(initializationOutput / "restart.fstart") &&
                     fs::is_regular_file(animation / "frame_step_000000000000.vtkhdf"),
                     "Initialization must evaluate step zero and save its frame before publishing an archive.");
             require(readAnimationScene(animation).find("frame_step_000000000000.vtkhdf") != std::string::npos,
@@ -908,7 +1156,7 @@ namespace
             require(solver.state() == DEMSolverState::Configurating && solver.stepIndex() == 1 &&
                     isNearlyEqual(solver.spheres().host(0).position().y, k_timeStep),
                     "Direct finalization during Stepping failed to publish the completed step.");
-            require(!fs::exists(initializationOutput / "DEM.fstart") &&
+            require(!fs::exists(initializationOutput / "restart.fstart") &&
                     !fs::exists(animation / "frame_step_000000000001.vtkhdf"),
                     "Direct finalization wrote unscheduled output.");
             solver.addSphere(3);
@@ -976,7 +1224,7 @@ namespace
         require(!fs::exists(staleFrame) && !fs::exists(staleModel) &&
                 !fs::exists(staleDirectory) && !fs::exists(staleFile),
                 "The first initialization retained old output.");
-        const auto archive = root / "DEM.fstart";
+        const auto archive = root / "restart.fstart";
         const auto stepThree = animation / "frame_step_000000000003.vtkhdf";
         checkFastStartClock(archive, 4);
         require(fs::is_regular_file(animation / "geometry.vtkhdf"), "The shared geometry library is missing.");
@@ -1058,12 +1306,12 @@ namespace
                 failed = true;
             }
             require(failed && solver.state() == DEMSolverState::Configurating &&
-                    solver.stepIndex() == 0 && solver.time() == 0 && !fs::exists(initialOutput / "DEM.fstart"),
+                    solver.stepIndex() == 0 && solver.time() == 0 && !fs::exists(initialOutput / "restart.fstart"),
                     "A step-zero animation failure did not finalize the DEMSolver at step zero.");
             require(fs::remove(blocker), "Could not remove the step-zero animation blocker.");
 
             solver.run();
-            checkFastStartClock(initialOutput / "DEM.fstart", 1);
+            checkFastStartClock(initialOutput / "restart.fstart", 1);
             require(solver.stepIndex() == 1 &&
                     !fs::exists(animation / "frame_step_000000000000.vtkhdf") &&
                     fs::is_regular_file(animation / "frame_step_000000000001.vtkhdf"),
@@ -1078,7 +1326,7 @@ namespace
         solver.addSteps(1);
         solver.run();
 
-        const auto archive = root / "DEM.fstart";
+        const auto archive = root / "restart.fstart";
         checkFastStartClock(archive, 1);
         const auto geometryBlocker = root / "animation/geometry.vtkhdf.tmp";
         std::ofstream(geometryBlocker) << "Intentional geometry file collision.";
@@ -1191,6 +1439,7 @@ int main(int argc, char** argv)
     checkTorqueFreeRotation(temporary.path / "torque_free", mode);
     checkTorsionHistory(temporary.path / "torsion_history", mode);
     checkFastStart(temporary.path / "fast_start", mode);
+    checkActiveContactFastStart(temporary.path / "active_contact_fast_start", mode);
     checkOutputFailure(temporary.path / "output_failure", mode);
     checkCalculationFailure(temporary.path / "calculation_failure", mode);
 #else

@@ -110,7 +110,7 @@ namespace
             grid.sortedParticles.size == 0 && grid.cells.size == 0;
     }
 
-    __global__ void checkUploadedHostGridKernel(SpatialGridStorage::SpatialGridView grid, int* result)
+    __global__ void checkUploadedGridKernel(SpatialGridStorage::SpatialGridView grid, int* result)
     {
         const auto& gridLevel = grid.gridLevels[0];
         constexpr int k_lastOccupiedRow = 2;
@@ -122,7 +122,7 @@ namespace
             grid.sortedParticles.get<SortedGridParticle::ParticleIndexField>(2) == 0;
     }
 
-    bool hasDeviceCheckPassed(const int* deviceResult, cudaStream_t stream)
+    bool hasCheckPassedDevice(const int* deviceResult, cudaStream_t stream)
     {
         int hostResult = 0;
         checkCuda(cudaMemcpyAsync(&hostResult, deviceResult, sizeof(hostResult), cudaMemcpyDeviceToHost, stream));
@@ -134,7 +134,7 @@ namespace
     /// @tparam t_field Column to read from the uploaded grid table.
     /// @tparam t_storage Grid cell or sorted particle table.
     template <class t_field, class t_storage>
-    auto readDeviceGridColumn(const t_storage& storage, cudaStream_t stream)
+    auto readGridColumnDevice(const t_storage& storage, cudaStream_t stream)
     {
         const auto view = storage.template device<t_field>();
         const auto* deviceValues = view.template fieldData<t_field>();
@@ -173,11 +173,11 @@ namespace
         require(initialGrid.gridLevels[0].cellRowEnd - initialGrid.gridLevels[0].cellRowBegin == 3 &&
                 initialGrid.gridLevels[2].cellRowEnd - initialGrid.gridLevels[2].cellRowBegin == 1,
                 "GPU separates high-bit keys and merges equal cells");
-        const auto cellHashes = readDeviceGridColumn<GridCell::CellHashField>(grid.cells(), stream);
-        const auto cellBegins = readDeviceGridColumn<GridCell::SortedParticleRowBeginField>(grid.cells(), stream);
-        const auto cellEnds = readDeviceGridColumn<GridCell::SortedParticleRowEndField>(grid.cells(), stream);
-        const auto sortedCellHashes = readDeviceGridColumn<SortedGridParticle::CellHashField>(grid.sortedParticles(), stream);
-        const auto sortedParticleIndices = readDeviceGridColumn<SortedGridParticle::ParticleIndexField>(
+        const auto cellHashes = readGridColumnDevice<GridCell::CellHashField>(grid.cells(), stream);
+        const auto cellBegins = readGridColumnDevice<GridCell::SortedParticleRowBeginField>(grid.cells(), stream);
+        const auto cellEnds = readGridColumnDevice<GridCell::SortedParticleRowEndField>(grid.cells(), stream);
+        const auto sortedCellHashes = readGridColumnDevice<SortedGridParticle::CellHashField>(grid.sortedParticles(), stream);
+        const auto sortedParticleIndices = readGridColumnDevice<SortedGridParticle::ParticleIndexField>(
             grid.sortedParticles(), stream);
         const std::int64_t expectedHashes[]{0, 4294967296LL, 7999999999LL};
         const int expectedBegins[]{0, 1, 3};
@@ -211,10 +211,10 @@ namespace
         const auto& movedGridLevel = movedGrid.gridLevels[2];
         require(movedGrid.gridLevelCount == 3 && movedGridLevel.inverseCellSize == largeParticleInverseCellSize,
                 "GPU mapping updates after particle motion retain the grid levels and cell dimensions");
-        const auto movedCellHashes = readDeviceGridColumn<GridCell::CellHashField>(grid.cells(), stream);
-        const auto movedCellBegins = readDeviceGridColumn<GridCell::SortedParticleRowBeginField>(grid.cells(), stream);
-        const auto movedCellEnds = readDeviceGridColumn<GridCell::SortedParticleRowEndField>(grid.cells(), stream);
-        const auto movedParticleIndices = readDeviceGridColumn<SortedGridParticle::ParticleIndexField>(
+        const auto movedCellHashes = readGridColumnDevice<GridCell::CellHashField>(grid.cells(), stream);
+        const auto movedCellBegins = readGridColumnDevice<GridCell::SortedParticleRowBeginField>(grid.cells(), stream);
+        const auto movedCellEnds = readGridColumnDevice<GridCell::SortedParticleRowEndField>(grid.cells(), stream);
+        const auto movedParticleIndices = readGridColumnDevice<SortedGridParticle::ParticleIndexField>(
             grid.sortedParticles(), stream);
         const int movedCellRow = movedGridLevel.cellRowBegin + 1;
         const int movedParticleRow = movedGridLevel.sortedParticleRowEnd - 1;
@@ -245,7 +245,7 @@ namespace
         spheres.upload<PointMass::PositionField>(stream);
         launchUpdateParticleGridCellMapping(grid, spheres, stream);
         const int firstLargeParticleRow = grid.readOnlyDevice().gridLevels[2].sortedParticleRowBegin;
-        const auto splitParticleIndices = readDeviceGridColumn<SortedGridParticle::ParticleIndexField>(
+        const auto splitParticleIndices = readGridColumnDevice<SortedGridParticle::ParticleIndexField>(
             grid.sortedParticles(), stream);
         require(splitParticleIndices[firstLargeParticleRow] == 5,
                 "moving particle 4 places particle 5 first in the large-particle level");
@@ -254,7 +254,7 @@ namespace
         spheres.upload<PointMass::PositionField>(stream);
         launchUpdateParticleGridCellMapping(grid, spheres, stream);
         const auto mergedGrid = grid.readOnlyDevice();
-        const auto mergedParticleIndices = readDeviceGridColumn<SortedGridParticle::ParticleIndexField>(
+        const auto mergedParticleIndices = readGridColumnDevice<SortedGridParticle::ParticleIndexField>(
             grid.sortedParticles(), stream);
         require(mergedGrid.gridLevels[2].cellRowEnd - mergedGrid.gridLevels[2].cellRowBegin == 1 &&
                 mergedParticleIndices[firstLargeParticleRow] == 4 && mergedParticleIndices[firstLargeParticleRow + 1] == 5,
@@ -278,9 +278,9 @@ namespace
         launchUpdateParticleGridCellMapping(grid, spheres, stream);
         constexpr std::int64_t k_lastHash = (1LL << 48) - 1;
         const auto initialGrid = grid.readOnlyDevice();
-        const auto cellHashes = readDeviceGridColumn<GridCell::CellHashField>(grid.cells(), stream);
-        const auto sortedCellHashes = readDeviceGridColumn<SortedGridParticle::CellHashField>(grid.sortedParticles(), stream);
-        const auto sortedParticleIndices = readDeviceGridColumn<SortedGridParticle::ParticleIndexField>(
+        const auto cellHashes = readGridColumnDevice<GridCell::CellHashField>(grid.cells(), stream);
+        const auto sortedCellHashes = readGridColumnDevice<SortedGridParticle::CellHashField>(grid.sortedParticles(), stream);
+        const auto sortedParticleIndices = readGridColumnDevice<SortedGridParticle::ParticleIndexField>(
             grid.sortedParticles(), stream);
         require(initialGrid.gridLevels[0].cellRowEnd == 2 && cellHashes.size() == 2 && cellHashes[0] == 0 &&
                 cellHashes[1] == k_lastHash && sortedCellHashes[1] == k_lastHash && sortedParticleIndices[1] == 0,
@@ -299,10 +299,10 @@ namespace
         spheres.upload<PointMass::PositionField>(stream);
         launchUpdateParticleGridCellMapping(grid, spheres, stream);
         const auto movedGrid = grid.readOnlyDevice();
-        const auto movedCellHashes = readDeviceGridColumn<GridCell::CellHashField>(grid.cells(), stream);
-        const auto movedCellBegins = readDeviceGridColumn<GridCell::SortedParticleRowBeginField>(grid.cells(), stream);
-        const auto movedCellEnds = readDeviceGridColumn<GridCell::SortedParticleRowEndField>(grid.cells(), stream);
-        const auto movedParticleIndices = readDeviceGridColumn<SortedGridParticle::ParticleIndexField>(
+        const auto movedCellHashes = readGridColumnDevice<GridCell::CellHashField>(grid.cells(), stream);
+        const auto movedCellBegins = readGridColumnDevice<GridCell::SortedParticleRowBeginField>(grid.cells(), stream);
+        const auto movedCellEnds = readGridColumnDevice<GridCell::SortedParticleRowEndField>(grid.cells(), stream);
+        const auto movedParticleIndices = readGridColumnDevice<SortedGridParticle::ParticleIndexField>(
             grid.sortedParticles(), stream);
         require(movedGrid.gridLevels[0].cellRowEnd == 1 && movedCellHashes[0] == 0 && movedCellHashes[1] == -1 &&
                 movedCellBegins[0] == 0 && movedCellEnds[0] == 2,
@@ -318,7 +318,7 @@ namespace
                 "the host mapping finds both particles in the first cell and none in the vacated cell");
     }
 
-    void launchCheckHostDeviceHandoff(int* deviceResult, cudaStream_t stream)
+    void launchCheckHandoffHostToDevice(int* deviceResult, cudaStream_t stream)
     {
         SphereStorage spheres(3);
         for (int index = 0; index < 3; ++index)
@@ -331,9 +331,9 @@ namespace
         grid.build(spheres, {}, {12, 1, 1});
         launchUpdateParticleGridCellMapping(grid, spheres);
         grid.upload(stream);
-        checkUploadedHostGridKernel<<<1, 1, 0, stream>>>(grid.readOnlyDevice(), deviceResult);
+        checkUploadedGridKernel<<<1, 1, 0, stream>>>(grid.readOnlyDevice(), deviceResult);
         checkCuda(cudaGetLastError());
-        require(hasDeviceCheckPassed(deviceResult, stream), "GPU reads the cell ranges and particle indices mapped on the host");
+        require(hasCheckPassedDevice(deviceResult, stream), "GPU reads the cell ranges and particle indices mapped on the host");
 
         const auto candidateMask = [&](Real position)
         {
@@ -353,10 +353,10 @@ namespace
         require(candidateMask(10.1) == 1 && candidateMask(0.1) == 4,
                 "the device update preserves host traversal of the first and last occupied cells");
         const auto movedGrid = grid.readOnlyDevice();
-        const auto movedCellHashes = readDeviceGridColumn<GridCell::CellHashField>(grid.cells(), stream);
-        const auto movedCellBegins = readDeviceGridColumn<GridCell::SortedParticleRowBeginField>(grid.cells(), stream);
-        const auto movedCellEnds = readDeviceGridColumn<GridCell::SortedParticleRowEndField>(grid.cells(), stream);
-        const auto movedParticleIndices = readDeviceGridColumn<SortedGridParticle::ParticleIndexField>(
+        const auto movedCellHashes = readGridColumnDevice<GridCell::CellHashField>(grid.cells(), stream);
+        const auto movedCellBegins = readGridColumnDevice<GridCell::SortedParticleRowBeginField>(grid.cells(), stream);
+        const auto movedCellEnds = readGridColumnDevice<GridCell::SortedParticleRowEndField>(grid.cells(), stream);
+        const auto movedParticleIndices = readGridColumnDevice<SortedGridParticle::ParticleIndexField>(
             grid.sortedParticles(), stream);
         require(movedGrid.gridLevels[0].cellRowEnd == 1 && movedCellHashes[0] == 0 && movedCellHashes[1] == -1 &&
                 movedCellHashes[2] == -1 && movedCellBegins[0] == 0 && movedCellEnds[0] == 3,
@@ -365,17 +365,17 @@ namespace
                 "merging cells after a CPU mapping upload uses the original particle index order");
 
         grid.upload(stream);
-        checkUploadedHostGridKernel<<<1, 1, 0, stream>>>(grid.readOnlyDevice(), deviceResult);
+        checkUploadedGridKernel<<<1, 1, 0, stream>>>(grid.readOnlyDevice(), deviceResult);
         checkCuda(cudaGetLastError());
-        require(hasDeviceCheckPassed(deviceResult, stream), "upload restores the previous host rows and occupied cell bounds");
+        require(hasCheckPassedDevice(deviceResult, stream), "upload restores the previous host rows and occupied cell bounds");
 
         launchUpdateParticleGridCellMapping(grid, spheres);
         checkPreparationRequired(grid);
         require(candidateMask(10.1) == 0 && candidateMask(0.1) == 7,
                 "the updated host mapping finds all particles in the first occupied cell");
         grid.upload(stream);
-        const auto uploadedCellHashes = readDeviceGridColumn<GridCell::CellHashField>(grid.cells(), stream);
-        const auto uploadedParticleIndices = readDeviceGridColumn<SortedGridParticle::ParticleIndexField>(
+        const auto uploadedCellHashes = readGridColumnDevice<GridCell::CellHashField>(grid.cells(), stream);
+        const auto uploadedParticleIndices = readGridColumnDevice<SortedGridParticle::ParticleIndexField>(
             grid.sortedParticles(), stream);
         require(uploadedCellHashes == movedCellHashes && uploadedParticleIndices == movedParticleIndices,
                 "the updated host mapping uploads the same cells and particle order");
@@ -405,11 +405,11 @@ namespace
             const auto mappedGrid = grid.readOnlyDevice();
             require(mappedGrid.gridLevels[0].cellRowEnd == particleCount,
                     "each reconfigured grid has one occupied cell per particle");
-            const auto cellHashes = readDeviceGridColumn<GridCell::CellHashField>(grid.cells(), stream);
-            const auto cellBegins = readDeviceGridColumn<GridCell::SortedParticleRowBeginField>(grid.cells(), stream);
-            const auto cellEnds = readDeviceGridColumn<GridCell::SortedParticleRowEndField>(grid.cells(), stream);
-            const auto sortedCellHashes = readDeviceGridColumn<SortedGridParticle::CellHashField>(grid.sortedParticles(), stream);
-            const auto sortedParticleIndices = readDeviceGridColumn<SortedGridParticle::ParticleIndexField>(
+            const auto cellHashes = readGridColumnDevice<GridCell::CellHashField>(grid.cells(), stream);
+            const auto cellBegins = readGridColumnDevice<GridCell::SortedParticleRowBeginField>(grid.cells(), stream);
+            const auto cellEnds = readGridColumnDevice<GridCell::SortedParticleRowEndField>(grid.cells(), stream);
+            const auto sortedCellHashes = readGridColumnDevice<SortedGridParticle::CellHashField>(grid.sortedParticles(), stream);
+            const auto sortedParticleIndices = readGridColumnDevice<SortedGridParticle::ParticleIndexField>(
                 grid.sortedParticles(), stream);
             for (int row = 0; row < particleCount; ++row)
             {
@@ -448,14 +448,14 @@ int main()
     launchUpdateParticleGridCellMapping(grid, spheres, stream);
     checkSparseViewKernel<<<1, 1, 0, stream>>>(grid.readOnlyDevice(), deviceResult);
     checkCuda(cudaGetLastError());
-    require(hasDeviceCheckPassed(deviceResult, stream), "read-only view exposes sparse metadata and GPU-updated cell and particle rows");
+    require(hasCheckPassedDevice(deviceResult, stream), "read-only view exposes sparse metadata and GPU-updated cell and particle rows");
 
     grid.upload(stream);
     const auto restoredGrid = grid.readOnlyDevice();
-    const auto restoredCellHashes = readDeviceGridColumn<GridCell::CellHashField>(grid.cells(), stream);
-    const auto restoredCellBegins = readDeviceGridColumn<GridCell::SortedParticleRowBeginField>(grid.cells(), stream);
-    const auto restoredCellEnds = readDeviceGridColumn<GridCell::SortedParticleRowEndField>(grid.cells(), stream);
-    const auto restoredParticleCellHashes = readDeviceGridColumn<SortedGridParticle::CellHashField>(
+    const auto restoredCellHashes = readGridColumnDevice<GridCell::CellHashField>(grid.cells(), stream);
+    const auto restoredCellBegins = readGridColumnDevice<GridCell::SortedParticleRowBeginField>(grid.cells(), stream);
+    const auto restoredCellEnds = readGridColumnDevice<GridCell::SortedParticleRowEndField>(grid.cells(), stream);
+    const auto restoredParticleCellHashes = readGridColumnDevice<SortedGridParticle::CellHashField>(
         grid.sortedParticles(), stream);
     require(restoredGrid.gridLevels[0].cellRowBegin == restoredGrid.gridLevels[0].cellRowEnd &&
             restoredCellHashes == std::vector<std::int64_t>{-1, -1} && restoredCellBegins == std::vector<int>{-1, -1} &&
@@ -465,12 +465,12 @@ int main()
     launchUpdateParticleGridCellMapping(grid, spheres, stream);
     checkSparseViewKernel<<<1, 1, 0, stream>>>(grid.readOnlyDevice(), deviceResult);
     checkCuda(cudaGetLastError());
-    require(hasDeviceCheckPassed(deviceResult, stream), "the GPU mapping is reproducible after another upload");
+    require(hasCheckPassedDevice(deviceResult, stream), "the GPU mapping is reproducible after another upload");
 
     checkSearchCellRangeKernel<<<1, 1, 0, stream>>>(deviceResult);
     checkCuda(cudaGetLastError());
-    require(hasDeviceCheckPassed(deviceResult, stream), "centered bounds and rounded tangent grid faces");
-    launchCheckHostDeviceHandoff(deviceResult, stream);
+    require(hasCheckPassedDevice(deviceResult, stream), "centered bounds and rounded tangent grid faces");
+    launchCheckHandoffHostToDevice(deviceResult, stream);
     checkWideSparseGrid(stream);
     checkMaximumSparseHash(stream);
     launchCheckReconfiguration(grid, stream);
@@ -482,6 +482,6 @@ int main()
     launchUpdateParticleGridCellMapping(grid, emptySpheres, stream);
     checkEmptyGridKernel<<<1, 1, 0, stream>>>(grid.readOnlyDevice(), deviceResult);
     checkCuda(cudaGetLastError());
-    require(hasDeviceCheckPassed(deviceResult, stream), "empty grid after reconfiguration");
+    require(hasCheckPassedDevice(deviceResult, stream), "empty grid after reconfiguration");
     checkCuda(cudaFreeAsync(deviceResult, stream));
 }

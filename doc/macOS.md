@@ -33,7 +33,7 @@ cd FunDEMGamma
 ```
 
 Configure and build the tutorial. HDF5 enables the tutorial target, animation
-and the `DEM.fstart` archive. OpenMP with
+and the `restart.fstart` archive. OpenMP with
 Apple Clang requires a separate runtime. This configuration disables OpenMP
 and runs DEM on one CPU thread.
 [Homebrew LLVM OpenMP runtime](https://formulae.brew.sh/formula/libomp)
@@ -121,9 +121,10 @@ mkdir -p "$sph_run"
 The square-column example runs 2,500 DEM steps with one SPHinXsys worker.
 It saves paired DEM and fluid frames at DEM times 0 and 0.05 s under
 `$sph_run/output/animation/`, wall forces and torques in
-`$sph_run/output/diagnostics/wall_loads.csv`, and the final fast-start archive
-`$sph_run/output/SPHDEM.fstart`. Use a separate run directory
-to keep existing results.
+`$sph_run/output/diagnostics/wall_loads.csv`, and the final fast-start pair
+`$sph_run/output/restart.fstart` and `$sph_run/output/restart.sph.<checkpoint_id>.fstart`.
+Keep the checkpoint files together when moving the run. Use a separate run
+directory to keep existing results.
 [Square-column settings](../sph/example/README.md)
 
 ## 4. View the results

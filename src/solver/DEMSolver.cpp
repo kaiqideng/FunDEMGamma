@@ -14,6 +14,7 @@
 #include <iomanip>
 #include <iostream>
 #include <sstream>
+#include <system_error>
 #include <utility>
 #endif
 
@@ -32,6 +33,16 @@ namespace fundem
     namespace
     {
         constexpr const char* k_axisNames[] = {"X", "Y", "Z"};
+
+#if defined(FUNDEMGAMMA_SOLVER_HAS_HDF5)
+        constexpr const char* k_fastStartFileName = "restart.fstart";
+
+        bool containsInputPath(const std::filesystem::path& entry, const std::filesystem::path& input)
+        {
+            const auto relative = input.lexically_relative(entry);
+            return !relative.empty() && *relative.begin() != "..";
+        }
+#endif
 
         /// Bounds the reach of all eligible periodic pairs using the existing grid-level radii [m].
         Real computeMaximumPeriodicPairSearchReach(
@@ -463,9 +474,9 @@ namespace fundem
         }
         const Vec3 periodLengths = maximumBoundary_ - minimumBoundary_;
         const Real maximumContactSearchReach = std::max({
-            computeMaximumPeriodicPairSearchReach(sphereGrid_, sphereGrid_),
-            computeMaximumPeriodicPairSearchReach(sphereGrid_, levelSetGrid_),
-            computeMaximumPeriodicPairSearchReach(levelSetGrid_, levelSetGrid_)});
+            computeMaximumPeriodicPairSearchReach(sphereSpatialGrid_, sphereSpatialGrid_),
+            computeMaximumPeriodicPairSearchReach(sphereSpatialGrid_, levelSetParticleSpatialGrid_),
+            computeMaximumPeriodicPairSearchReach(levelSetParticleSpatialGrid_, levelSetParticleSpatialGrid_)});
         for (std::size_t axis = 0; axis < Vec3::size(); ++axis)
         {
             if (periodicAxes_[axis] && maximumContactSearchReach >= 0.5 * periodLengths[axis])
@@ -495,8 +506,8 @@ namespace fundem
             validatePeriodicDomainLengths();
             linearContactMaterials_.ensureParticleMaterialCount(particleMaterials_.size());
             levelSetContactMaterials_.ensureParticleMaterialCount(particleMaterials_.size());
-            sphereGrid_.build(spheres_, minimumBoundary_, maximumBoundary_);
-            levelSetGrid_.build(levelSetParticles_, geometries_, minimumBoundary_, maximumBoundary_);
+            sphereSpatialGrid_.build(spheres_, minimumBoundary_, maximumBoundary_);
+            levelSetParticleSpatialGrid_.build(levelSetParticles_, geometries_, minimumBoundary_, maximumBoundary_);
             validatePeriodicContactSearchReach();
             sphereSphereInteractions_.build(spheres_);
             sphereLevelSetInteractions_.build(spheres_);
@@ -515,11 +526,11 @@ namespace fundem
                 geometries_.upload(stream);
                 spheres_.upload(stream);
                 levelSetParticles_.upload(stream);
-                sphereGrid_.upload(stream);
+                sphereSpatialGrid_.upload(stream);
                 sphereSphereInteractions_.upload(stream);
                 sphereLevelSetInteractions_.upload(stream);
                 levelSetContactMaterials_.upload(stream);
-                levelSetGrid_.upload(stream);
+                levelSetParticleSpatialGrid_.upload(stream);
                 levelSetLevelSetInteractions_.upload(stream);
                 break;
             case DEMExecutionMode::Hybrid:
@@ -529,7 +540,7 @@ namespace fundem
                 geometries_.upload(stream);
                 spheres_.upload(stream);
                 levelSetParticles_.upload(stream);
-                sphereGrid_.upload(stream);
+                sphereSpatialGrid_.upload(stream);
                 sphereSphereInteractions_.upload(stream);
                 sphereLevelSetInteractions_.upload(stream);
                 break;
@@ -547,14 +558,14 @@ namespace fundem
                     throw std::invalid_argument("The solver output directory must be below the filesystem root.");
                 }
                 std::filesystem::create_directories(outputDirectory);
-                const auto finalName = hasSPHFastStart() ? "SPHDEM.fstart" : "DEM.fstart";
+                const auto publishedExtension = findFastStartExtensionPath(resolvedOutputDirectory / k_fastStartFileName);
                 for (const auto& entry : std::filesystem::directory_iterator(outputDirectory))
                 {
-                    // Keep the last complete archive and any input archive inside this directory.
                     const auto entryPath = std::filesystem::weakly_canonical(entry.path());
-                    const auto relativeInput = fastStartInputPath_.lexically_relative(entryPath);
-                    const bool containsInput = !relativeInput.empty() && *relativeInput.begin() != "..";
-                    if (entry.path().filename() != finalName && !containsInput)
+                    const bool containsInput = containsInputPath(entryPath, fastStartInputPath_) ||
+                                               containsInputPath(entryPath, fastStartInputExtensionPath_);
+                    if (entry.path().filename() != k_fastStartFileName &&
+                        entryPath != publishedExtension && !containsInput)
                     {
                         std::filesystem::remove_all(entry.path());
                     }
@@ -797,27 +808,30 @@ namespace fundem
         readFastStartFile(data, inputPath, [this](const FastStartFile& file, const FastStartData& DEMData)
         {
             readFastStartExtension(file, DEMData);
-        }, hasSPHFastStart());
+        }, fastStartExtensionKind());
 
-        geometries_.swapHostRows(data.geometries);
-        particleMaterials_.replaceHostRows(std::move(data.particleMaterials));
-        bondMaterials_.replaceHostRows(std::move(data.bondMaterials));
-        linearContactMaterials_.replaceHostRows(std::move(data.linearContactMaterials));
-        levelSetContactMaterials_.replaceHostRows(std::move(data.levelSetContactMaterials));
-        spheres_.replaceHostRows(std::move(data.spheres));
-        levelSetParticles_.replaceHostRows(std::move(data.levelSetParticles));
-        sphereSphereInteractions_.bonds().replaceHostRows(std::move(data.sphereSphereBonds));
-        sphereLevelSetInteractions_.bonds().replaceHostRows(std::move(data.sphereLevelSetBonds));
-        levelSetLevelSetInteractions_.bonds().replaceHostRows(std::move(data.levelSetLevelSetBonds));
+        geometries_.swapRowsHost(data.geometries);
+        particleMaterials_.replaceRowsHost(std::move(data.particleMaterials));
+        bondMaterials_.replaceRowsHost(std::move(data.bondMaterials));
+        linearContactMaterials_.replaceRowsHost(std::move(data.linearContactMaterials));
+        levelSetContactMaterials_.replaceRowsHost(std::move(data.levelSetContactMaterials));
+        spheres_.replaceRowsHost(std::move(data.spheres));
+        levelSetParticles_.replaceRowsHost(std::move(data.levelSetParticles));
+        sphereSphereInteractions_.bonds().replaceRowsHost(std::move(data.sphereSphereBonds));
+        sphereLevelSetInteractions_.bonds().replaceRowsHost(std::move(data.sphereLevelSetBonds));
+        levelSetLevelSetInteractions_.bonds().replaceRowsHost(std::move(data.levelSetLevelSetBonds));
 
-        const auto installHistory = [](auto& interactions, auto& history)
+        const auto installContacts = [](auto& ranges, auto& contacts, auto& batch)
         {
-            interactions.contactHistoryRanges().replaceHostRows(std::move(history.ranges));
-            interactions.contactHistories().replaceHostRows(std::move(history.rows));
+            ranges.replaceRowsHost(std::move(batch.ranges));
+            contacts.replaceRowsHost(std::move(batch.rows));
         };
-        installHistory(sphereSphereInteractions_, data.sphereSphereHistory);
-        installHistory(sphereLevelSetInteractions_, data.sphereLevelSetHistory);
-        installHistory(levelSetLevelSetInteractions_, data.levelSetLevelSetHistory);
+        installContacts(sphereSphereInteractions_.contactRanges(), sphereSphereInteractions_.contacts(),
+                        data.sphereSphereContacts);
+        installContacts(sphereLevelSetInteractions_.contactRanges(), sphereLevelSetInteractions_.contacts(),
+                        data.sphereLevelSetContacts);
+        installContacts(levelSetLevelSetInteractions_.nodeContactRanges(), levelSetLevelSetInteractions_.contacts(),
+                        data.levelSetLevelSetContacts);
 
         minimumBoundary_ = data.minimumBoundary;
         maximumBoundary_ = data.maximumBoundary;
@@ -828,15 +842,16 @@ namespace fundem
         time_ = data.time;
         timeStep_ = data.timeStep;
         fastStartInputPath_.swap(inputPath);
+        fastStartInputExtensionPath_.swap(data.extensionPath);
 #else
         (void)path;
         throw std::logic_error("Fast-start reading requires HDF5 support.");
 #endif
     }
 
-    bool DEMSolver::hasSPHFastStart() const noexcept
+    std::string_view DEMSolver::fastStartExtensionKind() const noexcept
     {
-        return false;
+        return {};
     }
 
     void DEMSolver::readFastStartExtension(const FastStartFile&, const FastStartData&)
@@ -850,9 +865,9 @@ namespace fundem
     void DEMSolver::writeFinalOutput()
     {
 #if defined(FUNDEMGAMMA_SOLVER_HAS_HDF5)
-        const bool containsSPH = hasSPHFastStart();
-        const auto outputDirectory = std::filesystem::path(outputDirectory_);
-        const auto archivePath = outputDirectory / (containsSPH ? "SPHDEM.fstart" : "DEM.fstart");
+        const auto outputDirectory = std::filesystem::weakly_canonical(std::filesystem::absolute(outputDirectory_));
+        const auto archivePath = outputDirectory / k_fastStartFileName;
+        const auto previousExtension = findFastStartExtensionPath(archivePath);
         const FastStartOutput output{
             geometries_, particleMaterials_, bondMaterials_, linearContactMaterials_, levelSetContactMaterials_,
             spheres_, levelSetParticles_, sphereSphereInteractions_, sphereLevelSetInteractions_,
@@ -861,7 +876,15 @@ namespace fundem
         writeFastStartFile(archivePath, output, [this](const FastStartFile& file)
         {
             writeFastStartExtension(file);
-        }, containsSPH);
+        }, fastStartExtensionKind());
+
+        const bool preservesInputExtension = archivePath != fastStartInputPath_ &&
+                                             previousExtension == fastStartInputExtensionPath_;
+        if (!previousExtension.empty() && !preservesInputExtension)
+        {
+            std::error_code error;
+            std::filesystem::remove(previousExtension, error);
+        }
         writeAnimationScene(outputDirectory / "animation", minimumBoundary_, maximumBoundary_, levelSetParticles_);
 #endif
     }

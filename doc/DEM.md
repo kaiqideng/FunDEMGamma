@@ -153,7 +153,7 @@ under its output folder's `animation/` directory.
 The solver refreshes `animation.pvsm` as frames are saved. After the run,
 open it with **File → Load State** in ParaView 6.1 and press Play. The
 scene builds the particle surfaces from the saved radii, geometry and poses.
-Both tutorials write `DEM.fstart` in their output folders when the run finishes.
+Both tutorials write `restart.fstart` in their output folders when the run finishes.
 The first initialization clears the contents of the chosen output folder.
 Each case README explains how to select a different folder.
 
@@ -242,7 +242,7 @@ classes, setters, getters, and registration order.
 Set execution and output options before the first initialization. Animation
 intervals are positive step counts, and the stopping step follows the same
 animation cadence as every other step. A successful run with steps writes
-`DEM.fstart` regardless of its animation cadence.
+`restart.fstart` regardless of its animation cadence.
 
 ### Model classes to configure and add
 
@@ -305,11 +305,11 @@ mesh import and initial orientation, and the
 
 In an HDF5 build, use a fresh instance of the case class that supplies any
 prescribed motion and external-load callbacks. Select execution and output
-settings, then call `loadFastStart(path)` with the previous `DEM.fstart`.
+settings, then call `loadFastStart(path)` with the previous `restart.fstart`.
 The archive supplies the model and saved solver state. Call `addSteps(n)` to
 schedule additional steps and then `run()`. Use a new output directory to keep
 the source archive and its animation. The continued run uses global step
-numbers and writes its own `DEM.fstart` on completion.
+numbers and writes its own `restart.fstart` on completion.
 
 ### Optional callbacks
 

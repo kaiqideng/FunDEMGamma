@@ -212,6 +212,10 @@ namespace
         };
 
         uploadContactState(7);
+        if (batch.downloadContactCount(stream) != 3)
+        {
+            return false;
+        }
         batch.captureContactHistory(stream);
         if (histories.size() != 0 || ranges.host(3).endOffset() != 0)
         {
@@ -239,7 +243,11 @@ namespace
         ranges.host(3).setCount(0);
         ranges.upload<NeighborRange::CountField>(stream);
         NeighborRange::launchComputePrefixSumOnDevice(ranges, stream);
-        batch.captureContactHistory(1, stream);
+        if (batch.downloadContactCount(stream) != 1)
+        {
+            return false;
+        }
+        batch.captureContactHistory(stream);
         if (histories.size() != 3 || histories.device().size != 1 || histories.host(0).slaveParticleIndex() != 7 ||
             historyRanges.host(3).endOffset() != 3)
         {
@@ -257,6 +265,10 @@ namespace
         ranges.host(1).setCount(0);
         ranges.upload<NeighborRange::CountField>(stream);
         NeighborRange::launchComputePrefixSumOnDevice(ranges, stream);
+        if (batch.downloadContactCount(stream) != 0)
+        {
+            return false;
+        }
         batch.captureContactHistory(stream);
         if (histories.size() != 1 || histories.device().size != 0)
         {
@@ -277,6 +289,12 @@ namespace
         }
         ranges.host(3).setEndOffset(4);
         ranges.upload<NeighborRange::EndOffsetField>(stream);
+        if (batch.downloadContactCount(stream) != 4)
+        {
+            return false;
+        }
+        // Simulate losing an active contact row after publishing the scanned count.
+        contacts.resizeRowsDevice(3, stream);
         try
         {
             batch.captureContactHistory(stream);
@@ -293,6 +311,10 @@ namespace
 
         ranges.resizeHost(0);
         ranges.upload(stream);
+        if (batch.downloadContactCount(stream) != 0)
+        {
+            return false;
+        }
         batch.captureContactHistory(stream);
         if (historyRanges.device().size != 0 || historyRanges.size() != 4)
         {
@@ -327,7 +349,7 @@ namespace
         }
     }
 
-    int readDeviceInt(const int* value, cudaStream_t stream)
+    int readIntDevice(const int* value, cudaStream_t stream)
     {
         int result{};
         checkCuda(cudaMemcpyAsync(&result, value, sizeof(result), cudaMemcpyDeviceToHost, stream));
@@ -355,7 +377,7 @@ namespace
             return false;
         }
         batch.build(spheres);
-        batch.contactHistoryRanges().resizeDeviceRows(3, stream);
+        batch.contactHistoryRanges().resizeRowsDevice(3, stream);
         if (!rejectsInvalidRanges([&]
                 {
                     batch.upload(stream);
@@ -364,7 +386,7 @@ namespace
         {
             return false;
         }
-        batch.contactHistoryRanges().resizeDeviceRows(2, stream);
+        batch.contactHistoryRanges().resizeRowsDevice(2, stream);
         batch.upload(stream);
 
         SphereRelatedContact active;
@@ -380,6 +402,10 @@ namespace
                                                batch.bonds().device());
         checkCuda(cudaGetLastError());
         NeighborRange::launchComputePrefixSumOnDevice(batch.contactRanges(), stream);
+        if (batch.downloadContactCount(stream) != 1)
+        {
+            return false;
+        }
         batch.captureContactHistory(stream);
 
         auto& ranges = batch.contactRanges();
@@ -402,11 +428,11 @@ namespace
         batch.contacts().host(1).setNormalForceMagnitude(23);
         batch.bonds().host(0).setBondMaterialIndexAndCrossSectionArea(BondMaterial{}, 1, 0);
         batch.contactHistories().host(0).setRollingSpringDeformation(Vec3::unitX());
-        batch.contacts().ensureDeviceRows(3, stream);
+        batch.contacts().ensureRowsDevice(3, stream);
         const auto* countData = ranges.device<NeighborRange::CountField>().data;
         const auto* historyEndData = historyRanges.device<ContactHistoryRange::EndOffsetField>().data;
         ranges.host(0).setCount(2);
-        if (!rejectsInvalidRanges(uploadRanges) || ranges.host(0).count() != 2 || readDeviceInt(countData, stream) != 1 ||
+        if (!rejectsInvalidRanges(uploadRanges) || ranges.host(0).count() != 2 || readIntDevice(countData, stream) != 1 ||
             ranges.size() != 2 || historyRanges.size() != 2)
         {
             return false;
@@ -422,7 +448,7 @@ namespace
         historyRanges.host(0).setEndOffset(2);
         historyRanges.host(1).setEndOffset(2);
         if (!rejectsInvalidRanges(uploadRanges) || historyRanges.host(0).endOffset() != 2 ||
-            readDeviceInt(historyEndData, stream) != 1 || batch.downloadContactCount(stream) != 2 ||
+            readIntDevice(historyEndData, stream) != 1 || batch.downloadContactCount(stream) != 2 ||
             batch.contacts().device().size != 3 || batch.contacts().hasMatchingCommonRows(stream) ||
             batch.bonds().hasMatchingCommonRows(stream) || batch.contactHistories().hasMatchingCommonRows(stream))
         {
@@ -466,17 +492,24 @@ namespace
         batch.build(spheres);
         batch.upload(stream);
         if (ranges.size() != 3 || ranges.device().size != 3 || ranges.host(0).count() != 1 ||
-            ranges.host(1).endOffset() != 1 || ranges.host(2).count() != 0 || ranges.host(2).endOffset() != 0 ||
-            historyRanges.size() != 3 || historyRanges.device().size != 3 || historyRanges.host(2).endOffset() != 2 ||
-            batch.downloadContactCount(stream) != 0)
+            ranges.host(1).endOffset() != 1 || ranges.host(2).count() != 0 || ranges.host(2).endOffset() != 1 ||
+            historyRanges.size() != 3 || historyRanges.device().size != 3 || historyRanges.host(2).endOffset() != 0)
         {
             return false;
         }
         ranges.download(stream);
         historyRanges.download(stream);
         if (ranges.host(0).count() != 1 || ranges.host(0).endOffset() != 1 || ranges.host(1).endOffset() != 1 ||
-            ranges.host(2).count() != 0 || ranges.host(2).endOffset() != 0 || historyRanges.host(0).endOffset() != 2 ||
-            historyRanges.host(1).endOffset() != 2 || historyRanges.host(2).endOffset() != 2)
+            ranges.host(2).count() != 0 || ranges.host(2).endOffset() != 1 || historyRanges.host(0).endOffset() != 2 ||
+            historyRanges.host(1).endOffset() != 2 || historyRanges.host(2).endOffset() != 0)
+        {
+            return false;
+        }
+        // Upload seeds the accepted active count from the host owner ranges.
+        batch.captureContactHistory(stream);
+        historyRanges.download(stream);
+        if (historyRanges.host(0).endOffset() != 1 || historyRanges.host(1).endOffset() != 1 ||
+            historyRanges.host(2).endOffset() != 1 || batch.contactHistories().device().size != 1)
         {
             return false;
         }
@@ -507,22 +540,21 @@ namespace
             return false;
         }
         historyRanges.resizeRows(2, stream);
-        historyRanges.resizeDeviceRows(3, stream);
+        historyRanges.resizeRowsDevice(3, stream);
         if (!rejectsInvalidRanges(buildRanges) || ranges.size() != 1 || ranges.device().size != 1 ||
             historyRanges.size() != 2 || historyRanges.device().size != 3)
         {
             return false;
         }
 
-        historyRanges.resizeDeviceRows(2, stream);
+        historyRanges.resizeRowsDevice(2, stream);
         batch.build(spheres);
         batch.upload(stream);
         if (ranges.size() != 2 || ranges.device().size != 2 || ranges.host(0).count() != 1 ||
-            ranges.host(1).count() != 0 || ranges.host(1).endOffset() != 0 || batch.downloadContactCount(stream) != 0)
+            ranges.host(1).count() != 0 || ranges.host(1).endOffset() != 1 || batch.downloadContactCount(stream) != 1)
         {
             return false;
         }
-        NeighborRange::launchComputePrefixSumOnDevice(ranges, stream);
         batch.captureContactHistory(stream);
         batch.download(stream);
         if (batch.contactCount() != 1 || historyRanges.host(1).endOffset() != 1 ||
@@ -664,6 +696,7 @@ namespace
         }
         pairs.particleNeighborRanges().host(1).setCount(1);
         pairs.nodeContactRanges().host(3).setCount(1);
+        pairs.nodeContactRanges().host(3).setEndOffset(1);
         LevelSetContact contact;
         contact.setParticleIndices(1, 0);
         contact.setGlobalSurfaceNodeIndex(3);
@@ -682,6 +715,11 @@ namespace
             pairs.particleNeighborRanges().device().size != 2 || pairs.contactHistoryRanges().device().size != 4 ||
             pairs.contacts().device().size != 1 || pairs.contactHistories().device().size != 0 ||
             pairs.bonds().device().size != 1 || pairs.particleNeighbors().device().size != 1)
+        {
+            return false;
+        }
+        pairs.captureContactHistory(stream);
+        if (pairs.contactHistories().device().size != 1)
         {
             return false;
         }
@@ -737,7 +775,7 @@ namespace
         pairs.build(particles, geometries);
         if (!isAlternateMappingPending() || !rejectsInvalidRanges(uploadRanges) || !isAlternateMappingPending() ||
             neighborRanges.host(1).count() != 6 ||
-            readDeviceInt(neighborRanges.device<NeighborRange::CountField>().data + 1, stream) != 1)
+            readIntDevice(neighborRanges.device<NeighborRange::CountField>().data + 1, stream) != 1)
         {
             return false;
         }
@@ -753,10 +791,10 @@ namespace
 
         pairs.contactHistories().host(0).setTangentialSpringDeformation(Vec3::unitX());
         pairs.particleNeighbors().host(0).setTotalContactArea(0.75);
-        pairs.particleNeighbors().ensureDeviceRows(2, stream);
+        pairs.particleNeighbors().ensureRowsDevice(2, stream);
         historyRanges.host(3).setEndOffset(5);
         if (!rejectsInvalidRanges(uploadRanges) || !isAlternateMappingPending() || historyRanges.host(3).endOffset() != 5 ||
-            readDeviceInt(historyRanges.device<ContactHistoryRange::EndOffsetField>().data + 3, stream) != 1 ||
+            readIntDevice(historyRanges.device<ContactHistoryRange::EndOffsetField>().data + 3, stream) != 1 ||
             pairs.particleNeighbors().device().size != 2 || pairs.particleNeighbors().hasMatchingCommonRows(stream) ||
             pairs.contactHistories().hasMatchingCommonRows(stream))
         {
@@ -855,12 +893,14 @@ namespace
         pairs.build(particles, geometries);
         pairs.upload(stream);
         nodes.download(stream);
+        nodeRanges.download(stream);
         historyRanges.download(stream);
         return nodes.size() == 2 && nodes.host(0).ownerParticleIndex() == 0 &&
                nodes.host(1).ownerParticleIndex() == 0 && nodes.host(0).geometrySurfaceNodeIndex() == 1 &&
                nodes.host(1).geometrySurfaceNodeIndex() == 2 && nodeRanges.size() == 2 &&
                nodeRanges.device().size == 2 && historyRanges.size() == 2 && historyRanges.device().size == 2 &&
-               historyRanges.host(0).endOffset() == 3 && historyRanges.host(1).endOffset() == 3 &&
+               nodeRanges.host(1).count() == 0 && nodeRanges.host(1).endOffset() == 2 &&
+               historyRanges.host(0).endOffset() == 3 && historyRanges.host(1).endOffset() == 0 &&
                neighborRanges.size() == 1 && neighborRanges.device().size == 1;
     }
 }

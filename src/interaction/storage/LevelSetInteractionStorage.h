@@ -43,49 +43,49 @@ namespace fundem
             /// Borrows the current contact ranges by master surface node.
             NeighborRangeStorage::ConstHostView nodeContactRanges() const noexcept
             {
-                return storage_.nodeContactRanges_.hostView();
+                return storage_.nodeContactRanges_.viewHost();
             }
 
             /// Borrows the current contact rows.
             LevelSetContactStorage::ConstHostView contacts() const noexcept
             {
-                return storage_.contacts_.hostView();
+                return storage_.contacts_.viewHost();
             }
 
             /// Borrows the range ends from the preceding contact evaluation.
             ContactHistoryRangeStorage::ConstHostView contactHistoryRanges() const noexcept
             {
-                return storage_.contactHistoryRanges_.hostView();
+                return storage_.contactHistoryRanges_.viewHost();
             }
 
             /// Borrows the spring states captured from the preceding evaluation.
             LevelSetContactHistoryStorage::ConstHostView contactHistories() const noexcept
             {
-                return storage_.contactHistories_.hostView();
+                return storage_.contactHistories_.viewHost();
             }
 
             /// Borrows the persistent bonds assigned to this batch.
             BondStorage::ConstHostView bonds() const noexcept
             {
-                return storage_.bonds_.hostView();
+                return storage_.bonds_.viewHost();
             }
 
             /// Borrows the mapping from particle surface nodes to shared geometry.
             GlobalSurfaceNodeStorage::ConstHostView globalSurfaceNodes() const noexcept
             {
-                return storage_.globalSurfaceNodes_.hostView();
+                return storage_.globalSurfaceNodes_.viewHost();
             }
 
             /// Borrows the candidate ranges by master level-set particle.
             NeighborRangeStorage::ConstHostView particleNeighborRanges() const noexcept
             {
-                return storage_.particleNeighborRanges_.hostView();
+                return storage_.particleNeighborRanges_.viewHost();
             }
 
             /// Borrows the candidate neighbor rows and their contact areas.
             LevelSetParticleNeighborStorage::ConstHostView particleNeighbors() const noexcept
             {
-                return storage_.particleNeighbors_.hostView();
+                return storage_.particleNeighbors_.viewHost();
             }
 
         private:
@@ -93,7 +93,7 @@ namespace fundem
         };
 
         /// Borrows this batch's host rows without exposing its device layout.
-        ConstHostView hostView() const noexcept
+        ConstHostView viewHost() const noexcept
         {
             return ConstHostView{*this};
         }
@@ -111,15 +111,12 @@ namespace fundem
         /// Reads the scanned candidate count and ensures device rows in the particle neighbor table.
         int downloadParticleNeighborCount(cudaStream_t stream);
 
-        /// Reads the scanned contact total and grows the device contact rows if needed.
+        /// Reads and saves the scanned contact total and grows the device contact rows if needed.
         /// Reacquire the contact view before launching the fill kernel. Host contact rows grow on download.
         int downloadContactCount(cudaStream_t stream);
 
-        /// Snapshots the active device contacts and their owner range ends after spring updates on the given stream.
+        /// Snapshots device contacts and owner range ends using the count saved during upload or search.
         void captureContactHistory(cudaStream_t stream);
-
-        /// Copies the device history using the active contact count returned by this batch's current search.
-        void captureContactHistory(std::size_t activeContactCount, cudaStream_t stream);
 #endif
 
         // Operations without a stream
@@ -184,7 +181,9 @@ namespace fundem
     private:
 #if FUNDEMGAMMA_HAS_CUDA
         /// Reads only the final scanned offset, leaving both the contact buffer and host ranges untouched.
-        int readDeviceRangeCount(const NeighborRangeStorage& ranges, cudaStream_t stream) const;
+        int readRangeCountDevice(const NeighborRangeStorage& ranges, cudaStream_t stream) const;
+
+        int contactCountDevice_{0}; ///< Active contact count of the current device ranges.
 #endif
 
         NeighborRangeStorage nodeContactRanges_; ///< Current contact ranges indexed by global surface node.
