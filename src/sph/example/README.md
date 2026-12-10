@@ -47,3 +47,43 @@ Open `output/animation/coupling.pvsm` in ParaView. The wall-load log is
 `output/diagnostics/wall_loads.csv`, where LevelSet row 0 is the tank and
 row 1 is the fixed column. With HDF5, the completed run also saves
 `output/SPHDEM.fstart`.
+
+## Water impact on three stacked boxes
+
+This example uses the vertically stacked cube arrangement in Configuration II of
+[Canelas et al.](https://doi.org/10.1016/j.cpc.2016.01.006). It uses Gamma's
+LevelSet contact law and an instantaneous gate release. The run is a coarse
+demonstration of the coupled dynamics. The experimental gate opened over
+0.21 s, and the contact law and discretization differ from the published model.
+
+| Setting | Value |
+| --- | --- |
+| Flume and gate position | 8.00 m long and 0.70 m wide, with the gate plane at x = 4.50 m |
+| Initial water | 4.50 × 0.70 × 0.40 m, at rest with a hydrostatic density profile |
+| Initial cube centers | x = 6.275 m, y = 0.35 m, z = 0.075, 0.225, and 0.375 m |
+| Cubes | Three separate moving BoxParticle bodies sharing one 0.15 m cube geometry, density 800 kg/m³ |
+| SPH | 80,640 fluid particles, 25 mm fluid and wall spacing, 32.5 mm smoothing length, 40 m/s sound speed, 0.001 Pa·s viscosity, linear correction |
+| DEM | 12.5 mm cube SDF and surface spacing, 50 µs step, 32,000 steps to 1.60 s |
+| DEM contact | Normal and tangential stiffness per unit area of 2 × 10⁸ and 8 × 10⁷ N/m³. Friction coefficients of 0.35 at the flume and 0.45 between cubes. Restitution input 0.40. |
+| Output | Animation every 0.02 s, box motion every 0.005 s, and an SPHDEM.fstart archive at completion |
+
+The numerical flume is a 0.70 m high LevelSet cavity. The cubes are released
+with zero velocity and interact with one another, the flume, and the water
+through their separate DEM bodies. Each cube is bound as a moving SPH wall.
+The three cubes share geometry and use its integrated LevelSet mass properties.
+Each cube has its own pose, contact history and fluid reaction.
+
+~~~bash
+cmake --build /path/to/build --target sphWaterImpactStackedBoxes
+mkdir -p three-box-run
+cd three-box-run
+/path/to/build/src/sph/example/sphWaterImpactStackedBoxes
+~~~
+
+The executable accepts optional step and CPU thread counts. For example,
+run it with `400 8` to check the starting configuration and the first 0.02 s.
+The joint ParaView scene is `output/animation/coupling.pvsm`.
+`output/diagnostics/box_motion.csv` records the box centroids, velocities,
+orientations and held fluid forces. Box IDs 1, 2 and 3 identify the bottom,
+middle and top cubes in the initial stack. In `wall_loads.csv`, LevelSet row 0
+is the flume and rows 1 through 3 are the cubes in the same order.

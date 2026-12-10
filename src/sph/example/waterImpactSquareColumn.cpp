@@ -1,11 +1,9 @@
 /// @file waterImpactSquareColumn.cpp
-#include "geometry/types/myLevelsetGeometry.h"
+#include "sph/example/boxWallBand.h"
 #include "sph/solver/SPHDEMSolver.h"
 
-#include <algorithm>
 #include <array>
 #include <charconv>
-#include <cmath>
 #include <cstddef>
 #include <exception>
 #include <iostream>
@@ -13,7 +11,6 @@
 #include <stdexcept>
 #include <string_view>
 #include <system_error>
-#include <vector>
 
 namespace
 {
@@ -53,76 +50,6 @@ namespace
         {{91, 37, 1}, {102, 61, 1}},   // Back of the column
     }};
 
-    /// Represents the original two-smoothing-length wall band at a physical box surface.
-    /// The tank band lies outside the cavity and the column band lies inside its physical surface.
-    class BoxWallBand final : public myLevelsetGeometry
-    {
-    public:
-        /// Sets the physical box dimensions and selects which side contains wall samples.
-        /// @param dimensions Full box dimensions [m].
-        /// @param cavity Whether the outside of the box is the solid side.
-        BoxWallBand(const Vec3& dimensions, bool cavity) : dimensions_(dimensions), solidSide_(cavity ? -1 : 1)
-        {
-        }
-
-    private:
-        /// Keeps the original body coordinate frame and assigns zero mass properties.
-        bool isFixedByDefault() const noexcept override
-        {
-            return true;
-        }
-
-        /// Bounds the physical surface. The original grid padding also encloses the wall band.
-        void samplingBounds(Vec3& minimum, Vec3& maximum) const override
-        {
-            maximum = 0.5 * dimensions_;
-            minimum = -maximum;
-        }
-
-        /// Evaluates the signed distance field of the bounded band.
-        Real evaluateSignedDistance(const Vec3& position) const override
-        {
-            const Vec3 halfDimensions = 0.5 * dimensions_;
-            const Vec3 offsets{
-                std::abs(position.x) - halfDimensions.x,
-                std::abs(position.y) - halfDimensions.y,
-                std::abs(position.z) - halfDimensions.z
-            };
-            const Vec3 outside = componentMax(offsets, Vec3::zero());
-            const Real inside = std::min(Real{0}, std::max({offsets.x, offsets.y, offsets.z}));
-            const Real physicalDistance = solidSide_ * (std::hypot(outside.x, outside.y, outside.z) + inside);
-            return std::max(physicalDistance, -physicalDistance - k_wallDepth);
-        }
-
-        /// Samples the six physical faces with winding oriented toward the water.
-        void sampleSurface(std::vector<Vec3>& positions, std::vector<SurfaceTriangle>& triangles, Real) const override
-        {
-            const Vec3 halfDimensions = 0.5 * dimensions_;
-            positions = {{-halfDimensions.x, -halfDimensions.y, -halfDimensions.z},
-                         {halfDimensions.x, -halfDimensions.y, -halfDimensions.z},
-                         {halfDimensions.x, halfDimensions.y, -halfDimensions.z},
-                         {-halfDimensions.x, halfDimensions.y, -halfDimensions.z},
-                         {-halfDimensions.x, -halfDimensions.y, halfDimensions.z},
-                         {halfDimensions.x, -halfDimensions.y, halfDimensions.z},
-                         {halfDimensions.x, halfDimensions.y, halfDimensions.z},
-                         {-halfDimensions.x, halfDimensions.y, halfDimensions.z}};
-            constexpr int k_faces[][3] = {{0, 2, 1}, {0, 3, 2}, {4, 5, 6}, {4, 6, 7}, {0, 1, 5}, {0, 5, 4},
-                                          {3, 7, 6}, {3, 6, 2}, {0, 4, 7}, {0, 7, 3}, {1, 2, 6}, {1, 6, 5}};
-            const int secondVertex = solidSide_ < 0 ? 2 : 1;
-            const int thirdVertex = 3 - secondVertex;
-            for (const auto& face : k_faces)
-            {
-                SurfaceTriangle triangle;
-                const SurfaceTriangle::NodeIndices indices{face[0], face[secondVertex], face[thirdVertex]};
-                triangle.setNodeIndices(indices);
-                triangles.push_back(triangle);
-            }
-        }
-
-        Vec3 dimensions_; ///< Full physical box dimensions [m].
-        Real solidSide_;  ///< Sign applied to the ordinary box distance to identify the solid side.
-    };
-
     /// Builds the original closed-tank dam-break geometry and the five initial water blocks.
     class WaterImpactSquareColumn final : public SPHDEMSolver
     {
@@ -159,11 +86,11 @@ namespace
             wallMaterial.setPoissonRatio(0.25);
             const auto materialIndex = static_cast<int>(add(wallMaterial));
 
-            BoxWallBand tank{k_tankDimensions, true};
+            example::BoxWallBand tank{k_tankDimensions, true, k_wallDepth};
             tank.buildLevelsetGrid(k_spacing, k_gridPadding);
             addFixedWall(tank, k_tankCenter, materialIndex);
 
-            BoxWallBand column{k_columnDimensions, false};
+            example::BoxWallBand column{k_columnDimensions, false, k_wallDepth};
             column.buildLevelsetGrid(k_spacing, k_gridPadding);
             addFixedWall(column, k_columnCenter, materialIndex);
 
