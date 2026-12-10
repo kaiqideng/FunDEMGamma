@@ -26,3 +26,8 @@ the CPU.
 - [Bonded cantilever](validation/bondCantilever/README.md) and
   [LAMMPS and PFC comparisons](validation/externalComparison/README.md)
 - [Solver design and code style](DESIGN.md)
+
+## Copyright
+
+Copyright 2026 Kaiqi Deng. See [COPYRIGHT](COPYRIGHT) for the project notice
+and the [Gömböc tutorial](tutorial/gombocDrop/README.md) for the mesh source.
