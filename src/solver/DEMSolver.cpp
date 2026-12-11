@@ -200,9 +200,9 @@ namespace fundem
 
     void DEMSolver::setExecutionCpu(int cpuThreadCount)
     {
-        if (hasEnteredInitialization_)
+        if (hasInitialized_)
         {
-            throw std::logic_error("Execution settings are locked after the first call to initialize().");
+            throw std::logic_error("Execution settings are locked during and after successful initialization.");
         }
         if (cpuThreadCount <= 0)
         {
@@ -217,9 +217,9 @@ namespace fundem
     void DEMSolver::setExecutionGpu(int gpuDeviceId)
     {
 #if FUNDEMGAMMA_HAS_CUDA
-        if (hasEnteredInitialization_)
+        if (hasInitialized_)
         {
-            throw std::logic_error("Execution settings are locked after the first call to initialize().");
+            throw std::logic_error("Execution settings are locked during and after successful initialization.");
         }
         if (gpuDeviceId < 0)
         {
@@ -245,9 +245,9 @@ namespace fundem
     void DEMSolver::setExecutionHybrid(int cpuThreadCount, int gpuDeviceId)
     {
 #if FUNDEMGAMMA_HAS_CUDA
-        if (hasEnteredInitialization_)
+        if (hasInitialized_)
         {
-            throw std::logic_error("Execution settings are locked after the first call to initialize().");
+            throw std::logic_error("Execution settings are locked during and after successful initialization.");
         }
         if (cpuThreadCount <= 0)
         {
@@ -287,16 +287,19 @@ namespace fundem
         {
             throw std::invalid_argument("Domain bounds must be finite and ordered on every axis.");
         }
-        if (initializationIndex_ != 0 && hasPeriodicAxes(periodicAxes_))
+        if (hasInitialized_ &&
+            (minimumBoundary_ != minimumBoundary || maximumBoundary_ != maximumBoundary))
+        {
+            throw std::logic_error("Domain bounds are fixed after the first successful initialization.");
+        }
+        if (!fastStartInputPath_.empty())
         {
             for (std::size_t axis = 0; axis < Vec3::size(); ++axis)
             {
                 if (periodicAxes_[axis] &&
-                    (minimumBoundary_[axis] != minimumBoundary[axis] ||
-                     maximumBoundary_[axis] != maximumBoundary[axis]))
+                    (minimumBoundary_[axis] != minimumBoundary[axis] || maximumBoundary_[axis] != maximumBoundary[axis]))
                 {
-                    throw std::logic_error(
-                        "Periodic domain bounds are fixed after the first successful initialization.");
+                    throw std::logic_error("The restored bounds on periodic axes are fixed.");
                 }
             }
         }
@@ -315,9 +318,9 @@ namespace fundem
         {
             return;
         }
-        if (initializationIndex_ != 0)
+        if (hasInitialized_ || !fastStartInputPath_.empty())
         {
-            throw std::logic_error("Periodic axes are fixed after the first successful initialization.");
+            throw std::logic_error("Periodic axes are fixed after initialization or checkpoint restore.");
         }
         periodicAxes_ = periodicAxes;
     }
@@ -350,9 +353,9 @@ namespace fundem
 
     void DEMSolver::setOutputDirectory(const std::string& directory)
     {
-        if (hasEnteredInitialization_)
+        if (hasInitialized_)
         {
-            throw std::logic_error("Output settings are locked after the first call to initialize().");
+            throw std::logic_error("Output settings are locked during and after successful initialization.");
         }
         if (directory.empty())
         {
@@ -363,9 +366,9 @@ namespace fundem
 
     void DEMSolver::setAnimationOutputIntervalSteps(std::size_t intervalSteps)
     {
-        if (hasEnteredInitialization_)
+        if (hasInitialized_)
         {
-            throw std::logic_error("Output settings are locked after the first call to initialize().");
+            throw std::logic_error("Output settings are locked during and after successful initialization.");
         }
         if (intervalSteps == 0)
         {
@@ -376,9 +379,9 @@ namespace fundem
 
     void DEMSolver::setAnimationOutputFields(const AnimationOutputFields& extraFields)
     {
-        if (hasEnteredInitialization_)
+        if (hasInitialized_)
         {
-            throw std::logic_error("Output settings are locked after the first call to initialize().");
+            throw std::logic_error("Output settings are locked during and after successful initialization.");
         }
         animationOutputFields_ = AnimationOutputFields{extraFields};
     }
@@ -494,11 +497,8 @@ namespace fundem
         {
             throw std::logic_error("DEMSolver::initialize() requires DEMSolverState::Configurating.");
         }
-        hasEnteredInitialization_ = true;
-#if defined(FUNDEMGAMMA_SOLVER_HAS_HDF5)
-        const bool isFirstInitialization = initializationIndex_ == 0;
-        const bool restoringFastStart = isFirstInitialization && !fastStartInputPath_.empty();
-#endif
+        const bool isFirstInitialization = !hasInitialized_;
+        hasInitialized_ = true;
 
         try
         {
@@ -574,30 +574,18 @@ namespace fundem
 
             writeGeometryLibrary(outputDirectory / "animation" / "geometry.vtkhdf", geometries_);
 #endif
-            initializationIndex_++;
             state_ = DEMSolverState::Stepping;
+            initializeParticleLoads();
         }
         catch (...)
         {
+            hasInitialized_ = !isFirstInitialization;
             state_ = DEMSolverState::Configurating;
             throw;
         }
 
-        if (stepIndex_ >= totalSteps_)
-        {
-            return;
-        }
 #if defined(FUNDEMGAMMA_SOLVER_HAS_HDF5)
-        if (restoringFastStart)
-        {
-            // The next velocity-Verlet half kick uses the accepted forces and torques from the file.
-            return;
-        }
-#endif
-        initializeParticleLoads();
-
-#if defined(FUNDEMGAMMA_SOLVER_HAS_HDF5)
-        if (isFirstInitialization)
+        if (stepIndex_ == 0 && stepIndex_ < totalSteps_)
         {
             try
             {
@@ -796,7 +784,7 @@ namespace fundem
     void DEMSolver::loadFastStart(const std::filesystem::path& path)
     {
 #if defined(FUNDEMGAMMA_SOLVER_HAS_HDF5)
-        if (hasEnteredInitialization_ || !fastStartInputPath_.empty() ||
+        if (hasInitialized_ || !fastStartInputPath_.empty() ||
             spheres_.size() || levelSetParticles_.size() || geometries_.size() || particleMaterials_.size() ||
             bondMaterials_.size() || linearContactMaterials_.size() || levelSetContactMaterials_.size())
         {
@@ -837,9 +825,6 @@ namespace fundem
         maximumBoundary_ = data.maximumBoundary;
         gravity_ = data.gravity;
         periodicAxes_ = data.periodicAxes;
-        stepIndex_ = data.stepIndex;
-        totalSteps_ = data.stepIndex;
-        time_ = data.time;
         timeStep_ = data.timeStep;
         fastStartInputPath_.swap(inputPath);
         fastStartInputExtensionPath_.swap(data.extensionPath);
@@ -892,7 +877,7 @@ namespace fundem
     void DEMSolver::writeAnimationFrame()
     {
 #if defined(FUNDEMGAMMA_SOLVER_HAS_HDF5)
-        if (initializationIndex_ == 0)
+        if (!hasInitialized_)
         {
             throw std::logic_error("DEMSolver::writeAnimationFrame() requires a successfully initialized model.");
         }

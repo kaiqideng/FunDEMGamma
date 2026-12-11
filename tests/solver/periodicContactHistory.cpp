@@ -136,6 +136,12 @@ namespace
         {
         }
 
+        using DEMSolver::addSteps;
+        using DEMSolver::setDomain;
+        using DEMSolver::step;
+        using DEMSolver::stepIndex;
+        using DEMSolver::time;
+
         /// Creates identical pairs in the periodic and ordinary domains, up to whole-box translations.
         void configure() override
         {
@@ -316,9 +322,14 @@ namespace
 #endif
 
     private:
-        /// Records exactly one spring for each accepted evaluation.
+        /// Records the spring at the completed step, including an evaluation after reconfiguration.
         void record(const Vec3& spring, std::size_t evaluationStep)
         {
+            if (!springs_.empty() && evaluationStep == springs_.size() - 1)
+            {
+                springs_.back() = spring;
+                return;
+            }
             require(evaluationStep == springs_.size(), "Unexpected contact evaluation step.");
             springs_.push_back(spring);
         }
@@ -385,6 +396,40 @@ namespace
             }
         }
     }
+    /// Keeps the active periodic interval and accumulated springs through reinitialization.
+    void checkBoundaryChanges(const fs::path& directory, DEMExecutionMode mode, bool useLevelSets)
+    {
+        HistorySolver solver(directory, mode, true, useLevelSets);
+        solver.configure();
+        solver.initialize();
+        solver.step();
+        solver.finalize();
+        const Vec3 loadedSpring = solver.springs().back();
+        const auto time = solver.time();
+        const auto position = solver.finalMasterX();
+        require(norm(loadedSpring) > 1e-5, "The reconfiguration fixture did not accumulate a tangential spring.");
+
+        bool rejected = false;
+        try
+        {
+            solver.setDomain({0, -1, 0}, {8, 9, 8});
+        }
+        catch (const std::logic_error&)
+        {
+            rejected = true;
+        }
+        require(rejected, "The solver accepted new bounds on a nonperiodic axis.");
+
+        solver.setDomain({}, {8, 8, 8});
+        solver.addSteps(1);
+        solver.initialize();
+        solver.finalize();
+        require(norm(solver.springs().back() - loadedSpring) <= 1e-12,
+                "Reinitialization discarded the tangential spring.");
+        require(solver.stepIndex() == 1 && solver.time() == time && solver.finalMasterX() == position,
+                "Reinitialization advanced time or moved a particle.");
+    }
+
 } // namespace
 
 int main(int argc, char* argv[])
@@ -413,6 +458,8 @@ int main(int argc, char* argv[])
         const TemporaryDirectory directory;
         compareHistories(directory.path / "spheres", mode, false);
         compareHistories(directory.path / "level-set", mode, true);
+        checkBoundaryChanges(directory.path / "sphere-boundary-changes", mode, false);
+        checkBoundaryChanges(directory.path / "level-set-boundary-changes", mode, true);
     }
     catch (const std::exception& error)
     {

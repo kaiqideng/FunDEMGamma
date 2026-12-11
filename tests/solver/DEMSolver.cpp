@@ -574,30 +574,36 @@ namespace
             {
                 require(solver.state() == DEMSolverState::Configurating && !fs::exists(output),
                         "An invalid boundary distance must fail before initializing output.");
+                solver.setAnimationOutputIntervalSteps(3);
             }
         }
     }
 
-    /// A newly added contact must contribute the first half-kick on the next run.
-    void checkNewModelForces(const fs::path& root)
+    /// A newly added contact contributes to the first half kick of a continuation.
+    void checkNewModelForces(const fs::path& root, DEMExecutionMode mode)
     {
-        DEMSolverProbe solver(root);
+        DEMSolverProbe solver(root, mode);
         solver.configure();
         solver.addSteps(1);
         solver.run();
         const Real firstPosition = solver.spheres().host(0).position().x;
         const Real inverseMass = solver.spheres().host(0).inverseMass();
-        const Real overlap = 2 * k_sphereRadius - 0.5;
-        const Real expectedDisplacement = -0.5 * k_normalStiffness * overlap * inverseMass * k_timeStep * k_timeStep;
+        const Real xSeparation = 0.5;
+        // The first sphere has already drifted one time step in y when the second sphere is added.
+        const Real contactDistance = std::hypot(xSeparation, k_timeStep);
+        const Real overlap = 2 * k_sphereRadius - contactDistance;
+        const Real normalX = -xSeparation / contactDistance;
+        const Real expectedVelocity = 0.5 * k_timeStep * k_normalStiffness * overlap * inverseMass * normalX;
         solver.addSphere(0.25);
         solver.addSteps(1);
         solver.run();
         require(solver.stepIndex() == 2 && solver.state() == DEMSolverState::Configurating,
                 "The modified model did not advance one step.");
         require(solver.evaluatedSteps == std::vector<std::size_t>{0, 1, 1, 2},
-                "The restarted run did not evaluate beginning loads at its current step.");
-        require(isNearlyEqual(solver.spheres().host(0).position().x, firstPosition + expectedDisplacement, 1.e-8, 0),
-                "The first integration step omitted the load from the new contact.");
+                "The continuation did not evaluate loads at its starting step.");
+        const auto& sphere = solver.spheres().host(0);
+        require(isNearlyEqual(sphere.position().x, firstPosition + expectedVelocity * k_timeStep, 1.e-12, 0),
+                "The new contact did not contribute to the first half kick.");
     }
 
     /// Checks that the native integrator applied the initialized and endpoint loads.
@@ -638,21 +644,7 @@ namespace
         const std::vector<std::size_t> initialEvaluations{0};
         require(solver.evaluatedSteps == initialEvaluations &&
                 solver.levelSetCoupledSteps == initialEvaluations && solver.sphereCoupledSteps == initialEvaluations,
-                "Initialization must evaluate external loads and both coupling hooks at step zero.");
-        if (mode == DEMExecutionMode::Cpu)
-        {
-            const auto& sphere = solver.spheres().host(0);
-            require(sphere.force() == k_sphereLoads.externalForce + k_sphereLoads.couplingForce &&
-                    sphere.torque() == k_sphereLoads.externalTorque + k_sphereLoads.couplingTorque,
-                    "Initialization did not retain the combined host sphere loads.");
-        }
-        if (mode != DEMExecutionMode::Gpu)
-        {
-            const auto& levelSet = solver.levelSetParticles().host(0);
-            require(levelSet.force() == k_levelSetLoads.externalForce + k_levelSetLoads.couplingForce &&
-                    levelSet.torque() == k_levelSetLoads.externalTorque + k_levelSetLoads.couplingTorque,
-                    "Initialization did not retain the combined host level-set loads.");
-        }
+                "Initialization did not evaluate the external and coupling loads at step zero.");
 
         solver.step();
         solver.finalize();
@@ -769,7 +761,7 @@ namespace
         }
         require(failed && solver.state() == DEMSolverState::Stepping, "A partial step entered output recovery.");
         require(solver.evaluatedSteps == std::vector<std::size_t>{0, 1, 1, 2},
-                "A continuation without model edits must refresh loads once at its current step.");
+                "A continuation without model edits did not reevaluate its starting loads.");
         require(solver.stepIndex() == 1 && solver.time() == k_timeStep, "A failed calculation changed step and time.");
         require(!fs::exists(root / "animation/frame_step_000000000002.vtkhdf"), "A partial step was written.");
     }
@@ -872,7 +864,7 @@ namespace
                 "The restored torsional torque used the wrong axis or magnitude.");
     }
 
-    /// Restores a loaded contact spring and rigid states without re-evaluating the saved step.
+    /// Restores particle and spring states, then evaluates loads at the start of a new clock.
     void checkFastStart(const fs::path& root, DEMExecutionMode mode)
     {
         AnimationOutputFields fields;
@@ -889,7 +881,10 @@ namespace
         const auto continuousDirectory = root / "continuous";
         DEMSolverProbe continuous(continuousDirectory, mode);
         configureModel(continuous);
-        continuous.addSteps(2);
+        continuous.addSteps(1);
+        continuous.run();
+        continuous.prescribedMotion = PrescribedMotion::None;
+        continuous.addSteps(1);
         continuous.run();
 
         const auto splitDirectory = root / "split";
@@ -904,13 +899,12 @@ namespace
         const auto restoredDirectory = root / "restored";
         DEMSolverProbe restored(restoredDirectory, mode);
         restored.configureExecution();
-        restored.prescribedMotion = PrescribedMotion::RotateContactNormal;
         restored.setAnimationOutputIntervalSteps(1);
         restored.setAnimationOutputFields(fields);
         restored.loadFastStart(source);
-        require(restored.stepIndex() == 1 && restored.time() == split.time() && restored.spheres().size() == 2 &&
+        require(restored.stepIndex() == 0 && restored.time() == 0 && restored.spheres().size() == 2 &&
                 restored.levelSetParticles().size() == 1,
-                "Loading fast start did not restore the saved time and particles.");
+                "Loading fast start did not restore the particles at step and time zero.");
         for (std::size_t row = 0; row < split.spheres().size(); ++row)
         {
             const auto& sourceSphere = split.spheres().host(row);
@@ -920,20 +914,22 @@ namespace
                     "Loading fast start changed an archived particle state.");
         }
         restored.run();
-        require(!fs::exists(restoredDirectory) && restored.evaluatedSteps.empty() && restored.stepIndex() == 1,
+        require(!fs::exists(restoredDirectory) && restored.evaluatedSteps.empty() &&
+                restored.stepIndex() == 0 && restored.time() == 0,
                 "A loaded model advanced or generated output before the caller scheduled new steps.");
         restored.addSteps(1);
         restored.run();
-        checkFastStartClock(restoredDirectory / "restart.fstart", 2);
-        require(restored.evaluatedSteps == std::vector<std::size_t>{2} &&
-                !fs::exists(restoredDirectory / "animation/frame_step_000000000001.vtkhdf"),
-                "A loaded model re-evaluated or re-recorded its saved step.");
+        checkFastStartClock(restoredDirectory / "restart.fstart", 1);
+        const auto initialFrame = restoredDirectory / "animation/frame_step_000000000000.vtkhdf";
+        require(restored.evaluatedSteps == std::vector<std::size_t>{0, 1} &&
+                readAttribute(initialFrame, "/ONDEM/Scene", "iteration") == 0 &&
+                readAttribute(initialFrame, "/ONDEM/Scene", "time") == 0,
+                "A loaded model must evaluate and write its first frame at step and time zero.");
 
-        const auto frame = "animation/frame_step_000000000002.vtkhdf";
         const auto twistPath = "/ONDEM/Interactions/sphere_sphere_contact/twist";
-        const auto expected = readValues(continuousDirectory / frame, twistPath);
-        const auto actual = readValues(restoredDirectory / frame, twistPath);
-        require(actual.size() == 3 && expected.size() == 3 && actual[1] != 0 &&
+        const auto expected = readValues(continuousDirectory / "animation/frame_step_000000000002.vtkhdf", twistPath);
+        const auto actual = readValues(restoredDirectory / "animation/frame_step_000000000001.vtkhdf", twistPath);
+        require(actual.size() == 3 && expected.size() == 3 && norm(Vec3{actual[0], actual[1], actual[2]}) > 0 &&
                 isNearlyEqual(actual[0], expected[0]) && isNearlyEqual(actual[1], expected[1]) &&
                 isNearlyEqual(actual[2], expected[2]),
                 "Fast start did not restore contact spring history through the next step.");
@@ -942,7 +938,32 @@ namespace
         require(norm(expectedBody.position() - actualBody.position()) < 1.e-12 &&
                 norm(expectedBody.angularVelocity() - actualBody.angularVelocity()) < 1.e-12 &&
                 isNearlyEqual(dot(expectedBody.orientation(), actualBody.orientation()), 1),
-                "The resumed level-set body differs from the uninterrupted calculation.");
+                "The resumed level-set body differs from the reinitialized live solver.");
+
+        DEMSolverProbe loadSource(root / "load_source", mode);
+        loadSource.configure();
+        loadSource.addMovingLevelSet();
+        loadSource.addSteps(1);
+        loadSource.run();
+
+        const auto loadSourceDirectory = root / "load_source";
+        DEMSolverProbe refreshed(loadSourceDirectory, mode);
+        refreshed.configureExecution();
+        refreshed.loadFastStart(loadSourceDirectory / "restart.fstart");
+        refreshed.probeCouplingLoads = true;
+        refreshed.addSteps(1);
+        refreshed.initialize();
+        refreshed.finalize();
+        const auto& refreshedBody = refreshed.levelSetParticles().host(0);
+        require(refreshed.stepIndex() == 0 && refreshed.time() == 0 &&
+                refreshed.evaluatedSteps == std::vector<std::size_t>{0} &&
+                refreshedBody.force() == k_levelSetLoads.externalForce + k_levelSetLoads.couplingForce &&
+                refreshedBody.torque() == k_levelSetLoads.externalTorque + k_levelSetLoads.couplingTorque,
+                "Checkpoint initialization did not apply the new loads at zero time.");
+        const auto levelSetPositions = readValues(
+            loadSourceDirectory / "animation/frame_step_000000000000.vtkhdf", "/VTKHDF/level_sets/Points");
+        require(levelSetPositions.size() == 3 && levelSetPositions[1] == loadSource.levelSetParticles().host(0).position().y,
+                "Restarting in the same output directory did not replace its old step-zero frame.");
     }
 
     /// Checks complete contact fields and the signed spring seed at a split step in all execution modes.
@@ -950,15 +971,30 @@ namespace
     {
         DEMSolverProbe continuous(root / "continuous", mode);
         continuous.configureContactArchive();
-        continuous.addSteps(2);
+        continuous.addSteps(1);
         continuous.run();
+        continuous.addSteps(1);
+        continuous.run();
+
+        AnimationOutputFields contactFields;
+        contactFields.sphereRelatedContacts.add<Contact::ForceField>("force");
+        contactFields.sphereRelatedContacts.add<SphereRelatedContact::TorqueField>("torque");
+        contactFields.sphereRelatedContacts.add<SphereRelatedContact::SlidingSpringDeformationField>("sliding_spring_deformation");
+        contactFields.levelSetContacts.add<Contact::ForceField>("force");
+        contactFields.levelSetContacts.add<LevelSetContact::TangentialSpringDeformationField>("tangential_spring_deformation");
 
         DEMSolverProbe split(root / "split", mode);
         split.configureContactArchive();
+        split.setAnimationOutputIntervalSteps(2);
+        split.setAnimationOutputFields(contactFields);
         split.addSteps(1);
         split.run();
         const auto source = root / "split/restart.fstart";
         checkFastStartClock(source, 1);
+        split.initialize();
+        split.finalize();
+        split.writeAnimationFrame();
+        const auto refreshed = root / "split/animation/frame_step_000000000001.vtkhdf";
         require(readAttribute(source, "/", "format_version") == 2, "Pure DEM must publish a version-two checkpoint.");
 
         constexpr const char* k_batches[] = {
@@ -989,22 +1025,16 @@ namespace
                 "Fast start must reject a corrupt contact range before publishing the model.");
 
         const auto copyDirectory = root / "copied";
-        const auto copied = copyDirectory / "animation/frame_step_000000000001.vtkhdf";
-        AnimationOutputFields copiedFields;
-        copiedFields.sphereRelatedContacts.add<Contact::ForceField>("force");
-        copiedFields.sphereRelatedContacts.add<SphereRelatedContact::TorqueField>("torque");
-        copiedFields.sphereRelatedContacts.add<SphereRelatedContact::SlidingSpringDeformationField>("sliding_spring_deformation");
-        copiedFields.levelSetContacts.add<Contact::ForceField>("force");
-        copiedFields.levelSetContacts.add<LevelSetContact::TangentialSpringDeformationField>("tangential_spring_deformation");
+        const auto copied = copyDirectory / "animation/frame_step_000000000000.vtkhdf";
         DEMSolverProbe copy(copyDirectory, mode);
         copy.configureExecution();
-        copy.setAnimationOutputFields(copiedFields);
+        copy.setAnimationOutputFields(contactFields);
         copy.loadFastStart(source);
         copy.initialize();
-        copy.writeAnimationFrame();
         copy.finalize();
-        require(copy.stepIndex() == 1 && copy.evaluatedSteps.empty(),
-                "Inspecting restored active contacts must preserve the saved state without searching.");
+        copy.writeAnimationFrame();
+        require(copy.stepIndex() == 0 && copy.time() == 0 && copy.evaluatedSteps == std::vector<std::size_t>{0},
+                "Inspecting restored active contacts must evaluate loads once at the new starting clock.");
 
         const auto restoredDirectory = root / "restored";
         DEMSolverProbe restored(restoredDirectory, mode);
@@ -1012,11 +1042,11 @@ namespace
         restored.loadFastStart(source);
         restored.addSteps(1);
         restored.run();
-        require(restored.evaluatedSteps == std::vector<std::size_t>{2}, "The saved contact step was re-evaluated.");
+        require(restored.evaluatedSteps == std::vector<std::size_t>{0, 1}, "Continuation did not evaluate loads from step zero.");
 
         const auto expected = root / "continuous/restart.fstart";
         const auto actual = restoredDirectory / "restart.fstart";
-        checkFastStartClock(actual, 2);
+        checkFastStartClock(actual, 1);
         constexpr const char* k_frameBatches[] = {
             "sphere_sphere_contact", "sphere_level_set_contact", "level_set_level_set_contact"};
         const std::vector<double> ownerEnds[] = {{1, 1, 1}, {0, 0, 1}, {0, 1, 1}};
@@ -1039,30 +1069,30 @@ namespace
                         "A restored active contact has missing or incorrectly ordered owner ranges.");
             }
             const std::string frameGroup = std::string("/ONDEM/Interactions/") + k_frameBatches[batch];
-            const auto checkRestoredColumn = [&](const char* checkpointColumn, const char* frameColumn)
+            const auto checkRestoredColumn = [&](const char* column)
             {
-                require(readValues(source, (group + "/contacts/" + checkpointColumn).c_str()) ==
-                            readValues(copied, (frameGroup + "/" + frameColumn).c_str()),
-                        "The loaded active contact differs at the saved step.");
+                const auto dataset = frameGroup + "/" + column;
+                require(readValues(refreshed, dataset.c_str()) == readValues(copied, dataset.c_str()),
+                        ("The reinitialized contact differs at restart: " + dataset).c_str());
             };
-            checkRestoredColumn("point", "contact_point");
-            checkRestoredColumn("normal", "normal");
-            checkRestoredColumn("force", "force");
+            checkRestoredColumn("contact_point");
+            checkRestoredColumn("normal");
+            checkRestoredColumn("force");
             if (batch < 2)
             {
-                checkRestoredColumn("torque", "torque");
-                checkRestoredColumn("sliding_spring_deformation", "sliding_spring_deformation");
+                checkRestoredColumn("torque");
+                checkRestoredColumn("sliding_spring_deformation");
             }
             else
             {
-                checkRestoredColumn("tangential_spring_deformation", "tangential_spring_deformation");
+                checkRestoredColumn("tangential_spring_deformation");
             }
 
             const auto checkColumn = [&](const char* column)
             {
                 const auto dataset = group + "/contacts/" + column;
                 require(readValues(expected, dataset.c_str()) == readValues(actual, dataset.c_str()),
-                        "The resumed active contact field differs from the continuous run.");
+                        ("The resumed active contact field differs from the reinitialized live solver: " + dataset).c_str());
             };
             for (const char* column : k_baseColumns)
             {
@@ -1134,7 +1164,14 @@ namespace
                     fs::is_regular_file(initializationOnly / "animation/geometry.vtkhdf") &&
                     !fs::exists(initializationOnly / "animation/frame_step_000000000000.vtkhdf"),
                     "Initialization with no remaining steps must write only the animation geometry.");
-            require(solver.evaluatedSteps.empty(), "Initialization with no remaining steps evaluated loads.");
+            require(solver.evaluatedSteps == std::vector<std::size_t>{0},
+                    "Explicit initialization with no remaining steps did not evaluate loads.");
+            solver.finalize();
+            solver.addSteps(1);
+            solver.run();
+            require(solver.evaluatedSteps == std::vector<std::size_t>{0, 0, 1} &&
+                    fs::is_regular_file(initializationOnly / "animation/frame_step_000000000000.vtkhdf"),
+                    "Preparing without steps prevented the first run from evaluating or recording its initial state.");
         }
 
         {
@@ -1147,11 +1184,16 @@ namespace
             require(solver.stepIndex() == 0 && solver.evaluatedSteps == std::vector<std::size_t>{0} &&
                     !fs::exists(initializationOutput / "restart.fstart") &&
                     fs::is_regular_file(animation / "frame_step_000000000000.vtkhdf"),
-                    "Initialization must evaluate step zero and save its frame before publishing an archive.");
-            require(readAnimationScene(animation).find("frame_step_000000000000.vtkhdf") != std::string::npos,
-                    "The initial scene must publish frame zero before stepping.");
+                    "Initialization did not evaluate and publish the initial frame before stepping.");
+            solver.finalize();
+            solver.initialize();
+            require(solver.evaluatedSteps == std::vector<std::size_t>{0, 0},
+                    "Repeated initialization did not evaluate the initial loads again.");
 
             solver.step();
+            require(solver.evaluatedSteps == std::vector<std::size_t>{0, 0, 1} &&
+                    readAnimationScene(animation).find("frame_step_000000000000.vtkhdf") != std::string::npos,
+                    "The first step did not reuse the loads evaluated during initialization.");
             solver.finalize();
             require(solver.state() == DEMSolverState::Configurating && solver.stepIndex() == 1 &&
                     isNearlyEqual(solver.spheres().host(0).position().y, k_timeStep),
@@ -1313,9 +1355,9 @@ namespace
             solver.run();
             checkFastStartClock(initialOutput / "restart.fstart", 1);
             require(solver.stepIndex() == 1 &&
-                    !fs::exists(animation / "frame_step_000000000000.vtkhdf") &&
+                    fs::is_regular_file(animation / "frame_step_000000000000.vtkhdf") &&
                     fs::is_regular_file(animation / "frame_step_000000000001.vtkhdf"),
-                    "Continuation did not advance past the failed step-zero output.");
+                    "Retrying the first step did not record its initial and completed frames.");
         }
 
         DEMSolverProbe solver(root, mode);
@@ -1409,7 +1451,7 @@ int main(int argc, char** argv)
         }
 #endif
         checkLevelSetGridBoundaryClearance(temporary.path / "boundary_clearance");
-        checkNewModelForces(temporary.path / "new_model");
+        checkNewModelForces(temporary.path / "new_model", DEMExecutionMode::Cpu);
         checkCouplingLoads(temporary.path / "coupling_loads", DEMExecutionMode::Cpu);
         checkBondMaterial(temporary.path / "bond_material");
         checkPrescribedMotion(temporary.path / "prescribed_motion", DEMExecutionMode::Cpu);
@@ -1434,6 +1476,7 @@ int main(int argc, char** argv)
     H5Eset_auto2(H5E_DEFAULT, nullptr, nullptr);
     checkEmptyRun(temporary.path / "empty", mode);
     checkScheduledOutputs(temporary.path / "scheduled", mode);
+    checkNewModelForces(temporary.path / "new_model", mode);
     checkPrescribedMotion(temporary.path / "prescribed_motion", mode);
     checkPrescribedMotionOutput(temporary.path / "prescribed_motion");
     checkTorqueFreeRotation(temporary.path / "torque_free", mode);

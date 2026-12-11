@@ -202,10 +202,11 @@ namespace fundem
         virtual ~DEMSolver() = default;
         /// Defines the model using this solver's protected configuration and storage accessors.
         virtual void configure() = 0;
-        /// Explicitly restores a completed step into a fresh solver before configuring additional steps.
+        /// Restores a saved model and its boundary settings into a fresh solver with step and time zero.
+        /// Schedule the new run with addSteps().
         void loadFastStart(const std::filesystem::path& path);
-        /// Builds the host tables, uploads the selected GPU tables, and prepares the current particle loads.
-        /// In HDF5 builds, prepares the output directory, geometry library and first fresh animation frame.
+        /// Prepares the host and device tables and evaluates the current loads before stepping.
+        /// In HDF5 builds, prepares the output and writes the initial animation frame at step zero.
         virtual void initialize();
         /// Publishes device results on the host and returns from Stepping to Configurating.
         /// Unlocks model additions and ordinary solve settings after downloading succeeds.
@@ -277,10 +278,9 @@ namespace fundem
         /// Selects the specified CUDA device and sets the positive OpenMP thread count for host work.
         /// @throws std::logic_error if the build does not support CUDA execution.
         void setExecutionHybrid(int cpuThreadCount, int gpuDeviceId);
-        /// The domain, time step and gravity are locked until finalize().
-        /// Sets the minimum and maximum world-space bounds of the search domain [m].
+        /// Sets the search bounds [m] before the first successful initialization. Restored periodic bounds stay fixed.
         void setDomain(const Vec3& minimumBoundary, const Vec3& maximumBoundary);
-        /// Selects periodic axes of the configured domain before the first successful initialization.
+        /// Selects periodic axes before the first successful initialization or checkpoint restore.
         void setPeriodicAxes(bool periodicX, bool periodicY, bool periodicZ);
         /// Sets the positive integration interval [s].
         void setTimeStep(Real timeStep);
@@ -438,7 +438,7 @@ namespace fundem
         /// Validates the contact search reach against each period after building the grids.
         void validatePeriodicContactSearchReach() const;
 
-        /// Prepares particle loads and contact histories at the current time without advancing the springs.
+        /// Evaluates the current particle loads at the start of a run without advancing the springs.
         void initializeParticleLoads();
 
         /// Updates the sphere and level-set mappings from the current positions on the active backend.
@@ -491,23 +491,23 @@ namespace fundem
         LevelSetContactMaterialStorage levelSetContactMaterials_;
         BondMaterialStorage bondMaterials_;
 
-        DEMExecutionMode executionMode_{DEMExecutionMode::Cpu}; ///< Mode selected during configuration.
         Vec3 minimumBoundary_{0, 0, 0};
         Vec3 maximumBoundary_{0, 0, 1};
         FixedArray<bool, 3> periodicAxes_{}; ///< Axes using periodic images in the configured domain.
         Vec3 gravity_{0, 0, -9.81}; ///< World acceleration used by the velocity integrator [m/s²].
         Real timeStep_{1.e-6};
+
         std::size_t totalSteps_{0};
         std::size_t animationOutputIntervalSteps_{1'000'000};
         std::string outputDirectory_{"output"};
-        std::filesystem::path fastStartInputPath_; ///< Explicitly loaded checkpoint to protect during output cleanup.
-        std::filesystem::path fastStartInputExtensionPath_; ///< Companion of the selected input checkpoint.
         AnimationOutputFields animationOutputFields_{};
+        DEMExecutionMode executionMode_{DEMExecutionMode::Cpu}; ///< Mode selected during configuration.
 
-        bool hasEnteredInitialization_{false}; ///< True from the first entry into initialize(), when execution and output settings are locked.
-        std::size_t initializationIndex_{0}; ///< Sequence number of the last successful initialization.
+        bool hasInitialized_{false}; ///< Tracks successful model preparation and locks settings during initialization.
         std::size_t stepIndex_{0};
         Real time_{0};
+        std::filesystem::path fastStartInputPath_; ///< Explicitly loaded checkpoint to protect during output cleanup.
+        std::filesystem::path fastStartInputExtensionPath_; ///< Companion of the selected input checkpoint.
         DEMSolverState state_{DEMSolverState::Configurating};
     };
 } // namespace fundem

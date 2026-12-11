@@ -209,6 +209,22 @@ namespace fundem
         return particleNeighbors_;
     }
 
+    const std::vector<int>& LevelSetInteractionStorage::globalSurfaceNodeOffsetsByLevelSetParticle() const noexcept
+    {
+        return globalSurfaceNodeOffsetsByLevelSetParticle_;
+    }
+
+    std::vector<std::vector<LevelSetContact>>& LevelSetInteractionStorage::contactSearchBlocksHost() noexcept
+    {
+        return contactSearchBlocksHost_;
+    }
+
+    std::vector<std::vector<LevelSetParticleNeighbor>>&
+    LevelSetInteractionStorage::particleNeighborSearchBlocksHost() noexcept
+    {
+        return particleNeighborSearchBlocksHost_;
+    }
+
     void LevelSetInteractionStorage::build(
         const LevelSetParticleStorage& particles,
         const GeometryStorage& geometries)
@@ -223,6 +239,7 @@ namespace fundem
         {
             throw std::invalid_argument("Level-set particle count is smaller than the neighbor range row count.");
         }
+        std::vector<int> globalSurfaceNodeOffsetsByLevelSetParticle(particleCount + 1);
         std::size_t globalNodeCount = 0;
         for (std::size_t particleIndex = 0; particleIndex < particleCount; ++particleIndex)
         {
@@ -233,6 +250,7 @@ namespace fundem
                 throw std::length_error("Expanded level-set nodes exceed the int index range.");
             }
             globalNodeCount += nodeCount;
+            globalSurfaceNodeOffsetsByLevelSetParticle[particleIndex + 1] = static_cast<int>(globalNodeCount);
         }
 
         if (!nodeContactRanges_.canGrowTo(globalNodeCount) || !contactHistoryRanges_.canGrowTo(globalNodeCount))
@@ -246,7 +264,8 @@ namespace fundem
         {
             const auto geometryIndex = static_cast<std::size_t>(particles.host(particleIndex).geometryIndex());
             const int firstGeometryNode = geometries.geometry(geometryIndex).surfaceNodeOffset();
-            const int nodeCount = static_cast<int>(geometries.surfaceNodeCount(geometryIndex));
+            const int nodeCount = globalSurfaceNodeOffsetsByLevelSetParticle[particleIndex + 1] -
+                globalSurfaceNodeOffsetsByLevelSetParticle[particleIndex];
             for (int localNodeIndex = 0; localNodeIndex < nodeCount; ++localNodeIndex)
             {
                 const int geometryNodeIndex = firstGeometryNode + localNodeIndex;
@@ -270,6 +289,7 @@ namespace fundem
         }
         contactHistoryRanges_.resizeHost(globalNodeCount);
         globalSurfaceNodes_.replaceRowsHost(std::move(globalNodes));
+        globalSurfaceNodeOffsetsByLevelSetParticle_.swap(globalSurfaceNodeOffsetsByLevelSetParticle);
     }
 
     void LevelSetInteractionStorage::captureContactHistory()
@@ -279,17 +299,30 @@ namespace fundem
         {
             throw std::out_of_range("Scanned contact count exceeds the available host contacts.");
         }
+        const std::size_t ownerCount = nodeContactRanges_.size();
         contactHistories_.reserveHost(activeContactCount);
-        contactHistoryRanges_.reserveHost(nodeContactRanges_.size());
+        contactHistoryRanges_.reserveHost(ownerCount);
         contactHistories_.resizeHost(activeContactCount);
-        contactHistoryRanges_.resizeHost(nodeContactRanges_.size());
-        for (std::size_t contactIndex = 0; contactIndex < activeContactCount; ++contactIndex)
+        contactHistoryRanges_.resizeHost(ownerCount);
+#if defined(_OPENMP)
+        constexpr std::size_t k_parallelHistoryRowCount = 32768;
+#pragma omp parallel if(activeContactCount + ownerCount >= k_parallelHistoryRowCount)
+#endif
         {
-            contactHistories_.host(contactIndex).capture(contacts_.host(contactIndex));
-        }
-        for (std::size_t ownerIndex = 0; ownerIndex < nodeContactRanges_.size(); ++ownerIndex)
-        {
-            contactHistoryRanges_.host(ownerIndex).setEndOffset(nodeContactRanges_.host(ownerIndex).endOffset());
+#if defined(_OPENMP)
+#pragma omp for schedule(static) nowait
+#endif
+            for (std::size_t contactIndex = 0; contactIndex < activeContactCount; ++contactIndex)
+            {
+                contactHistories_.host(contactIndex).capture(contacts_.host(contactIndex));
+            }
+#if defined(_OPENMP)
+#pragma omp for schedule(static) nowait
+#endif
+            for (std::size_t ownerIndex = 0; ownerIndex < ownerCount; ++ownerIndex)
+            {
+                contactHistoryRanges_.host(ownerIndex).setEndOffset(nodeContactRanges_.host(ownerIndex).endOffset());
+            }
         }
     }
 

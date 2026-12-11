@@ -163,6 +163,11 @@ namespace fundem
         return bonds_;
     }
 
+    std::vector<std::vector<SphereRelatedContact>>& SphereRelatedInteractionStorage::contactSearchBlocksHost() noexcept
+    {
+        return contactSearchBlocksHost_;
+    }
+
     void SphereRelatedInteractionStorage::build(const SphereStorage& spheres)
     {
         const std::size_t sphereCount = spheres.size();
@@ -196,17 +201,30 @@ namespace fundem
         {
             throw std::out_of_range("Scanned contact count exceeds the available host contacts.");
         }
+        const std::size_t ownerCount = contactRanges_.size();
         contactHistories_.reserveHost(activeContactCount);
-        contactHistoryRanges_.reserveHost(contactRanges_.size());
+        contactHistoryRanges_.reserveHost(ownerCount);
         contactHistories_.resizeHost(activeContactCount);
-        contactHistoryRanges_.resizeHost(contactRanges_.size());
-        for (std::size_t contactIndex = 0; contactIndex < activeContactCount; ++contactIndex)
+        contactHistoryRanges_.resizeHost(ownerCount);
+#if defined(_OPENMP)
+        constexpr std::size_t k_parallelHistoryRowCount = 32768;
+#pragma omp parallel if(activeContactCount + ownerCount >= k_parallelHistoryRowCount)
+#endif
         {
-            contactHistories_.host(contactIndex).capture(contacts_.host(contactIndex));
-        }
-        for (std::size_t ownerIndex = 0; ownerIndex < contactRanges_.size(); ++ownerIndex)
-        {
-            contactHistoryRanges_.host(ownerIndex).setEndOffset(contactRanges_.host(ownerIndex).endOffset());
+#if defined(_OPENMP)
+#pragma omp for schedule(static) nowait
+#endif
+            for (std::size_t contactIndex = 0; contactIndex < activeContactCount; ++contactIndex)
+            {
+                contactHistories_.host(contactIndex).capture(contacts_.host(contactIndex));
+            }
+#if defined(_OPENMP)
+#pragma omp for schedule(static) nowait
+#endif
+            for (std::size_t ownerIndex = 0; ownerIndex < ownerCount; ++ownerIndex)
+            {
+                contactHistoryRanges_.host(ownerIndex).setEndOffset(contactRanges_.host(ownerIndex).endOffset());
+            }
         }
     }
 

@@ -43,6 +43,7 @@ target_sources(
             types/ContactHistoryRange.h
             types/GlobalSurfaceNode.h
             types/LevelSetContact.h
+            types/LevelSetContactCandidate.h
             types/LevelSetContactHistory.h
             types/LevelSetParticleNeighbor.h
             types/NeighborRange.h
@@ -60,3 +61,7 @@ target_link_libraries(
     PRIVATE
         FunDEMGamma::geometry
 )
+
+if(FUNDEMGAMMA_ENABLE_OPENMP AND OpenMP_CXX_FOUND)
+    target_link_libraries(FunDEMGamma_interaction PRIVATE OpenMP::OpenMP_CXX)
+endif()

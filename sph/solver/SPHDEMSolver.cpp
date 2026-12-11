@@ -41,7 +41,7 @@ namespace fundem
     void SPHDEMSolver::initialize()
     {
         requireHealthyCoupling();
-        if (state() == DEMSolverState::Configurating && stepIndex() < totalSteps())
+        if (state() == DEMSolverState::Configurating)
         {
             if (stagedFastStart_)
             {
@@ -227,6 +227,24 @@ namespace fundem
             }
         }
 
+        // Keep the fluid phase and wall loads relative to the new DEM time origin.
+        const Real savedDEMTime = data.previousDEMTime;
+        auto& published = data.backend.published;
+        published.DEMEndpointTime -= savedDEMTime;
+        published.acceptedTime -= savedDEMTime;
+        published.positionCommitTime -= savedDEMTime;
+        for (auto& load : published.wallLoads)
+        {
+            load.sampleTime -= savedDEMTime;
+            load.wallMotionTime -= savedDEMTime;
+        }
+        if (data.backend.pending)
+        {
+            auto& step = *data.backend.pending;
+            step.startTime = published.acceptedTime;
+            step.endTime = step.startTime + step.dt;
+        }
+        data.previousDEMTime = 0;
         stagedFastStart_.emplace(std::move(data));
 #else
         (void)file;

@@ -92,6 +92,9 @@ namespace
             setExecutionCpu(cpuThreadCount_);
             setOutputDirectory(output_.string());
             loadFastStart(checkpoint);
+            require(stepIndex() == 0 && time() == 0 && totalSteps() == 0,
+                    "A restored coupled solver must start with an empty schedule at time zero.");
+            initialWallCenter_ = levelSetParticles().host(k_wallRow).position();
             addSteps(additionalSteps);
         }
 
@@ -157,7 +160,7 @@ namespace
             if (prescribedMotion_)
             {
                 const auto wall = walls[k_wallRow];
-                wall.position = k_wallCenter + time() * k_wallVelocity;
+                wall.position = initialWallCenter_ + time() * k_wallVelocity;
                 wall.velocity = k_wallVelocity;
             }
         }
@@ -178,6 +181,7 @@ namespace
         bool prescribedMotion_;
         int cpuThreadCount_;
         KernelCorrection correction_;
+        Vec3 initialWallCenter_{k_wallCenter};
 #if defined(FUNDEMGAMMA_TEST_HAS_HDF5)
         std::size_t externalEvaluationCount_{};
 #endif
@@ -190,11 +194,12 @@ namespace
         solver.addSteps(100);
         solver.initialize();
         require(solver.result().acceptedTime == 0 && solver.result().wallLoads.empty(),
-                "A newly initialized wall must wait for the first native acoustic reaction.");
+                "Initialization advanced the fluid or accepted a wall reaction.");
         require(solver.appliedWallState().force == k_externalForce,
-                "The initialization hook did not preserve the existing external load.");
+                "Initialization did not apply the external load.");
         solver.step();
-        require(solver.time() == k_demTimeStep && solver.result().acceptedTime == 0,
+        require(solver.time() == k_demTimeStep && solver.result().acceptedTime == 0 &&
+                solver.result().wallLoads.empty(),
                 "The first DEM step accepted an acoustic step longer than its time window.");
 
         for (int step = 1; step < 100 && solver.result().wallLoads.empty(); ++step)
@@ -367,23 +372,25 @@ namespace
         checkRejected("A sidecar with an incorrect DEM step must fail before publishing DEM state.");
         fs::copy_file(pair.sidecar, expectedSidecar, fs::copy_options::overwrite_existing);
         retry.loadFastStart(brokenMain);
-        require(retry.stepIndex() == step && retry.levelSetParticles().size() == 2,
+        require(retry.stepIndex() == 0 && retry.time() == 0 && retry.levelSetParticles().size() == 2,
                 "A rejected checkpoint must leave the solver reusable for a valid pair.");
     }
 
-    /// Checks exact published observations in original fluid and wall owner order.
-    void requireEqualResults(const SPHCouplingResult& actual, const SPHCouplingResult& expected)
+    /// Compares published observations and times in the resumed DEM time coordinates.
+    void requireEqualResults(const SPHCouplingResult& actual, const SPHCouplingResult& expected, Real savedDEMTime)
     {
-        require(actual.DEMEndpointTime == expected.DEMEndpointTime && actual.acceptedTime == expected.acceptedTime &&
-                    actual.positionCommitTime == expected.positionCommitTime,
+        require(isNearlyEqual(actual.DEMEndpointTime, expected.DEMEndpointTime - savedDEMTime, 1e-12, 0) &&
+                    isNearlyEqual(actual.acceptedTime, expected.acceptedTime - savedDEMTime, 1e-12, 0) &&
+                    isNearlyEqual(actual.positionCommitTime, expected.positionCommitTime - savedDEMTime, 1e-12, 0),
                 "The coupled checkpoint changed the published phase clocks.");
         require(actual.fluid.size() == expected.fluid.size(), "The coupled checkpoint changed fluid count.");
         for (std::size_t row = 0; row < actual.fluid.size(); ++row)
         {
             const auto& a = actual.fluid[row];
             const auto& b = expected.fluid[row];
-            require(a.originalId == b.originalId && a.position == b.position && a.velocity == b.velocity &&
-                        a.density == b.density && a.pressure == b.pressure,
+            require(a.originalId == b.originalId && isNearlyEqual(a.position, b.position) &&
+                        isNearlyEqual(a.velocity, b.velocity) && isNearlyEqual(a.density, b.density) &&
+                        isNearlyEqual(a.pressure, b.pressure),
                     "The coupled checkpoint changed a published fluid row.");
         }
         require(actual.wallLoads.size() == expected.wallLoads.size(), "The coupled checkpoint changed wall loads.");
@@ -391,14 +398,16 @@ namespace
         {
             const auto& a = actual.wallLoads[owner];
             const auto& b = expected.wallLoads[owner];
-            require(a.force == b.force && a.torque == b.torque && a.torqueCenter == b.torqueCenter &&
-                        a.sampleTime == b.sampleTime && a.wallMotionTime == b.wallMotionTime,
+            require(isNearlyEqual(a.force, b.force) && isNearlyEqual(a.torque, b.torque) &&
+                        isNearlyEqual(a.torqueCenter, b.torqueCenter) &&
+                        isNearlyEqual(a.sampleTime, b.sampleTime - savedDEMTime, 1e-12, 0) &&
+                        isNearlyEqual(a.wallMotionTime, b.wallMotionTime - savedDEMTime, 1e-12, 0),
                     "The coupled checkpoint changed a cached wall reaction.");
         }
     }
 
     /// Fails an extension write while retaining the committed coupled archive in place.
-    void checkCheckpointPublicationFailure(const fs::path& checkpoint, std::size_t savedStep)
+    void checkCheckpointPublicationFailure(const fs::path& checkpoint)
     {
         class FailingWriter final : public DEMSolver
         {
@@ -433,7 +442,7 @@ namespace
         {
             publicationFailed = std::string_view(error.what()) == "Intentional checkpoint extension write failure.";
         }
-        require(publicationFailed && writer.stepIndex() == savedStep + 1,
+        require(publicationFailed && writer.stepIndex() == 1,
                 "An extension publication error must occur after the run's last requested DEM step.");
     }
 
@@ -444,8 +453,12 @@ namespace
         const auto correction = prescribedMotion ? KernelCorrection::Linear : KernelCorrection::None;
         CouplingProbe continuous(output / "continuous", prescribedMotion, 1, correction);
         continuous.configure();
-        continuous.addSteps(totalSteps);
+        continuous.addSteps(splitStep);
         continuous.run();
+        continuous.addSteps(totalSteps - splitStep);
+        continuous.run();
+        require(fs::is_regular_file(output / "continuous/animation/fluid/frame_step_000000000000.vtkhdf"),
+                "The first coupled step did not record the initial fluid frame.");
 
         CouplingProbe first(output / "first", prescribedMotion, 1, correction);
         first.configure();
@@ -483,12 +496,12 @@ namespace
         {
             CouplingProbe restored(restoredDirectory, prescribedMotion, 1);
             restored.configureResume(legacyArchive, totalSteps - splitStep);
-            require(restored.stepIndex() == splitStep && restored.time() == first.time(),
-                    "The fresh solver did not load the saved DEM clock.");
+            require(restored.stepIndex() == 0 && restored.time() == 0,
+                    "The fresh solver did not start its own DEM clock.");
             restored.initialize();
             require(fs::is_regular_file(legacyArchive), "Output cleanup removed the selected input archive.");
-            require(restored.externalEvaluationCount() == 0, "Checkpoint initialization reevaluated the saved DEM loads.");
-            requireEqualResults(restored.result(), first.result());
+            require(restored.externalEvaluationCount() == 1, "Checkpoint initialization did not evaluate DEM loads once.");
+            requireEqualResults(restored.result(), first.result(), first.time());
             restored.finalize();
         }
 
@@ -496,7 +509,7 @@ namespace
         {
             const auto differentPair = readCheckpointPair(output / "continuous" / "restart.fstart", totalSteps);
             checkInvalidCheckpointPairs(output / "invalid-pair", checkpoint, pair, differentPair, splitStep);
-            checkCheckpointPublicationFailure(checkpoint, splitStep);
+            checkCheckpointPublicationFailure(checkpoint);
             require(readCheckpointPair(checkpoint, splitStep).id == pair.id,
                     "A failed publication replaced the previous committed checkpoint pair.");
         }
@@ -504,18 +517,30 @@ namespace
         CouplingProbe resumed(checkpoint.parent_path(), prescribedMotion, 1);
         resumed.configureResume(checkpoint, totalSteps - splitStep);
         resumed.run();
-        require(resumed.externalEvaluationCount() == totalSteps - splitStep,
-                "The resumed run repeated or skipped a native load callback.");
+        require(resumed.externalEvaluationCount() == totalSteps - splitStep + 1,
+                "The resumed run did not evaluate one load at initialization and one per completed step.");
         const auto actualWall = resumed.appliedWallState();
         const auto expectedWall = continuous.appliedWallState();
-        require(resumed.stepIndex() == totalSteps && resumed.time() == continuous.time() &&
-                    actualWall.position == expectedWall.position && actualWall.force == expectedWall.force &&
-                    actualWall.torque == expectedWall.torque,
-                "The restored DEM trajectory or wall reaction differs from the uninterrupted run.");
-        requireEqualResults(resumed.result(), continuous.result());
-        const auto resumedPair = readCheckpointPair(checkpoint, totalSteps);
+        require(resumed.stepIndex() == totalSteps - splitStep &&
+                    isNearlyEqual(resumed.time(), continuous.time() - first.time(), 1e-12, 0) &&
+                    isNearlyEqual(actualWall.position, expectedWall.position) &&
+                    isNearlyEqual(actualWall.force, expectedWall.force) &&
+                    isNearlyEqual(actualWall.torque, expectedWall.torque),
+                "The restored DEM trajectory or wall reaction differs from the reinitialized live solver.");
+        requireEqualResults(resumed.result(), continuous.result(), first.time());
+        require(fs::is_regular_file(output / "first/animation/frame_step_000000000000.vtkhdf") &&
+                    fs::is_regular_file(output / "first/animation/fluid/frame_step_000000000000.vtkhdf"),
+                "The coupled continuation did not write the DEM and fluid initial frames.");
+        const auto resumedPair = readCheckpointPair(checkpoint, totalSteps - splitStep);
         require(resumedPair.id != pair.id && !fs::exists(pair.sidecar),
                 "A successful same-directory continuation must replace the previous checkpoint generation.");
+
+        CouplingProbe reloaded(output / "reloaded", prescribedMotion, 1);
+        reloaded.configureResume(checkpoint, 1);
+        reloaded.run();
+        require(reloaded.stepIndex() == 1 && reloaded.time() == k_demTimeStep &&
+                    fs::is_regular_file(output / "reloaded/animation/fluid/frame_step_000000000000.vtkhdf"),
+                "A second continuation did not start at a new time origin.");
     }
 #endif
 } // namespace

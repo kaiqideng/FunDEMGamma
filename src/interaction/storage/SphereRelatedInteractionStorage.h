@@ -13,6 +13,7 @@
 #endif
 
 #include <cstddef>
+#include <vector>
 
 namespace fundem
 {
@@ -65,6 +66,9 @@ namespace fundem
         /// Borrows the persistent bonds assigned to this pair type for read-only access.
         const BondStorage& bonds() const noexcept;
 
+        /// Borrows reusable CPU contact buffers in search block order.
+        std::vector<std::vector<SphereRelatedContact>>& contactSearchBlocksHost() noexcept;
+
         /// Grows host ranges for the current particles.
         /// Preserves existing range rows. Handle deleted owners before calling build.
         void build(const SphereStorage& spheres);
@@ -96,5 +100,6 @@ namespace fundem
         ContactHistoryRangeStorage contactHistoryRanges_; ///< Previous contact range ends indexed by master sphere.
         SphereRelatedContactHistoryStorage contactHistories_; ///< Previous spring histories grouped by master sphere.
         BondStorage bonds_; ///< Bonds retained across contact rebuilds in this batch.
+        std::vector<std::vector<SphereRelatedContact>> contactSearchBlocksHost_; ///< CPU scratch rows by search block.
     };
 } // namespace fundem

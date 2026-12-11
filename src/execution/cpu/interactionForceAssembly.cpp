@@ -7,6 +7,10 @@
 #include "math/Indexing.h"
 #include "math/Quaternion.h"
 
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
 #include <cstddef>
 
 namespace fundem
@@ -31,37 +35,114 @@ namespace fundem
             }
         }
 
-        /// Adds a world force and a torque about the particle center to the host accumulators.
-        /// @param[in,out] particle Load recipient. OpenMP builds add each component atomically.
-        void addParticleLoad(RigidBody& particle, const Vec3& force, const Vec3& torque)
+#ifdef _OPENMP
+        /// Adds each component atomically when different workers can contribute to the same particle.
+        void addParticleLoadAtomically(RigidBody& particle, const Vec3& force, const Vec3& torque)
         {
             auto& accumulatedForce = particle.*PointMass::k_forceMember;
             auto& accumulatedTorque = particle.*RigidBody::k_torqueMember;
-            // Different interaction rows can contribute to the same endpoint at the same time.
             for (std::size_t axis = 0; axis < Vec3::size(); ++axis)
             {
-#ifdef _OPENMP
 #pragma omp atomic update
-#endif
                 accumulatedForce[axis] += force[axis];
-#ifdef _OPENMP
 #pragma omp atomic update
-#endif
                 accumulatedTorque[axis] += torque[axis];
+            }
+        }
+#endif
+
+        /// Dispatches an interaction loop and selects its endpoint load accumulation once.
+        /// @tparam t_combineMasterLoads Whether to accumulate consecutive loads for the same master per worker.
+        /// @tparam t_assemble Callback that evaluates one row and passes its endpoint loads to the accumulator.
+        /// @tparam t_index Index type of the input contact or bond rows.
+        /// @param assembleRow Evaluates the row and provides the two endpoint loads.
+        /// @param rowCount Number of active rows to evaluate.
+        template <bool t_combineMasterLoads, class t_assemble, class t_index>
+        void launchAssembleRows(const t_assemble& assembleRow, t_index rowCount)
+        {
+#ifdef _OPENMP
+            constexpr t_index k_minimumParallelRowCount = 1024;
+            if (rowCount >= k_minimumParallelRowCount && omp_get_max_threads() > 1)
+            {
+#pragma omp parallel
+                {
+                    RigidBody* currentMaster = nullptr;
+                    Vec3 forceOnCurrentMaster{};
+                    Vec3 torqueOnCurrentMaster{};
+                    const auto accumulateLoads = [&](RigidBody& master, RigidBody& slave, const Vec3& forceOnMaster,
+                                                     const Vec3& masterTorque, const Vec3& slaveTorque)
+                    {
+                        if constexpr (t_combineMasterLoads)
+                        {
+                            // Level-set node contacts are stored in master order.
+                            if (currentMaster == &master)
+                            {
+                                forceOnCurrentMaster += forceOnMaster;
+                                torqueOnCurrentMaster += masterTorque;
+                            }
+                            else
+                            {
+                                if (currentMaster != nullptr)
+                                {
+                                    // Another worker may also load this master, including as its slave.
+                                    addParticleLoadAtomically(*currentMaster, forceOnCurrentMaster, torqueOnCurrentMaster);
+                                }
+                                currentMaster = &master;
+                                forceOnCurrentMaster = forceOnMaster;
+                                torqueOnCurrentMaster = masterTorque;
+                            }
+                        }
+                        else
+                        {
+                            addParticleLoadAtomically(master, forceOnMaster, masterTorque);
+                        }
+                        addParticleLoadAtomically(slave, -forceOnMaster, slaveTorque);
+                    };
+#pragma omp for schedule(static) nowait
+                    for (t_index rowIndex = 0; rowIndex < rowCount; ++rowIndex)
+                    {
+                        assembleRow(rowIndex, accumulateLoads);
+                    }
+                    if constexpr (t_combineMasterLoads)
+                    {
+                        if (currentMaster != nullptr)
+                        {
+                            addParticleLoadAtomically(*currentMaster, forceOnCurrentMaster, torqueOnCurrentMaster);
+                        }
+                    }
+                }
+                return;
+            }
+#endif
+            const auto accumulateLoads = [](RigidBody& master, RigidBody& slave, const Vec3& forceOnMaster,
+                                            const Vec3& masterTorque, const Vec3& slaveTorque)
+            {
+                master.addForce(forceOnMaster);
+                master.addTorque(masterTorque);
+                slave.addForce(-forceOnMaster);
+                slave.addTorque(slaveTorque);
+            };
+            for (t_index rowIndex = 0; rowIndex < rowCount; ++rowIndex)
+            {
+                assembleRow(rowIndex, accumulateLoads);
             }
         }
 
         /// Accumulates equal and opposite contact forces and their torques at the two particle centers.
+        /// @tparam t_accumulate Callback that adds both endpoint loads.
         /// @param[in,out] master Particle receiving the contact force and the given direct torque.
         /// @param[in,out] slave Particle receiving their opposites.
         /// @param slaveContactPosition Slave center expressed in the contact point's coordinates [m].
         /// @param directTorque Direct contact torque on the master, excluding the force lever arm [N·m].
+        /// @param accumulateLoads Endpoint accumulator selected for the row loop.
+        template <class t_accumulate>
         void assembleContactLoad(
             RigidBody& master,
             RigidBody& slave,
             const Contact& contact,
             const Vec3& slaveContactPosition,
-            const Vec3& directTorque)
+            const Vec3& directTorque,
+            const t_accumulate& accumulateLoads)
         {
             const Vec3& forceOnMaster = contact.force();
             const Vec3 masterTorque = computeTorqueAtParticleCenter(
@@ -70,8 +151,7 @@ namespace fundem
             const Vec3 slaveTorque = computeTorqueAtParticleCenter(
                 contact.point() - slaveContactPosition,
                 -forceOnMaster, -directTorque);
-            addParticleLoad(master, forceOnMaster, masterTorque);
-            addParticleLoad(slave, -forceOnMaster, slaveTorque);
+            accumulateLoads(master, slave, forceOnMaster, masterTorque, slaveTorque);
         }
 
         /// Updates sphere-related spring histories and assembles the contact loads on both host particles.
@@ -97,10 +177,7 @@ namespace fundem
             const bool usesPeriodicBoundaries = periodicAxes[0] || periodicAxes[1] || periodicAxes[2];
             const int contactCount = interactions.contactCount();
             auto& contacts = interactions.contacts();
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) if(contactCount >= 1024)
-#endif
-            for (int contactIndex = 0; contactIndex < contactCount; ++contactIndex)
+            launchAssembleRows<false>([&](int contactIndex, const auto& accumulateLoads)
             {
                 auto& contact = contacts.host(contactIndex);
                 auto& master = masters.host(contact.masterParticleIndex());
@@ -165,8 +242,8 @@ namespace fundem
                     contactMaterial.rollingFrictionCoefficient(), contactMaterial.torsionalFrictionCoefficient(),
                     timeStep);
                 contact.setTorque(directTorque);
-                assembleContactLoad(master, slave, contact, slaveContactPosition, contact.torque());
-            }
+                assembleContactLoad(master, slave, contact, slaveContactPosition, contact.torque(), accumulateLoads);
+            }, contactCount);
         }
 
         /// Evaluates host bond responses and damage and accumulates the surviving loads at both endpoints.
@@ -183,10 +260,7 @@ namespace fundem
             const BondMaterialStorage& bondMaterials)
         {
             const std::size_t bondCount = bonds.size();
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) if(bondCount >= 1024)
-#endif
-            for (std::size_t bondIndex = 0; bondIndex < bondCount; ++bondIndex)
+            launchAssembleRows<false>([&](std::size_t bondIndex, const auto& accumulateLoads)
             {
                 auto& bond = bonds.host(bondIndex);
                 Vec3& forceOnMaster = bond.*Bond::k_forceMember;
@@ -201,7 +275,7 @@ namespace fundem
                     clearBondResponse(
                         forceOnMaster, sectionTorque,
                         axialEnergy, shearEnergy, bendingEnergy, torsionalEnergy);
-                    continue;
+                    return;
                 }
 
                 auto& master = masters.host(bond.masterParticleIndex());
@@ -274,13 +348,12 @@ namespace fundem
                     axialStiffness, damageFactor);
                 if (damageFactor >= 1)
                 {
-                    continue;
+                    return;
                 }
                 const Vec3 masterTorque = computeTorqueAtParticleCenter(masterArm, forceOnMaster, masterEndpointTorque);
                 const Vec3 slaveTorque = computeTorqueAtParticleCenter(slaveArm, -forceOnMaster, slaveEndpointTorque);
-                addParticleLoad(master, forceOnMaster, masterTorque);
-                addParticleLoad(slave, -forceOnMaster, slaveTorque);
-            }
+                accumulateLoads(master, slave, forceOnMaster, masterTorque, slaveTorque);
+            }, bondCount);
         }
     } // namespace
 
@@ -385,10 +458,7 @@ namespace fundem
         const bool usesPeriodicBoundaries = periodicAxes[0] || periodicAxes[1] || periodicAxes[2];
         const int contactCount = interactions.contactCount();
         auto& contacts = interactions.contacts();
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) if(contactCount >= 1024)
-#endif
-        for (int contactIndex = 0; contactIndex < contactCount; ++contactIndex)
+        launchAssembleRows<true>([&](int contactIndex, const auto& accumulateLoads)
         {
             auto& contact = contacts.host(contactIndex);
             auto& master = levelSets.host(contact.masterParticleIndex());
@@ -428,8 +498,8 @@ namespace fundem
                 contactMaterial.tangentialFrictionCoefficient(),
                 false, timeStep);
             contact.setForce(forceOnMaster);
-            assembleContactLoad(master, slave, contact, slaveContactPosition, Vec3::zero());
-        }
+            assembleContactLoad(master, slave, contact, slaveContactPosition, Vec3::zero(), accumulateLoads);
+        }, contactCount);
         launchAssembleBondForces(levelSets, levelSets, interactions.bonds(), bondMaterials);
     }
 } // namespace fundem

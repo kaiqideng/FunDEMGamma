@@ -82,12 +82,7 @@ namespace
 
         void configure() override
         {
-            switch (mode_)
-            {
-            case DEMExecutionMode::Cpu: setExecutionCpu(2); break;
-            case DEMExecutionMode::Gpu: setExecutionGpu(0); break;
-            case DEMExecutionMode::Hybrid: setExecutionHybrid(2, 0); break;
-            }
+            configureExecution();
             const Real minimumX = periodic_ ? 0 : -0.5 * length_;
             const bool periodicZ = periodic_ && scene_ == Scene::MixedContacts;
             const Real minimumZ = periodicZ ? 0 : -2;
@@ -198,7 +193,67 @@ namespace
             }
         }
 
+        /// Checks that a continuation cannot change the active periodic axes.
+        void checkLockedBoundary()
+        {
+            setPeriodicAxes(true, false, scene_ == Scene::MixedContacts);
+            bool rejected = false;
+            try
+            {
+                setPeriodicAxes(false, false, false);
+            }
+            catch (const std::logic_error&)
+            {
+                rejected = true;
+            }
+            require(rejected, "The periodic axes changed after the first successful initialization.");
+        }
+
+        /// Restores the boundary before the first initialization and retains the saved loads.
+        void checkRestoredBoundary(const fs::path& checkpoint)
+        {
+            configureExecution();
+            setOutputDirectory(directory_.string());
+            loadFastStart(checkpoint);
+            require(minimumBoundary() == Vec3{0, -6, 0} && maximumBoundary() == Vec3{length_, 6, 4},
+                    "Loading a checkpoint did not restore the saved domain bounds.");
+            require(stepIndex() == 0 && time() == 0, "Checkpoint import did not reset the solver clock.");
+            const Vec3 force = spheres().host(0).force();
+            require(norm(force) > 1e-6, "The periodic checkpoint did not save its contact load.");
+
+            checkLockedBoundary();
+            bool rejected = false;
+            try
+            {
+                setDomain({0, -6, 0}, {length_ + 1, 6, 4});
+            }
+            catch (const std::logic_error&)
+            {
+                rejected = true;
+            }
+            require(rejected, "The restored periodic bounds changed before the first initialization.");
+            setDomain({0, -7, 0}, {length_, 7, 4});
+
+            addSteps(1);
+            initialize();
+            finalize();
+            require(stepIndex() == 0 && time() == 0 &&
+                        isNearlyEqual(spheres().host(0).force(), force, 0, 0),
+                    "Initializing a restored solver changed its accepted clock or first half-kick loads.");
+            checkLockedBoundary();
+        }
+
     private:
+        void configureExecution()
+        {
+            switch (mode_)
+            {
+            case DEMExecutionMode::Cpu: setExecutionCpu(2); break;
+            case DEMExecutionMode::Gpu: setExecutionGpu(0); break;
+            case DEMExecutionMode::Hybrid: setExecutionHybrid(2, 0); break;
+            }
+        }
+
         static void compareBody(
             const RigidBody& actual,
             const RigidBody& reference,
@@ -322,6 +377,16 @@ int main(int argc, char** argv)
             periodic.configure();
             periodic.run();
             periodic.compareWith(ordinary);
+            if (scene == Scene::MixedContacts)
+            {
+                const auto checkpoint = temporary.path / label / "periodic" / "restart.fstart";
+                if (fs::is_regular_file(checkpoint))
+                {
+                    PeriodicSolver restored(mode, scene, true, temporary.path / label / "restored");
+                    restored.checkRestoredBoundary(checkpoint);
+                }
+                periodic.checkLockedBoundary();
+            }
         }
     }
     catch (const std::exception& error)

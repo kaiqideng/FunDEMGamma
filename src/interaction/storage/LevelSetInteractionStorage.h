@@ -15,6 +15,7 @@
 #endif
 
 #include <cstddef>
+#include <vector>
 
 namespace fundem
 {
@@ -160,6 +161,13 @@ namespace fundem
         /// Borrows the candidate neighbors and the areas recorded by detection for read-only access.
         const LevelSetParticleNeighborStorage& particleNeighbors() const noexcept;
 
+        /// Borrows global surface-node offsets in LevelSet particle order, including the terminal end offset.
+        const std::vector<int>& globalSurfaceNodeOffsetsByLevelSetParticle() const noexcept;
+        /// Borrows reusable CPU nodal contact buffers in search block order.
+        std::vector<std::vector<LevelSetContact>>& contactSearchBlocksHost() noexcept;
+        /// Borrows reusable CPU candidate buffers in search block order.
+        std::vector<std::vector<LevelSetParticleNeighbor>>& particleNeighborSearchBlocksHost() noexcept;
+
         /// Grows host ranges for the current particles and refreshes the global surface-node mapping.
         /// Preserves existing range rows. Handle deleted owners before calling build.
         void build(const LevelSetParticleStorage& particles, const GeometryStorage& geometries);
@@ -194,5 +202,8 @@ namespace fundem
         GlobalSurfaceNodeStorage globalSurfaceNodes_; ///< Expanded particle nodes mapped to shared geometry.
         NeighborRangeStorage particleNeighborRanges_; ///< Candidate ranges indexed by master level-set particle.
         LevelSetParticleNeighborStorage particleNeighbors_; ///< Candidate slaves and their active contact areas.
+        std::vector<int> globalSurfaceNodeOffsetsByLevelSetParticle_; ///< Includes the terminal end offset.
+        std::vector<std::vector<LevelSetContact>> contactSearchBlocksHost_; ///< CPU scratch contacts by search block.
+        std::vector<std::vector<LevelSetParticleNeighbor>> particleNeighborSearchBlocksHost_; ///< CPU candidate blocks.
     };
 } // namespace fundem
