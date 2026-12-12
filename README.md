@@ -14,18 +14,24 @@ the CPU.
 | Guide | What it covers |
 | --- | --- |
 | [DEM on Ubuntu and Windows WSL](doc/DEM.md) | Installation, CPU and CUDA builds, tutorials, and custom C++ cases |
-| [macOS](doc/macOS.md) | Apple Silicon and Intel setup, CPU builds, DEM and SPH–DEM examples, and ParaView |
-| [SPH–DEM quick start](doc/SPH-DEM.md) | SPHinXsys setup, LevelSet wall coupling, and fluid and rigid output |
+| [macOS](doc/macOS.md) | Apple Silicon and Intel setup, CPU builds, and ParaView |
+| [SPH–DEM configuration](doc/SPH-DEM.md) | SPHinXsys setup, LevelSet wall coupling, and fluid and rigid output |
 | [Configuration API](doc/Configuration.md) | Solver functions, model classes, setters, getters, and registration order |
 
 ## Cases and development
 
 - [Sphere rebound](tutorial/sphereBounce/README.md) and
   [Gömböc drop](tutorial/gombocDrop/README.md)
-- [Water impact on a square column](sph/example/README.md)
 - [Bonded cantilever](validation/bondCantilever/README.md) and
   [LAMMPS and PFC comparisons](validation/externalComparison/README.md)
 - [Solver design and code style](DESIGN.md)
+
+## License
+
+The original FunDEMGamma source code and documentation are licensed under the
+[Apache License, Version 2.0](LICENSE).
+
+Third-party components retain their own licenses and attribution notices.
 
 ## Copyright
 

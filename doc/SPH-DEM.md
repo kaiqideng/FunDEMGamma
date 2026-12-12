@@ -1,10 +1,10 @@
-# SPH–DEM quick start
+# SPH–DEM configuration
 
 `fundem::SPHDEMSolver` couples one 3D SPHinXsys fluid body in double
 precision to DEM LevelSet bodies on the CPU. It uses the existing DEM time
 step and integrates the fluid with SPHinXsys acoustic substeps.
 
-## 1. Build the coupling and example
+## 1. Build the coupling library
 
 Run these commands on Ubuntu or WSL from the FunDEMGamma source root. Use
 CMake 3.24 or newer and a C++17 compiler. Install HDF5 for result files.
@@ -23,34 +23,16 @@ build_dir="$PWD/../.build/FunDEMGamma/sph-cpu-release"
 cmake -S . -B "$build_dir" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DFUNDEMGAMMA_ENABLE_CUDA=OFF \
-    -DFUNDEMGAMMA_BUILD_EXAMPLES=ON \
+    -DFUNDEMGAMMA_BUILD_EXAMPLES=OFF \
     -DFUNDEMGAMMA_SPHINXSYS_SOURCE="$sphinxsys_dir"
-cmake --build "$build_dir" --target sphWaterImpactSquareColumn
+cmake --build "$build_dir" --target FunDEMGamma_sphCoupling
 ```
 
 If you already have the pinned SPHinXsys source, set `sphinxsys_dir` to its
 absolute path and skip the two Git commands. The FunDEMGamma build checks the
 source content against the pinned revision.
 
-## 2. Run the square-column example
-
-From the same shell, launch the example in a dedicated case directory.
-
-```bash
-run_dir="$PWD/../square-column-run"
-mkdir -p "$run_dir"
-cd "$run_dir"
-"$build_dir/sph/example/sphWaterImpactSquareColumn" 2500 8
-```
-
-The arguments select 2,500 DEM steps and eight CPU threads. With HDF5, this
-short run writes paired fluid and rigid frames at `0` and `0.05 s`. Run the
-executable without arguments for the full `3 s` case. The [case README](../sph/example/README.md)
-lists its physical parameters. An optional third argument selects kernel
-correction. Use `none` for the default or `linear` to enable SPHinXsys linear
-kernel correction.
-
-## 3. Set up your own coupled case
+## 2. Configure a coupled model
 
 See the [Configuration API](Configuration.md#sph-and-dem-coupling) for
 coupled solver methods and fluid input fields.
@@ -67,8 +49,7 @@ target_link_libraries(myCoupledCase PRIVATE FunDEMGamma::sphCoupling)
 ```
 
 Include `"sph/solver/SPHDEMSolver.h"`, derive your case class from
-`fundem::SPHDEMSolver`, and override `configure()`. Follow the setup in the
-[complete square-column source](../sph/example/waterImpactSquareColumn.cpp).
+`fundem::SPHDEMSolver`, and override `configure()`.
 
 1. Select `setExecutionCpu(threads)`. Set the DEM domain, gravity, and time step
    with `setDomain(minimum, maximum)`, `setGravity(gravity)`, and
@@ -100,7 +81,7 @@ In `main()`, construct your case, call `solver.configure()`, then call
 reactions. The return value of `bindLevelSetWall(...)` indexes the reaction in
 `result().wallLoads`. The CSV uses the corresponding DEM `level_set_row`.
 
-## 4. View results
+## 3. View results
 
 | Path under `output/` | Contents |
 | --- | --- |
@@ -111,17 +92,15 @@ reactions. The return value of `bindLevelSetWall(...)` indexes the reaction in
 | `diagnostics/wall_loads.csv` | Optional SPH force and torque on each bound LevelSet body |
 
 In ParaView 6, choose **File → Load State** and select `output/animation/coupling.pvsm`
-after the solver finishes. Use **Wireframe** for `Ground surfaces` in the
-square-column case so the water is visible through the tank walls. On Windows
-with WSL, put the animation data on a Windows drive. For existing results on
+after the solver finishes. On Windows with WSL, put the animation data on a
+Windows drive. For existing results on
 the WSL filesystem, copy the entire `animation/` directory to that drive and
 choose **Search files under specified directory** in ParaView's load-state
 options. Select the copied `animation/` directory so the scene can resolve both
 series and the geometry library.
 
 The wall-load CSV is off by default. Use `load_sample_time` as the time axis for
-the accepted SPH reaction. In the square-column case, `level_set_row=0` is the
-tank and `level_set_row=1` is the column.
+the accepted SPH reaction. The `level_set_row` column identifies the DEM body.
 
 The default output root is `output/` in the run directory. Set
 `setOutputDirectory(path)` before initialization to use another location. With

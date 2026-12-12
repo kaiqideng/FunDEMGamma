@@ -28,7 +28,7 @@ Open the FunDEMGamma source root in Terminal. If you need the checkout,
 clone it with a GitHub account that has repository access.
 
 ```bash
-git clone --branch SPHCoupling https://github.com/kaiqideng/FunDEMGamma.git
+git clone https://github.com/kaiqideng/FunDEMGamma.git
 cd FunDEMGamma
 ```
 
@@ -61,7 +61,7 @@ The tutorial writes its results under
 is `animation/animation.pvsm` within that directory.
 [Sphere rebound settings](../tutorial/sphereBounce/README.md)
 
-## 3. Build and run SPH–DEM (optional)
+## 3. Build the SPH–DEM coupling library (optional)
 
 The CPU SPH–DEM backend builds the pinned SPHinXsys revision from source in
 3D double precision. Install Eigen 3, TBB, Boost, and spdlog.
@@ -107,32 +107,21 @@ cmake -S "$gamma_dir" -B "$sph_build" -G Ninja \
     -DCMAKE_PREFIX_PATH="$sph_prefixes" \
     -DFUNDEMGAMMA_ENABLE_CUDA=OFF \
     -DFUNDEMGAMMA_ENABLE_OPENMP=OFF \
-    -DFUNDEMGAMMA_BUILD_EXAMPLES=ON \
+    -DFUNDEMGAMMA_BUILD_EXAMPLES=OFF \
     -DFUNDEMGAMMA_SPHINXSYS_SOURCE="$sphinxsys_dir" \
     -DFUNDEMGAMMA_HDF5_INCLUDE_DIR="$hdf5_dir/include" \
     -DFUNDEMGAMMA_HDF5_LIBRARY="$hdf5_dir/lib/libhdf5.dylib"
-cmake --build "$sph_build" --target sphWaterImpactSquareColumn --parallel 4
-
-sph_run="$sph_build/square-column-run"
-mkdir -p "$sph_run"
-(cd "$sph_run" && "$sph_build/sph/example/sphWaterImpactSquareColumn" 2500 1)
+cmake --build "$sph_build" --target FunDEMGamma_sphCoupling --parallel 4
 ```
 
-The square-column example runs 2,500 DEM steps with one SPHinXsys worker.
-It saves paired DEM and fluid frames at DEM times 0 and 0.05 s under
-`$sph_run/output/animation/`, wall forces and torques in
-`$sph_run/output/diagnostics/wall_loads.csv`, and the final fast-start pair
-`$sph_run/output/restart.fstart` and `$sph_run/output/restart.sph.<checkpoint_id>.fstart`.
-Keep the checkpoint files together when moving the run. Use a separate run
-directory to keep existing results.
-[Square-column settings](../sph/example/README.md)
+Use the [SPH–DEM guide](SPH-DEM.md#2-configure-a-coupled-model) to link the
+library and configure a coupled model.
 
 ## 4. View the results
 
 Install ParaView 6 or later for your Mac's architecture. In ParaView, choose
 **File → Load State**. Open `animation.pvsm` for DEM or `coupling.pvsm` for
-SPH–DEM, then press **Play**. For the square-column case, select **Ground
-surfaces** and change its representation to **Wireframe** to see the water.
+SPH–DEM, then press **Play**.
 [ParaView downloads](https://www.paraview.org/download/)
 
 If you move results, move the entire `animation/` directory together.
