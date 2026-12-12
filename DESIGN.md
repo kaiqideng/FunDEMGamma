@@ -1,18 +1,16 @@
 # FunDEMGamma Design
 
-This document records the design of the FunDEMGamma discrete element solver. The questions below are open. As each choice is made, replace its question with the agreed design and the reason for it.
+This document describes the numerical models, data layouts, solver workflow, file formats and code conventions of FunDEMGamma. For case setup and the public interface, see the [Ubuntu and WSL quick start](doc/QuickStart-Ubuntu-WSL.md) and [Configuration API](doc/Configuration.md).
 
 ## 1. Physical models and numerical methods
 
-For the current redesign, FunDEMGamma takes the existing FunDEM physical models and numerical methods as its baseline.
+FunDEMGamma uses the FunDEM physical models and numerical methods as its baseline.
 
 The solver uses SI units throughout. Length is in metres (m), mass in kilograms (kg), time in seconds (s) and angles in radians (rad). Derived quantities follow the same convention, including force in newtons (N) and stress in pascals (Pa).
 
 Convert inputs to SI before passing them to the solver. For example, a particle radius entered as 3 mm reaches the solver as 0.003 m. Convert results from SI when an output requests another unit. This gives each physical quantity one consistent unit across solver calculations.
 
-- Which particle shapes, boundary conditions and contact laws does the first model support? What assumptions does each make?
-- How are contact forces and torques defined? Specify the contact normal direction and coordinate frames.
-- How is the solver time step selected?
+The DEM solver supports sphere and level-set particles. See [contact materials](#contact-materials) for the contact laws, [contact detection](#contact-detection) for how the solver defines the world-space contact normal, and [the solver framework](#solver-framework) for periodic boundaries and time integration.
 
 The `FunDEMGamma` CMake target disables implicit multiply-add contraction on the CPU and GPU. The GNU/Clang host options are `-fno-fast-math -ffp-contract=off` (MSVC uses `/fp:strict`). NVCC uses `--fmad=false` for device code and forwards the host options through `-Xcompiler`. Targets that link `FunDEMGamma` inherit the options when compiling shared numerical headers. Out-of-tree callers that compile the headers directly must use equivalent settings. This preserves separate rounding for ordinary products and sums. Geometry import uses ordinary multiplication and addition for its conservative search radius. Level-set lookup uses explicit `fma` for the subcell displacement and physical face coordinate.
 
@@ -88,7 +86,7 @@ A `BondMaterial` stores eight numerical elastic and fracture properties plus a f
 | `modeIICriticalEnergy_` | Shear-mode critical energy release rate [J/m²] | Nonnegative |
 | `modeMixityExponent_` | Benzeggagh–Kenane mixed-mode exponent [1] | Positive |
 
-All values must be finite. The mixed-mode exponent defaults to 1.75, following Beta, and the other properties default to zero. Zero strengths and fracture energies allow an elastic-only material to be specified. With fracture enabled, `BondMaterial::isValid()` requires positive tensile strength and cohesion. Adding a bond material validates its own properties through `BondMaterialStorage::add`. Add the bond material to the solver before adding a bond that uses it. `Bond::setBondMaterialIndexAndCrossSectionArea(bondMaterial, index, area)` assigns the material index and cross-sectional area together. Fracture requires a valid material and a positive, finite area.
+All values must be finite. The mixed-mode exponent defaults to 1.75, following FunDEMBeta, and the other properties default to zero. Zero strengths and fracture energies allow an elastic-only material to be specified. With fracture enabled, `BondMaterial::isValid()` requires positive tensile strength and cohesion. Adding a bond material validates its own properties through `BondMaterialStorage::add`. Add the bond material to the solver before adding a bond that uses it. `Bond::setBondMaterialIndexAndCrossSectionArea(bondMaterial, index, area)` assigns the material index and cross-sectional area together. Fracture requires a valid material and a positive, finite area.
 
 Set the dimensionless internal friction coefficient directly with `setInternalFrictionCoefficient(mu)` or supply an angle in radians with `setInternalFrictionAngle(phi)`. For `0 <= phi < π/2` the stored coefficient is `tan(phi)`. An out-of-domain angle yields a NaN coefficient, which `isValid()` rejects. The angle getter derives `atan(mu)` on demand. The coefficient defaults to zero and transfers through `BondMaterial::InternalFrictionCoefficientField`.
 
@@ -221,7 +219,7 @@ On the host, `capture(contact)` copies the slave index and spring state. For a r
 | Update particle-to-cell mapping | [updateParticleGridCellMapping.h](src/execution/cpu/updateParticleGridCellMapping.h) | [updateParticleGridCellMappingKernel.h](src/execution/gpu/updateParticleGridCellMappingKernel.h) |
 | Search for contacts | [contactSearch.h](src/execution/cpu/contactSearch.h) | [contactSearchKernel.h](src/execution/gpu/contactSearchKernel.h) |
 
-Both backends use the same launcher names. GPU overloads take a CUDA stream as the last argument. Grid cell hashes and search bounds are defined in [Indexing.h](src/math/Indexing.h). The geometric tests for a candidate pair are defined in [contactDetection.h](src/execution/sharedCore/contactDetection.h).
+Both backends use the same launcher names. GPU overloads take a CUDA stream as the last argument. Grid cell hashes and search bounds are defined in [Indexing.h](src/math/Indexing.h). The geometric criteria for a candidate pair are defined in [contactDetection.h](src/execution/sharedCore/contactDetection.h).
 
 In `src/spatialGrid/types/`, `GridCell` stores a cell hash and the half-open range `[sortedParticleRowBegin, sortedParticleRowEnd)` into the hash-sorted particle table. Each `SortedGridParticle` row stores the cell hash and the particle's original storage index. Entries with the same hash are contiguous within a grid. Both hashes use `std::int64_t`. Particle indices and sorted row offsets use `int`. All five fields default to `-1` (unassigned).
 
@@ -302,7 +300,7 @@ At a fixed orientation the rotational kick adds the applied torque impulse to wo
 
 ### Contact detection
 
-`execution/sharedCore/contactDetection.h` evaluates one candidate pair or surface node at a time. The normal points from slave to master in world coordinates. At tangency the nominal overlap is zero. The squared sphere-distance test allows for rounding in the center difference, the dot product and the squared radius sum. An apparent penetration or gap within that roundoff allowance gives one contact with zero overlap. Such a contact contributes zero force, including dashpot damping. For two spheres the contact point lies halfway between their facing surfaces. Coincident centers have no unique normal and yield no contact.
+`execution/sharedCore/contactDetection.h` evaluates one candidate pair or surface node at a time. The normal points from slave to master in world coordinates. At tangency the nominal overlap is zero. The squared-distance criterion for spheres allows for rounding in the center difference, the dot product and the squared radius sum. An apparent penetration or gap within that roundoff allowance gives one contact with zero overlap. Such a contact contributes zero force, including dashpot damping. For two spheres the contact point lies halfway between their facing surfaces. Coincident centers have no unique normal and yield no contact.
 
 For a sphere or a master surface node against a slave level set, transform the world query position with `inverseRotateUnit(slaveOrientation, queryPosition - slavePosition)`. Pass this local position to `findLevelSetCell`. Each axis includes its first grid node and excludes its last node, where an interpolation cell would extend beyond the stored samples. For sphere queries, the stored distance field must cover the centers of spheres that can touch the shape. If the lookup succeeds, gather its eight signed distances in the returned order. CPU search borrows each shape's contiguous samples through `GeometryStorage::signedDistanceData(geometryIndex)` and reads the eight local indices. On the device read `SignedDistance::ValueField` at `signedDistanceOffset + localIndex`.
 
@@ -314,7 +312,7 @@ The CPU entry points in `execution/cpu/contactSearch.h` use the mapping for the 
 | --- | --- |
 | `launchSearchSphereSphereContacts` | A mobile sphere owns its contact with a fixed sphere. Of two mobile spheres, the smaller radius owns the pair, with equal radii ordered by original sphere index. The owner and spring history stay stable when other particles change the grid bands. Each pair yields at most one contact. |
 | `launchSearchSphereLevelSetContacts` | Each sphere queries the level-set grid and remains the master even when it is fixed. The contact uses the sphere center to sample the slave geometry. |
-| `launchSearchLevelSetLevelSetContacts` | Each mobile particle starts at its own grid level and visits coarser mobile levels and the final fixed-particle level when present. Of two mobile particles, the smaller surface-node radius supplies the nodes, with ties broken by original index. Features sampled only by the slave can escape this one-sided test. Each penetrating or touching master node yields one contact per matching slave. |
+| `launchSearchLevelSetLevelSetContacts` | Each mobile particle starts at its own grid level and visits coarser mobile levels and the final fixed-particle level when present. Of two mobile particles, the smaller surface-node radius supplies the nodes, with ties broken by original index. Features sampled only by the slave can escape this one-sided search. Each penetrating or touching master node yields one contact per matching slave. |
 
 All three searches skip pairs of fixed bodies. On the CPU, OpenMP workers search contiguous blocks of original owner rows. Each interaction batch reuses a buffer for each block in owner order. The search prepares sufficient host capacity for every output table before publishing results. A single block can transfer its allocation directly. A multiple-block merge reuses existing table capacity when possible and publishes large batches in parallel into disjoint row ranges. The interaction layout records each level-set particle's global surface-node range. For a level-set pair, the worker prepares the slave image, field data and pair effective mass once, processes all master nodes and accumulates both areas, then assigns the effective mass to each buffered node. Each candidate node is sampled once per slave. Build the CPU sources with OpenMP enabled to use multiple workers. The same functions also run serially.
 
@@ -352,9 +350,9 @@ Sliding histories for sphere and LS contacts, and rolling histories for sphere c
 
 ### Single-bond updates
 
-`computeBondForceAndTorques` in `execution/sharedCore/bondFunction.h` follows the Beta elastic bond formula. It computes the axis from slave to master, axial displacement, four elastic energies, the force on the master, section torque and the two signed endpoint couples. Its four coefficients are `B1 = axialStiffness`, `B2 = shearStiffness * referenceLength²`, `B3 = bendingStiffness - B2/4 - torsionalStiffness/2` and `B4 = torsionalStiffness`. For the final force `F` on the master, the torques about the particle centres are `masterEndpointTorque + cross(masterArm, F)` and `slaveEndpointTorque + cross(slaveArm, -F)`. The bond strength calculation uses the direct section torque from bending and torsion. When the two anchors coincide, the bond axis follows the normalized difference between the slave and master endpoint normals. If the normals also coincide, the axis follows the direction from the slave centre to the master centre. When both centres coincide, the common normal takes a sign fixed at binding: negative for the first endpoint acting as master, positive for the second. With this rule the axis reverses under endpoint exchange and rotates with the pair.
+`computeBondForceAndTorques` in `execution/sharedCore/bondFunction.h` follows the FunDEMBeta elastic bond formula. It computes the axis from slave to master, axial displacement, four elastic energies, the force on the master, section torque and the two signed endpoint couples. Its four coefficients are `B1 = axialStiffness`, `B2 = shearStiffness * referenceLength²`, `B3 = bendingStiffness - B2/4 - torsionalStiffness/2` and `B4 = torsionalStiffness`. For the final force `F` on the master, the torques about the particle centres are `masterEndpointTorque + cross(masterArm, F)` and `slaveEndpointTorque + cross(slaveArm, -F)`. The bond strength calculation uses the direct section torque from bending and torsion. When the two anchors coincide, the bond axis follows the normalized difference between the slave and master endpoint normals. If the normals also coincide, the axis follows the direction from the slave centre to the master centre. When both centres coincide, the common normal takes a sign fixed at binding: negative for the first endpoint acting as master, positive for the second. With this rule the axis reverses under endpoint exchange and rotates with the pair.
 
-An undamaged bond with fracture disabled responds elastically. Strength-only fracture follows Beta. A shear capacity of zero or less causes immediate fracture. For a positive capacity, fracture requires `normalStress > tensileStrength` or `shearStress > shearCapacity`. Equality preserves the bond. CPU and GPU round the products used in endpoint rotation, trial loads and section stresses before summation so the strict comparison sees the same inputs on both backends. With stiffness softening enabled, Gamma follows Beta and checks strength at the end of each step. The first trial state to reach the criterion sets the onset stress, effective displacement and Benzeggagh–Kenane toughness. A step that overshoots the tensile threshold therefore records the overshot stress. If the resulting failure displacement is at or below the onset displacement, the bond breaks in that step. The maximum effective displacement and damage persist across unloading and reloading. A partially damaged bond retains its axial compression stiffness. A fully broken bond transmits zero force and torque and stores zero elastic energy, including on subsequent compression.
+An undamaged bond with fracture disabled responds elastically. Strength-only fracture follows FunDEMBeta. A shear capacity of zero or less causes immediate fracture. For a positive capacity, fracture requires `normalStress > tensileStrength` or `shearStress > shearCapacity`. Equality preserves the bond. CPU and GPU round the products used in endpoint rotation, trial loads and section stresses before summation so the strict comparison sees the same inputs on both backends. With stiffness softening enabled, FunDEMGamma follows FunDEMBeta and checks strength at the end of each step. The first trial state to reach the criterion sets the onset stress, effective displacement and Benzeggagh–Kenane toughness. A step that overshoots the tensile threshold therefore records the overshot stress. If the resulting failure displacement is at or below the onset displacement, the bond breaks in that step. The maximum effective displacement and damage persist across unloading and reloading. A partially damaged bond retains its axial compression stiffness. A fully broken bond transmits zero force and torque and stores zero elastic energy, including on subsequent compression.
 
 ### Solver framework
 
@@ -366,8 +364,8 @@ Derive from `DEMSolver` and override `configure()` to assemble the model before 
 
 In `configure()`, bind bond endpoints using this solver's `spheres()` or `levelSetParticles()`. Use the index returned by `add(bondMaterial)` and its material row to configure the bond material and area, then call `add(bond)`. The solver selects the interaction table by pair type and checks the endpoint and material row indices. The actual material row must have a positive bond cross section if its fracture law is enabled. The returned bond index is local to the selected interaction table.
 
-Configure with `FUNDEMGAMMA_ENABLE_CUDA=OFF` to build the host solver, tests,
-and validation cases with a C++ compiler. CMake publishes
+Configure with `FUNDEMGAMMA_ENABLE_CUDA=OFF` to build the host solver
+with a C++ compiler. CMake publishes
 `FUNDEMGAMMA_HAS_CUDA` through its targets. CUDA device interfaces and sources
 are compiled only in CUDA-enabled builds, while shared fixed-size arrays use
 the C++ standard library in CPU-only builds. Selecting GPU or Hybrid in a
@@ -401,7 +399,7 @@ After publishing each animation frame, the solver refreshes `animation/animation
 
 The particle blocks contain stable body IDs, positions, velocities and either sphere radii or level-set geometry IDs. Level-set orientations are stored as `wxyz` for positioning the mesh. The contact tables contain active contact points, normals and signed normal forces, with traction positive. Bond tables contain the world anchor midpoint and normal stored by the latest bond force evaluation, and the damage factor. A broken bond keeps its last evaluated point and normal. In each interaction `id1` is the slave and `id2` is the master.
 
-Use `AnimationOutputFields` to register additional stored columns by member field tag. For example, `fields.spheres.add<PointMass::InverseMassField>("inverse_mass")` adds the host sphere inverse mass. In `DEMSolver::configure()`, call `setAnimationOutputFields(fields)` to save the extra selections. Field names must be single HDF5 dataset names and unique within their group. Contact and bond extensions also reserve their default dataset names. An empty selection uses the default columns. Field configuration is available in builds without HDF5. Additional particle columns are under `/fundem_gamma/particle_fields` and interaction columns are in their existing interaction groups. The geometry cross-file reference and the bond fields are Gamma extensions to the ON-DEM prototype.
+Use `AnimationOutputFields` to register additional stored columns by member field tag. For example, `fields.spheres.add<PointMass::InverseMassField>("inverse_mass")` adds the host sphere inverse mass. In `DEMSolver::configure()`, call `setAnimationOutputFields(fields)` to save the extra selections. Field names must be single HDF5 dataset names and unique within their group. Contact and bond extensions also reserve their default dataset names. An empty selection uses the default columns. Field configuration is available in builds without HDF5. Additional particle columns are under `/fundem_gamma/particle_fields` and interaction columns are in their existing interaction groups. The geometry cross-file reference and the bond fields are FunDEMGamma extensions to the ON-DEM prototype.
 
 ### Fast-start archives
 
@@ -409,20 +407,19 @@ In an HDF5 build, a successful `run()` with steps publishes `restart.fstart` at 
 
 `data/FastStart.h` declares the native HDF5 archive. The root attribute `format_version` identifies the archive format. Loading checks `solver_kind` against the selected solver. Its value is 0 for DEM and 1 for SPH–DEM. In the main archive, `/simulation` stores the completed DEM step index, time, time step, gravity, domain bounds and enabled periodic axes. `/model` contains materials, geometry and model properties. `/state` contains particle states, persistent bond state and the complete active contact tables with their owner ranges. The runtime history is captured from the active tables before search.
 
-The companion's `/SPH` group preserves the SPH backend and wall coupling state. The reader checks the companion's extension kind, checkpoint ID, solver kind and DEM step against the main archive. The SPH payload preserves its own accepted time, which follows acoustic integration. Version 1 and 2 coupled archives store `/SPH` inline and remain readable.
+The companion's `/SPH` group preserves the SPH backend and wall coupling state. The reader checks the companion's extension kind, checkpoint ID, solver kind and DEM step against the main archive. The SPH payload preserves its own accepted time, which follows acoustic integration. Version 2 coupled archives store `/SPH` inline and remain readable.
 
 Pass the main archive to `loadFastStart(path)`. The loader resolves the companion in the same directory and restores the saved model into a fresh solver of the matching kind. The new run starts at step and time zero with no steps scheduled. The recorded step and time describe the source checkpoint. Keep both coupled files together with the original companion filename when moving a checkpoint. Configure the execution mode, threads or GPU device, and output settings for the new run. The DEM checkpoint restores the search bounds and periodic axes for continuity. Call `addSteps()` after restoring to set the number of steps in the new run. Any prescribed motion or external-load callbacks come from the application case class.
 
 ## 4. External interfaces and data formats
 
-- How does a caller construct a model, advance it by one step and read the resulting state?
-- Which fields, units and identifiers are part of model input, result output and restart files? Which state must survive a restart?
+Use the [Configuration API](doc/Configuration.md) for input fields, units and row identifiers. The [solver framework](#solver-framework) defines how to prepare, advance and finalize a model. [Animation files](#animation-file-output) store fields for visualization and analysis. [Fast-start archives](#fast-start-archives) store the state required to continue a run.
 
-## 5. Verification, validation and performance
+## 5. Validation and performance
 
-- Which cases have analytic solutions, and which physical predictions can be compared with experimental measurements? Record the observable, reference and acceptance criterion for each.
-- For CPU and GPU comparisons, which quantities must agree, and within what tolerance?
-- Which workload, hardware and measurements make a performance result reproducible? Include particle and contact counts, time per step and peak memory where relevant.
+The [bonded cantilever case](validation/bondCantilever/README.md) compares beam deflection with a reference solution. The [external comparison report](validation/externalComparison/report/README.md) lists observables and errors for FunDEMGamma, LAMMPS and PFC cases.
+
+Report the workload and hardware alongside any performance measurement. Include particle and contact counts, time per step and peak memory where relevant.
 
 ## 6. Code style
 
@@ -458,7 +455,7 @@ Pass the main archive to `loadFastStart(path)`. The loader resolves the companio
 In a `.cpp` file, arrange `#include` directives in the following order. Separate groups with a blank line and sort each group alphabetically by header path.
 
 1. The matching header, such as `"ContactPair.h"` in `ContactPair.cpp`.
-2. Other Gamma project headers.
+2. Other FunDEMGamma headers.
 3. Third-party library headers.
 4. C and C++ standard library headers.
 

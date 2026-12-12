@@ -9,8 +9,8 @@ same PDF give the complete error tables and remaining process curves.
 
 ## Build the manuscript
 
-Use Python 3, Gnuplot with Cairo support, and a LaTeX engine. The tested
-TeX Live setup includes `elsarticle`, `txfonts`, `amsmath`, `booktabs`,
+Use Python 3, Gnuplot with Cairo support, and a LaTeX engine. The report
+uses `elsarticle`, `txfonts`, `amsmath`, `booktabs`,
 `array`, `longtable` and `hyperref`. The report script accepts an
 explicit `pdflatex` or Tectonic executable through `--latex`.
 

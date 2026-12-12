@@ -1,0 +1,109 @@
+# FunDEMGamma quick start for macOS
+
+Use the CPU backend on Apple Silicon or Intel. CUDA GPU and Hybrid execution
+are unavailable on supported macOS systems. The first build uses Apple's
+Command Line Tools and HDF5. Enable OpenMP for multithreaded CPU simulations
+as described below.
+
+## 1. Install the build tools
+
+Install the Xcode Command Line Tools if they are missing. Install Homebrew and
+follow its shell setup instructions so `brew` is available in Terminal.
+[Homebrew installation](https://docs.brew.sh/Installation)
+
+```bash
+xcode-select --install
+brew install cmake ninja hdf5
+```
+
+Use CMake 3.24 or newer. Run `uname -m` to check the shell architecture.
+Use an `arm64` shell and Homebrew on Apple Silicon, or `x86_64` on Intel.
+Homebrew typically uses `/opt/homebrew` on Apple Silicon and `/usr/local` on
+Intel. The commands below obtain the actual paths with `brew --prefix`.
+Check Homebrew's platform requirements for package availability on Intel Macs.
+[Homebrew platform requirements](https://docs.brew.sh/Installation#macos-requirements)
+
+## 2. Build DEM and run the sphere rebound tutorial
+
+Clone the [FunDEMGamma repository](https://github.com/kaiqideng/FunDEMGamma)
+and open its source directory in Terminal.
+
+```bash
+git clone https://github.com/kaiqideng/FunDEMGamma.git
+cd FunDEMGamma
+```
+
+Configure and build the sphere rebound tutorial. HDF5 enables the tutorial
+target, animation, and the `restart.fstart` archive. This first build uses one
+CPU thread.
+
+```bash
+gamma_dir="$PWD"
+build_root="$gamma_dir/../.build/FunDEMGamma"
+hdf5_dir="$(brew --prefix hdf5)"
+dem_build="$build_root/macos-dem"
+
+cmake -S "$gamma_dir" -B "$dem_build" -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DFUNDEMGAMMA_ENABLE_CUDA=OFF \
+    -DFUNDEMGAMMA_ENABLE_OPENMP=OFF \
+    -DFUNDEMGAMMA_BUILD_TUTORIALS=ON \
+    -DFUNDEMGAMMA_HDF5_INCLUDE_DIR="$hdf5_dir/include" \
+    -DFUNDEMGAMMA_HDF5_LIBRARY="$hdf5_dir/lib/libhdf5.dylib"
+cmake --build "$dem_build" --target sphereBounce
+
+cd "$dem_build"
+./tutorial/sphereBounce/sphereBounce
+```
+
+The tutorial writes its results under
+`$dem_build/tutorial/sphereBounce/sphereBounce-output/`. Its ParaView scene
+is `animation/animation.pvsm` within that directory.
+[Sphere rebound settings](../tutorial/sphereBounce/README.md)
+
+## 3. Enable multithreaded CPU execution (optional)
+
+Install Homebrew's LLVM OpenMP runtime and configure a separate build directory
+with Apple Clang. Run these commands in the same terminal as the tutorial build.
+[Homebrew LLVM OpenMP runtime](https://formulae.brew.sh/formula/libomp) ·
+[CMake FindOpenMP](https://cmake.org/cmake/help/latest/module/FindOpenMP.html)
+
+```bash
+brew install libomp
+omp_dir="$(brew --prefix libomp)"
+parallel_build="$build_root/macos-dem-openmp"
+
+cmake -S "$gamma_dir" -B "$parallel_build" -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DFUNDEMGAMMA_ENABLE_CUDA=OFF \
+    -DFUNDEMGAMMA_ENABLE_OPENMP=ON \
+    -DOpenMP_CXX_FLAGS="-Xclang -fopenmp" \
+    -DOpenMP_CXX_INCLUDE_DIR="$omp_dir/include" \
+    -DOpenMP_CXX_LIB_NAMES=omp \
+    -DOpenMP_omp_LIBRARY="$omp_dir/lib/libomp.dylib" \
+    -DFUNDEMGAMMA_BUILD_TUTORIALS=ON \
+    -DFUNDEMGAMMA_HDF5_INCLUDE_DIR="$hdf5_dir/include" \
+    -DFUNDEMGAMMA_HDF5_LIBRARY="$hdf5_dir/lib/libhdf5.dylib"
+cmake --build "$parallel_build" --parallel --target sphereBounce gombocDrop
+```
+
+In your case's `configure()` method, call `setExecutionCpu(n)` with your desired
+positive thread count. Both DEM tutorials select one thread with
+`setExecutionCpu(1)`. Edit that call and rebuild the tutorial target to use
+more threads. See the [Ubuntu and WSL configuration workflow](QuickStart-Ubuntu-WSL.md#5-use-fundemgamma-in-your-own-case)
+for a custom case.
+
+## 4. View the results
+
+Install ParaView 6 or later for your Mac's architecture. In ParaView, choose
+**File → Load State**. Open `animation.pvsm` for DEM or `coupling.pvsm` for
+SPH–DEM, then press **Play**.
+[ParaView downloads](https://www.paraview.org/download/)
+
+If you move results, move the entire `animation/` directory together.
+In the load-state dialog, choose **Search files under specified directory**
+and select the relocated `animation/` directory so ParaView can resolve the
+frame series and geometry library.
+[ParaView state files](https://docs.paraview.org/en/latest/UsersGuide/savingResults.html)
+
+For coupled simulations, follow the [SPH–DEM guide for macOS](DEMSPH-macOS.md).

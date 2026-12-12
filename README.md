@@ -6,25 +6,27 @@ and bonded interactions. A model can run on the CPU, on one NVIDIA GPU, or in
 Hybrid mode. FunDEMGamma includes periodic contact search and can write
 fast-start archives and VTKHDF animation frames when HDF5 is available.
 
-The optional SPH–DEM solver couples a 3D SPHinXsys fluid to LevelSet bodies on
-the CPU.
+The optional SPH–DEM solver couples a 3D SPHinXsys fluid to level-set
+bodies on the CPU.
 
 ## User guides
 
-| Guide | What it covers |
-| --- | --- |
-| [DEM on Ubuntu and Windows WSL](doc/DEM.md) | Installation, CPU and CUDA builds, tutorials, and custom C++ cases |
-| [macOS](doc/macOS.md) | Apple Silicon and Intel setup, CPU builds, and ParaView |
-| [SPH–DEM configuration](doc/SPH-DEM.md) | SPHinXsys setup, LevelSet wall coupling, and fluid and rigid output |
-| [Configuration API](doc/Configuration.md) | Solver functions, model classes, setters, getters, and registration order |
+The [documentation index](doc/README.md) groups the guides by task.
 
-## Cases and development
+- Install and run on [Ubuntu or Windows with WSL 2](doc/QuickStart-Ubuntu-WSL.md), or on [macOS](doc/QuickStart-macOS.md).
+- Configure your own DEM model using the [C++ configuration API](doc/Configuration.md).
+- Build the optional SPH–DEM coupling on [Ubuntu or WSL 2](doc/DEMSPH-Ubuntu-WSL.md), or on [macOS](doc/DEMSPH-macOS.md).
 
-- [Sphere rebound](tutorial/sphereBounce/README.md) and
-  [Gömböc drop](tutorial/gombocDrop/README.md)
-- [Bonded cantilever](validation/bondCantilever/README.md) and
-  [LAMMPS and PFC comparisons](validation/externalComparison/README.md)
-- [Solver design and code style](DESIGN.md)
+## Tutorials and validation
+
+- [Tutorial 1. Sphere rebound](tutorial/sphereBounce/README.md)
+- [Tutorial 2. Gömböc drop](tutorial/gombocDrop/README.md)
+- [Validation. Bonded cantilever](validation/bondCantilever/README.md)
+- [Validation. LAMMPS and PFC comparisons](validation/externalComparison/README.md)
+
+## Development
+
+The [design notes](DESIGN.md) describe the solver architecture and code style.
 
 ## License
 

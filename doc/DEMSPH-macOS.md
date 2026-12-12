@@ -1,0 +1,69 @@
+# FunDEMGamma SPH–DEM on macOS
+
+`fundem::SPHDEMSolver` couples one 3D SPHinXsys fluid body in double
+precision to DEM LevelSet bodies on the CPU. It uses the existing DEM time
+step and integrates the fluid with SPHinXsys acoustic substeps.
+
+## Build the coupling library
+
+Prepare the Xcode Command Line Tools, Homebrew, CMake, Ninja, and HDF5 as
+described in the [macOS quick start](QuickStart-macOS.md#1-install-the-build-tools).
+Run the commands below from the FunDEMGamma source directory. Install
+Eigen 3, TBB, Boost, and spdlog.
+[Homebrew Eigen 3 formula](https://formulae.brew.sh/formula/eigen@3)
+
+```bash
+brew install eigen@3 tbb boost spdlog
+gamma_dir="$PWD"
+build_root="$gamma_dir/../.build/FunDEMGamma"
+hdf5_dir="$(brew --prefix hdf5)"
+```
+
+SPHinXsys also needs a native Simbody installation. If you already have one,
+set `simbody_prefix` to its install prefix and skip the following build.
+Otherwise, build Simbody 3.8 locally with Apple's Accelerate framework
+providing BLAS and LAPACK. This installation uses only the Simbody libraries.
+[Simbody 3.8 release](https://github.com/simbody/simbody/releases/tag/Simbody-3.8)
+
+```bash
+simbody_src="$gamma_dir/../simbody-3.8"
+simbody_build="$build_root/macos-simbody"
+simbody_prefix="$build_root/macos-simbody-install"
+
+git clone --branch Simbody-3.8 --depth 1 https://github.com/simbody/simbody.git "$simbody_src"
+cmake -S "$simbody_src" -B "$simbody_build" -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX="$simbody_prefix" \
+    -DBLA_VENDOR=Apple \
+    -DBUILD_VISUALIZER=OFF -DBUILD_EXAMPLES=OFF -DINSTALL_DOCS=OFF
+cmake --build "$simbody_build" --parallel 4 --target SimTKcommon SimTKmath SimTKsimbody
+cmake --install "$simbody_build"
+```
+
+Check out the exact SPHinXsys revision. If you already have this revision,
+set `sphinxsys_dir` to its absolute path and skip the two Git commands.
+
+```bash
+sphinxsys_dir="$gamma_dir/../SPHinXsys"
+git clone https://github.com/Xiangyu-Hu/SPHinXsys.git "$sphinxsys_dir"
+git -C "$sphinxsys_dir" checkout --detach fe6c7ea38f0163d509cfc03e24d66ce955891aad
+
+sph_build="$build_root/macos-sph-dem"
+sph_prefixes="$simbody_prefix;$(brew --prefix eigen@3);$(brew --prefix)"
+cmake -S "$gamma_dir" -B "$sph_build" -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_PREFIX_PATH="$sph_prefixes" \
+    -DFUNDEMGAMMA_ENABLE_CUDA=OFF \
+    -DFUNDEMGAMMA_ENABLE_OPENMP=OFF \
+    -DFUNDEMGAMMA_BUILD_EXAMPLES=OFF \
+    -DFUNDEMGAMMA_SPHINXSYS_SOURCE="$sphinxsys_dir" \
+    -DFUNDEMGAMMA_HDF5_INCLUDE_DIR="$hdf5_dir/include" \
+    -DFUNDEMGAMMA_HDF5_LIBRARY="$hdf5_dir/lib/libhdf5.dylib"
+cmake --build "$sph_build" --target FunDEMGamma_sphCoupling --parallel 4
+```
+
+## Configure and run a coupled model
+
+- [Configure a coupled model](Configuration.md#configure-a-coupled-model)
+- [View coupled results](Configuration.md#view-coupled-results)
+- [Continue a coupled run](Configuration.md#continue-a-coupled-run)

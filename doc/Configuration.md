@@ -1,6 +1,7 @@
 # Configuration API
 
-Implement `configure()` in a class derived from
+Use this reference to configure a FunDEMGamma simulation. Implement `configure()`
+in a class derived from
 [`fundem::DEMSolver`](../src/solver/DEMSolver.h) or
 [`fundem::SPHDEMSolver`](../sph/solver/SPHDEMSolver.h). From `main()`,
 construct the case, call `solver.configure()`, then call `solver.run()`.
@@ -13,9 +14,9 @@ are in world coordinates unless a row explicitly says otherwise.
 
 ## Solver
 
-Methods in this section are available to the derived case. Lifecycle
-methods such as `run()` and `state()` are public.
-See the [DEM guide](DEM.md) for a complete minimal case and
+Setters and model registration methods are available inside the derived case.
+`loadFastStart()`, `run()` and `state()` are public.
+See the [Ubuntu and WSL quick start](QuickStart-Ubuntu-WSL.md) for a complete minimal case and
 [DEMSolver.h](../src/solver/DEMSolver.h) for full declarations.
 
 | Setter or action | Getter | Use |
@@ -29,14 +30,16 @@ See the [DEM guide](DEM.md) for a complete minimal case and
 | `setTimeStep(Real timeStep)` | `timeStep()` | Set a positive finite DEM time step [s]. The default is `1e-6` s. |
 | `addSteps(std::size_t stepCount)` | `stepIndex()`, `totalSteps()`, `time()` | Set the stopping step to the current step plus `stepCount`. A second call recomputes the stopping step from the current step. |
 | `setOutputDirectory(const std::string& directory)` | `outputDirectory()` | Set the fast-start and animation output root. The default is `output/`. |
-| `loadFastStart(const std::filesystem::path& path)` | `stepIndex()`, `time()`, `timeStep()` | With HDF5, restore a model and its saved clock into a fresh solver. Set execution and output options for the new run, then schedule additional steps with `addSteps()`. |
+| `loadFastStart(const std::filesystem::path& path)` | `stepIndex()`, `time()`, `timeStep()` | With HDF5, restore the saved model, state and time step into a fresh solver. The new run starts at step and time zero. Set execution and output options, then schedule steps with `addSteps()`. |
 | `setAnimationOutputIntervalSteps(std::size_t intervalSteps)` | `animationOutputIntervalSteps()` | Set the interval between animation frames in positive steps. |
 | `setAnimationOutputFields(const AnimationOutputFields& extraFields)` | | Replace the selection of optional animation columns. |
 
-The animation interval defaults to 1,000,000 steps. Execution and output
-settings lock when `initialize()` is first called. Periodic flags and
-enabled-axis bounds lock after the first successful initialization.
-[Configuration checks](../src/solver/DEMSolver.cpp)
+The animation interval defaults to 1,000,000 steps. The first successful
+initialization fixes execution settings, output settings, all domain bounds
+and the periodic axes. Loading a checkpoint immediately fixes the restored
+periodic axes and their bounds. The bounds on other axes can be changed before
+the first successful initialization.
+[Solver lifecycle](../DESIGN.md#solver-framework) · [Fast-start format](../DESIGN.md#fast-start-archives)
 
 The model owns a copy of each registered input. Use row IDs returned from
 the same solver. Set properties on a local object and then register it.
@@ -470,7 +473,8 @@ setAnimationOutputFields(fields);
 one 3D fluid body and CPU execution. Set shared gravity, add the fluid
 configuration and initial particles, and register each LevelSet wall owner
 before initialization.
-[SPH–DEM guide](SPH-DEM.md) · [SPHDEMSolver.h](../sph/solver/SPHDEMSolver.h)
+[Ubuntu and WSL build](DEMSPH-Ubuntu-WSL.md) · [macOS build](DEMSPH-macOS.md) ·
+[SPHDEMSolver.h](../sph/solver/SPHDEMSolver.h)
 
 | Setter or action | Use |
 | --- | --- |
@@ -501,6 +505,93 @@ Read `result().fluid` by original particle ID. Each `FluidState` contains
 [N·m] about `torqueCenter` [m], `sampleTime` [s], and `wallMotionTime` [s].
 `SPHCouplingResult` also reports `DEMEndpointTime`, `acceptedTime`, and
 `positionCommitTime` in seconds.
+
+### Configure a coupled model
+
+If your case lives in a separate CMake project, add the FunDEMGamma source
+tree and link your executable to the coupling target. Use the CPU and
+SPHinXsys CMake options in the build guide for your platform.
+
+```cmake
+add_subdirectory("/path/to/FunDEMGamma" fundemgamma)
+
+add_executable(myCoupledCase myCoupledCase.cpp)
+target_link_libraries(myCoupledCase PRIVATE FunDEMGamma::sphCoupling)
+```
+
+Include `"sph/solver/SPHDEMSolver.h"`, derive your case class from
+`fundem::SPHDEMSolver`, and override `configure()`.
+
+1. Select `setExecutionCpu(threads)`. Set the DEM domain, gravity, and time step
+   with `setDomain(minimum, maximum)`, `setGravity(gravity)`, and
+   `setTimeStep(dt)`. Set the run length in DEM steps with `addSteps(steps)`.
+2. Define `FluidProperties` in the order spacing, smoothing length, reference
+   density, sound speed, and dynamic viscosity. Pass those properties, the
+   SPH domain bounds, and the reference advection speed to
+   `setFluidConfig({minimum, maximum, properties, referenceVelocity})`. Allow
+   room in the SPH domain for the fluid and walls. The coupled backend uses
+   a common set of these five properties for the entire fluid body. The optional
+   fifth field of `FluidConfig`, `KernelCorrection::Linear`, enables linear kernel correction.
+3. Add initial fluid particles with
+   `add(FluidParticleInput{position, velocity, mass, density, std::nullopt})`.
+   `std::nullopt` uses the fluid defaults. For a uniform cubic lattice, the
+   particle mass is the initial density times the cube of the spacing.
+4. Create each `LevelSetParticle` using the existing DEM geometry and material
+   interfaces. Add it to the solver and pass its **particle row** to
+   `bindLevelSetWall(add(particle))`. Set infinite mass for a stationary wall.
+   Call `setWallSampling(latticeOrigin, wallSpacing)` with the common wall spacing
+   and world-space lattice corner. The solver samples the bound LevelSet
+   geometry to create the SPH wall particles. For an infinite-mass wall
+   with prescribed motion, call
+   `bindLevelSetWall(row, true)`.
+5. Set `setAnimationOutputIntervalSteps(steps)` for both fluid and rigid frames. Enable
+   `setWallLoadOutputEnabled(true)` if you need force and torque histories.
+
+In `main()`, construct your case, call `solver.configure()`, then call
+`solver.run()`. `solver.result()` gives the last published fluid state and wall
+reactions. The return value of `bindLevelSetWall(...)` indexes the reaction in
+`result().wallLoads`. The CSV uses the corresponding DEM `level_set_row`.
+
+### View coupled results
+
+| Path under `output/` | Contents |
+| --- | --- |
+| `animation/coupling.pvsm` | ParaView scene for synchronized fluid and rigid playback |
+| `animation/frame_step_*.vtkhdf`, `animation/fluid/frame_step_*.vtkhdf` | Rigid geometry poses and fluid particle frames, indexed by DEM step |
+| `restart.fstart` | Main fast-start archive with the DEM model and completed step |
+| `restart.sph.<checkpoint_id>.fstart` | Companion with the SPH and wall coupling state for the same checkpoint |
+| `diagnostics/wall_loads.csv` | Optional SPH force and torque on each bound LevelSet body |
+
+In ParaView 6 or later, choose **File → Load State** and select `output/animation/coupling.pvsm`
+after the solver finishes.
+
+The wall-load CSV is off by default. Use `load_sample_time` for the time of
+the accepted SPH reaction. The `level_set_row` column identifies the DEM body.
+
+The default output root is `output/` in the run directory. Set
+`setOutputDirectory(path)` before initialization to use another location. With
+HDF5 enabled, the first initialization clears earlier animation and diagnostics
+from the selected output directory and preserves the latest published checkpoint
+and any selected input checkpoint there. Use a separate directory to keep earlier
+results.
+
+### Continue a coupled run
+
+Construct a fresh case with the application callbacks you want to use.
+Call `loadFastStart(path)` with the main `restart.fstart` before adding any
+model inputs. The solver opens the matching companion in the same directory
+and restores the DEM model, SPH state and wall bindings. In `configure()`,
+select CPU execution and an output directory and schedule the new run with
+`addSteps(n)`. Then call `run()`.
+
+The new DEM run starts at step and time zero. The checkpoint records the
+source DEM step and time, and the SPH backend shifts its internal times to
+keep the same fluid phase relative to the new DEM time origin.
+
+When copying or moving a coupled checkpoint, keep both files together and keep
+the companion's filename. A new successful run publishes a matching pair and
+replaces the previous output checkpoint. For version 2 archives with inline
+SPH state, pass the existing archive path directly, including legacy filenames.
 
 ## Common input types
 

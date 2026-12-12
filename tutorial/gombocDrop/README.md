@@ -2,7 +2,7 @@
 
 This case uses the mesh and release pose from FunDEMSoftware Example 1
 (`examples/builtin/gombocSelfRighting.fundem.json`). Follow
-[Tutorial 2 in the DEM guide](../../doc/DEM.md#tutorial-2) to build
+[Tutorial 2 in the Ubuntu and WSL quick start](../../doc/QuickStart-Ubuntu-WSL.md#tutorial-2-gömböc-drop) to build
 and run it.
 
 | Setting | Value |
@@ -35,8 +35,11 @@ Run `./tutorial/gombocDrop/gombocDrop` from the build directory. CMake copies
 same directory and prints the absolute animation path at startup.
 
 To choose an OBJ or output directory, use `gombocDrop OBJ_PATH OUTPUT_DIRECTORY [STEPS]`.
+Use a dedicated output folder because a new run clears earlier results there.
 The optional step count changes only the duration. With 10,000 steps the solver
 writes 11 animation frames from 0 to 0.5 s, covering the initial drop and impact.
 The full 120 s configuration is the default.
 
-Open `animation.pvsm` with **File → Load State** in ParaView 6.1 to play the full geometry.
+In ParaView 6 or later, select **File → Load State** and open
+`animation/animation.pvsm` to play the run. The output folder also contains
+`restart.fstart` for continuation.

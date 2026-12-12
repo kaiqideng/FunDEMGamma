@@ -1,6 +1,9 @@
 # FunDEMGamma Tutorial 1 · Sphere rebound
 
-A sphere falls from rest onto a fixed horizontal plane and rebounds elastically. The setup follows [MercuryDPM Tutorial 3](https://tiplath.github.io/docs.mercurydpm.github.io/de/dbe/Tcodes.html#T3code).
+A sphere falls from rest onto a fixed horizontal plane and rebounds elastically.
+
+Follow [Tutorial 1 in the Ubuntu and WSL quick start](../../doc/QuickStart-Ubuntu-WSL.md#tutorial-1-sphere-rebound)
+to build and run it.
 
 | Parameter | Value |
 | --- | --- |
@@ -15,9 +18,12 @@ A sphere falls from rest onto a fixed horizontal plane and rebounds elastically.
 
 After building with HDF5, run `./tutorial/sphereBounce/sphereBounce` from the
 build directory. The default output folder is `sphereBounce-output/` beside the
-executable. To select a different folder, pass it as the only argument. The
+executable. To select a different folder, pass it as the only argument. Use a
+dedicated output folder because a new run clears earlier results there. The
 executable prints the absolute animation path at startup.
 
 The `DEMSolver` writes a frame every 50 steps (0.005 s), from step 0 through step 20,000. The `animation` directory contains `geometry.vtkhdf` and the `frame_step_*.vtkhdf` sequence.
 
-Open `animation.pvsm` with **File → Load State** in ParaView 6.1 to play the full geometry.
+In ParaView 6 or later, select **File → Load State** and open
+`animation/animation.pvsm` to play the run. The output folder also contains
+`restart.fstart` for continuation.

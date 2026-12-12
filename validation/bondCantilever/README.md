@@ -22,18 +22,19 @@ The displacement is the last sphere's Z coordinate relative to its step-zero coo
 From the FunDEMGamma root, configure with HDF5 headers and libraries available and build the case.
 
 ~~~sh
-cmake --preset wsl-debug
-cmake --build --preset wsl-debug --target bondCantilever
-case_bin=../.build/FunDEMGamma/wsl-debug/validation/bondCantilever/bondCantilever
+build_dir=../.build/FunDEMGamma/bond-cantilever
+cmake -S . -B "$build_dir" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DFUNDEMGAMMA_ENABLE_CUDA=OFF -DFUNDEMGAMMA_BUILD_VALIDATIONS=ON
+cmake --build "$build_dir" --target bondCantilever
 run_dir=$(mktemp -d /tmp/fundem-bond-cantilever.XXXXXX)
 
-"$case_bin" "$run_dir"
+"$build_dir/validation/bondCantilever/bondCantilever" "$run_dir"
 gnuplot -c validation/bondCantilever/plotTipDisplacement.gp \
   "$run_dir/tipDisplacement.csv" "$run_dir/tipDisplacement.png"
 ~~~
 
 The solver samples the free-end position in the load callback and writes
-`tipDisplacement.csv` alongside the final `DEM.fstart`. The callback checks
+`tipDisplacement.csv` alongside the final `restart.fstart`. The callback checks
 the fixed center, and the validation compares the final displacement with
 the static reference.
 
