@@ -5,6 +5,7 @@
 #include "math/FixedArray.h"
 #include "interaction/storage/LevelSetInteractionStorage.h"
 #include "interaction/storage/SphereRelatedInteractionStorage.h"
+#include "interaction/storage/SphereSphereVerletStorage.h"
 #include "math/Indexing.h"
 #include "spatialGrid/storage/SpatialGridStorage.h"
 
@@ -29,6 +30,26 @@ namespace fundem
         const SpatialGridStorage& sphereGrid,
         const Vec3& domainLength,
         const FixedArray<bool, 3>& periodicAxes);
+
+    /// Detects host sphere contacts from buffered candidates and current sphere positions.
+    /// Reset the neighbor storage for the sphere count and invalidate it before changing the skin or grid topology.
+    /// With zero skin, the input mapping must already describe the current sphere positions.
+    /// @param[in,out] interactions Current contact rows and previous contact histories.
+    /// @param[in,out] verletNeighbors Buffered pair indices, ranges and reference positions.
+    /// @param[in,out] sphereGrid Sphere grid, remapped from current host positions at each buffered rebuild.
+    /// @param spheres Current spheres in original index order.
+    /// @param domainLength Period lengths [m].
+    /// @param periodicAxes Axes using closest periodic images.
+    /// @param skin Neighbor buffer, or zero for an unbuffered search [m].
+    /// @return Number of active contacts.
+    int launchSearchSphereSphereContacts(
+        SphereRelatedInteractionStorage& interactions,
+        SphereSphereVerletStorage& verletNeighbors,
+        SpatialGridStorage& sphereGrid,
+        const SphereStorage& spheres,
+        const Vec3& domainLength,
+        const FixedArray<bool, 3>& periodicAxes,
+        Real skin);
 
     /// Samples each sphere center against candidate host level sets, with the sphere as master.
     /// @param[in,out] interactions Separate host sphere-to-level-set batch with one range per sphere.
@@ -67,6 +88,27 @@ namespace fundem
         const SpatialGridStorage& levelSetGrid,
         const Vec3& domainLength,
         const FixedArray<bool, 3>& periodicAxes);
+
+    /// Detects host contacts using buffered LevelSetParticle neighbors and the current poses.
+    /// Invalidate both candidate caches before changing the skins or the grid topology.
+    /// @param[in,out] interactions Candidate caches, current contacts and previous histories.
+    /// @param levelSetParticles Current host particle poses.
+    /// @param geometries Geometry and signed-distance tables.
+    /// @param levelSetGrid Grid mapped from current positions for each particle-cache rebuild.
+    /// @param domainLength Period lengths [m].
+    /// @param periodicAxes Axes using closest periodic images.
+    /// @param particleSkin Buffer for the particle-neighbor cache [m].
+    /// @param surfaceNodeSkin Buffer for the surface-node cache, or zero to visit every eligible node [m].
+    /// @return Number of active nodal contacts.
+    int launchSearchLevelSetParticleVerletContacts(
+        LevelSetInteractionStorage& interactions,
+        const LevelSetParticleStorage& levelSetParticles,
+        const GeometryStorage& geometries,
+        const SpatialGridStorage& levelSetGrid,
+        const Vec3& domainLength,
+        const FixedArray<bool, 3>& periodicAxes,
+        Real particleSkin,
+        Real surfaceNodeSkin);
 
     /// Returns the first grid level to query for a mobile particle in its own grid, using its physical bounding radius.
     int findParticleSearchGridLevel(const SpatialGridStorage& grid, Real particleRadius);

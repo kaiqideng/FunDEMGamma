@@ -2,7 +2,9 @@ add_library(
     FunDEMGamma_interaction STATIC
     storage/BondStorage.cpp
     storage/LevelSetInteractionStorage.cpp
+    storage/LevelSetParticleSurfaceNodeNeighborStorage.cpp
     storage/SphereRelatedInteractionStorage.cpp
+    storage/SphereSphereVerletStorage.cpp
     types/Bond.cpp
     types/Contact.cpp
     types/ContactHistoryRange.cpp
@@ -34,10 +36,12 @@ target_sources(
             storage/LevelSetContactStorage.h
             storage/LevelSetInteractionStorage.h
             storage/LevelSetParticleNeighborStorage.h
+            storage/LevelSetParticleSurfaceNodeNeighborStorage.h
             storage/NeighborRangeStorage.h
             storage/SphereRelatedContactHistoryStorage.h
             storage/SphereRelatedContactStorage.h
             storage/SphereRelatedInteractionStorage.h
+            storage/SphereSphereVerletStorage.h
             types/Bond.h
             types/Contact.h
             types/ContactHistoryRange.h
@@ -46,6 +50,7 @@ target_sources(
             types/LevelSetContactCandidate.h
             types/LevelSetContactHistory.h
             types/LevelSetParticleNeighbor.h
+            types/LevelSetParticleVerletReferencePose.h
             types/NeighborRange.h
             types/SphereRelatedContact.h
             types/SphereRelatedContactHistory.h

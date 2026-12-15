@@ -25,4 +25,4 @@
 ## Design and performance
 
 - [Design notes](../DESIGN.md) cover solver architecture and code style.
-- [Performance notes](Performance.md) record the development benchmark for sphere-pair candidate caching.
+- [Performance notes](Performance.md) record the benchmark for sphere-pair candidate caching.

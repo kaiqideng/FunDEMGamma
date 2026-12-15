@@ -67,6 +67,9 @@ namespace fundem
         /// Check the final end offset before using the ranges to address device rows.
         /// @param[in,out] ranges Aligned device rows containing the current counts.
         static void launchComputePrefixSumOnDevice(Storage& ranges, cudaStream_t stream);
+        /// Downloads the final scanned offset and returns zero for an empty table.
+        /// Throws std::range_error when the scan marked an invalid or overflowing count.
+        static int downloadTotalCount(const Storage& ranges, cudaStream_t stream);
 #endif
     };
 } // namespace fundem

@@ -1,10 +1,9 @@
 # FunDEMGamma performance notes
 
-## Development benchmark for sphere-pair caching
+## Sphere-pair cache benchmark
 
-The sphere-pair Verlet candidate cache was measured in a development checkout.
-The public baseline uses a spatial grid and performs a direct sphere-pair
-search each step. The cached variant stores candidates within the contact
+The zero-skin baseline uses a spatial grid and performs a direct
+sphere-pair search each step. The cached variant stores candidates within the contact
 distance plus a skin and checks them against the current positions each step.
 It rebuilds the grid and candidate table when any sphere center moves at
 least half the skin from its position at the last rebuild.
@@ -31,4 +30,5 @@ was approximately 5.2 × 10⁻¹² N.
 The WSL CPU run reused the cache throughout its 300 measured steps.
 Frequent rebuilds reduce the achievable speedup. The GPU test measured whole
 steps. These results describe sphere-pair caching in this workload. The
-[Configuration API](Configuration.md) documents the public solver interface.
+[configuration guide](Configuration.md#contact-search-caches) describes how
+to select the sphere-pair skin.

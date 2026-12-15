@@ -26,13 +26,19 @@ namespace fundem
         const Vec3 domainLength = maximumBoundary_ - minimumBoundary_;
         if (hasPeriodicAxes(periodicAxes_))
         {
-            launchUpdateParticleGridCellMapping(sphereSpatialGrid_, spheres_, domainLength, periodicAxes_, stream);
+            if (sphereSphereVerletSkin_ == 0)
+            {
+                launchUpdateParticleGridCellMapping(sphereSpatialGrid_, spheres_, domainLength, periodicAxes_, stream);
+            }
             launchUpdateParticleGridCellMapping(
                 levelSetParticleSpatialGrid_, levelSetParticles_, domainLength, periodicAxes_, stream);
         }
         else
         {
-            launchUpdateParticleGridCellMapping(sphereSpatialGrid_, spheres_, stream);
+            if (sphereSphereVerletSkin_ == 0)
+            {
+                launchUpdateParticleGridCellMapping(sphereSpatialGrid_, spheres_, stream);
+            }
             launchUpdateParticleGridCellMapping(levelSetParticleSpatialGrid_, levelSetParticles_, stream);
         }
         throwOnCudaError(cudaGetLastError());
@@ -40,29 +46,49 @@ namespace fundem
 
     void DEMSolver::updateParticleLoadsGpu(Real historyTimeStep, cudaStream_t stream)
     {
+        const bool hasSphereLevelSetPairs = spheres_.size() != 0 && levelSetParticles_.size() != 0;
         sphereSphereInteractions_.captureContactHistory(stream);
-        sphereLevelSetInteractions_.captureContactHistory(stream);
+        if (hasSphereLevelSetPairs)
+        {
+            sphereLevelSetInteractions_.captureContactHistory(stream);
+        }
         levelSetLevelSetInteractions_.captureContactHistory(stream);
 
         const bool usesPeriodicBoundary = hasPeriodicAxes(periodicAxes_);
         const Vec3 domainLength = maximumBoundary_ - minimumBoundary_;
-        const int sphereSphereContactCount = usesPeriodicBoundary
-            ? launchSearchSphereSphereContacts(
-                sphereSphereInteractions_, spheres_, sphereSpatialGrid_, domainLength, periodicAxes_, stream)
-            : launchSearchSphereSphereContacts(sphereSphereInteractions_, spheres_, sphereSpatialGrid_, stream);
-        const int sphereLevelSetContactCount = usesPeriodicBoundary
-            ? launchSearchSphereLevelSetContacts(
-                sphereLevelSetInteractions_, spheres_, levelSetParticles_, geometries_, levelSetParticleSpatialGrid_,
-                domainLength, periodicAxes_, stream)
-            : launchSearchSphereLevelSetContacts(
-                sphereLevelSetInteractions_, spheres_, levelSetParticles_, geometries_,
-                levelSetParticleSpatialGrid_, stream);
-        const int levelSetLevelSetContactCount = usesPeriodicBoundary
-            ? launchSearchLevelSetLevelSetContacts(
+        const int sphereSphereContactCount = launchSearchSphereSphereContacts(
+            sphereSphereInteractions_, sphereSphereVerletNeighbors_, sphereSpatialGrid_, spheres_,
+            domainLength, periodicAxes_, sphereSphereVerletSkin_, stream);
+        int sphereLevelSetContactCount = 0;
+        if (hasSphereLevelSetPairs)
+        {
+            sphereLevelSetContactCount = usesPeriodicBoundary
+                ? launchSearchSphereLevelSetContacts(
+                    sphereLevelSetInteractions_, spheres_, levelSetParticles_, geometries_, levelSetParticleSpatialGrid_,
+                    domainLength, periodicAxes_, stream)
+                : launchSearchSphereLevelSetContacts(
+                    sphereLevelSetInteractions_, spheres_, levelSetParticles_, geometries_,
+                    levelSetParticleSpatialGrid_, stream);
+        }
+        int levelSetLevelSetContactCount = 0;
+        if (levelSetParticleNeighborSkin_ > 0)
+        {
+            levelSetLevelSetContactCount = launchSearchLevelSetParticleVerletContacts(
                 levelSetLevelSetInteractions_, levelSetParticles_, geometries_, levelSetParticleSpatialGrid_,
-                domainLength, periodicAxes_, stream)
-            : launchSearchLevelSetLevelSetContacts(
+                domainLength, periodicAxes_, levelSetParticleNeighborSkin_, levelSetParticleSurfaceNodeNeighborSkin_,
+                stream);
+        }
+        else if (usesPeriodicBoundary)
+        {
+            levelSetLevelSetContactCount = launchSearchLevelSetLevelSetContacts(
+                levelSetLevelSetInteractions_, levelSetParticles_, geometries_, levelSetParticleSpatialGrid_,
+                domainLength, periodicAxes_, stream);
+        }
+        else
+        {
+            levelSetLevelSetContactCount = launchSearchLevelSetLevelSetContacts(
                 levelSetLevelSetInteractions_, levelSetParticles_, geometries_, levelSetParticleSpatialGrid_, stream);
+        }
 
         launchClearParticleLoads(spheres_, stream);
         launchClearParticleLoads(levelSetParticles_, stream);
@@ -71,10 +97,13 @@ namespace fundem
             launchAssembleInteractionForces(
                 spheres_, sphereSphereInteractions_, particleMaterials_, linearContactMaterials_, bondMaterials_,
                 minimumBoundary_, domainLength, periodicAxes_, sphereSphereContactCount, historyTimeStep, stream);
-            launchAssembleInteractionForces(
-                spheres_, levelSetParticles_, sphereLevelSetInteractions_, particleMaterials_, linearContactMaterials_,
-                bondMaterials_, minimumBoundary_, domainLength, periodicAxes_, sphereLevelSetContactCount,
-                historyTimeStep, stream);
+            if (hasSphereLevelSetPairs)
+            {
+                launchAssembleInteractionForces(
+                    spheres_, levelSetParticles_, sphereLevelSetInteractions_, particleMaterials_, linearContactMaterials_,
+                    bondMaterials_, minimumBoundary_, domainLength, periodicAxes_, sphereLevelSetContactCount,
+                    historyTimeStep, stream);
+            }
             launchAssembleInteractionForces(
                 levelSetParticles_, levelSetLevelSetInteractions_, levelSetContactMaterials_, bondMaterials_,
                 minimumBoundary_, domainLength, periodicAxes_, levelSetLevelSetContactCount, historyTimeStep, stream);
@@ -84,9 +113,12 @@ namespace fundem
             launchAssembleInteractionForces(
                 spheres_, sphereSphereInteractions_, particleMaterials_, linearContactMaterials_, bondMaterials_,
                 sphereSphereContactCount, historyTimeStep, stream);
-            launchAssembleInteractionForces(
-                spheres_, levelSetParticles_, sphereLevelSetInteractions_, particleMaterials_, linearContactMaterials_,
-                bondMaterials_, sphereLevelSetContactCount, historyTimeStep, stream);
+            if (hasSphereLevelSetPairs)
+            {
+                launchAssembleInteractionForces(
+                    spheres_, levelSetParticles_, sphereLevelSetInteractions_, particleMaterials_, linearContactMaterials_,
+                    bondMaterials_, sphereLevelSetContactCount, historyTimeStep, stream);
+            }
             launchAssembleInteractionForces(
                 levelSetParticles_, levelSetLevelSetInteractions_, levelSetContactMaterials_, bondMaterials_,
                 levelSetLevelSetContactCount, historyTimeStep, stream);

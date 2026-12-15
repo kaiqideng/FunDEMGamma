@@ -63,6 +63,15 @@ if(FUNDEMGAMMA_ENABLE_CUDA)
     endforeach()
 endif()
 
+add_executable(levelSetVerletEnvelope execution/levelSetVerletEnvelope.cpp)
+target_link_libraries(levelSetVerletEnvelope PRIVATE FunDEMGamma::FunDEMGamma)
+add_test(NAME levelSetVerletEnvelopeCpu COMMAND levelSetVerletEnvelope cpu)
+set_tests_properties(levelSetVerletEnvelopeCpu PROPERTIES LABELS CPU)
+if(FUNDEMGAMMA_ENABLE_CUDA)
+    add_test(NAME levelSetVerletEnvelopeGpu COMMAND levelSetVerletEnvelope gpu)
+    set_tests_properties(levelSetVerletEnvelopeGpu PROPERTIES LABELS GPU)
+endif()
+
 set_target_properties(DEMSolver PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS NO)
 
 foreach(test_name IN ITEMS periodicBoundary periodicContactHistory)

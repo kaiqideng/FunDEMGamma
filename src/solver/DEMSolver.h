@@ -5,6 +5,7 @@
 #include "data/HostDeviceStorage.h"
 #include "geometry/storage/GeometryStorage.h"
 #include "interaction/storage/LevelSetInteractionStorage.h"
+#include "interaction/storage/SphereSphereVerletStorage.h"
 #include "interaction/storage/SphereRelatedInteractionStorage.h"
 #include "interaction/types/Bond.h"
 #include "material/storage/BondMaterialStorage.h"
@@ -284,6 +285,14 @@ namespace fundem
         void setPeriodicAxes(bool periodicX, bool periodicY, bool periodicZ);
         /// Sets the positive integration interval [s].
         void setTimeStep(Real timeStep);
+        /// Sets the extra search distance for sphere-sphere Verlet neighbors [m].
+        /// Pass zero to use the direct search on every step.
+        void setSphereSphereVerletSkin(Real skin);
+        /// Overrides automatic LevelSetParticle Verlet skins. Pass two zeros to disable caching.
+        /// @param particleSkin Conservative extra distance for particle-pair searches [m].
+        /// @param surfaceNodeSkin Conservative extra distance for surface-node searches [m].
+        /// A positive surface-node skin requires a positive particle skin.
+        void setLevelSetParticleVerletSkin(Real particleSkin, Real surfaceNodeSkin);
         /// Sets the world-space gravity acceleration [m/s²].
         void setGravity(const Vec3& gravity);
         /// The first call to initialize() locks the output settings permanently.
@@ -431,12 +440,17 @@ namespace fundem
         /// Publishes the completed fast-start file and the final animation scene.
         void writeFinalOutput();
 
-        /// Requires every positive level-set boundary sample to exceed all sphere radii.
-        void validateSphereRadiiAgainstLevelSetGridBoundaries() const;
+        /// Returns the largest configured sphere radius, or zero when there are no spheres.
+        Real computeMaximumSphereRadius() const;
+        /// Requires every positive level-set boundary sample to exceed the largest sphere radius.
+        /// @param maximumSphereRadius Largest configured sphere radius [m], or zero when there are no spheres.
+        void validateSphereRadiiAgainstLevelSetGridBoundaries(Real maximumSphereRadius) const;
         /// Validates the positive finite period of each enabled axis before building the grids.
         void validatePeriodicDomainLengths() const;
+        /// Selects automatic skins from the current LevelSetParticle sizes and query grids after grid construction.
+        void initializeLevelSetParticleVerletSkin(Real levelSetParticlePairSearchReach);
         /// Validates the contact search reach against each period after building the grids.
-        void validatePeriodicContactSearchReach() const;
+        void validatePeriodicContactSearchReach(Real levelSetParticlePairSearchReach) const;
 
         /// Evaluates the current particle loads at the start of a run without advancing the springs.
         void initializeParticleLoads();
@@ -452,6 +466,8 @@ namespace fundem
 
         /// Captures host contact history before rebuilding the contacts and updating particle loads.
         void updateParticleLoadsCpu(Real historyTimeStep);
+        /// Finds current host LevelSetParticle contacts using the configured search mode.
+        void launchSearchLevelSetParticleContactsCpu(const Vec3& domainLength);
 #if FUNDEMGAMMA_HAS_CUDA
         /// Captures device contact history before searching and updating particle loads on the stream.
         void updateParticleLoadsGpu(Real historyTimeStep, cudaStream_t stream);
@@ -482,6 +498,7 @@ namespace fundem
         SpatialGridStorage sphereSpatialGrid_;
         SpatialGridStorage levelSetParticleSpatialGrid_;
         SphereRelatedInteractionStorage sphereSphereInteractions_;
+        SphereSphereVerletStorage sphereSphereVerletNeighbors_;
         SphereRelatedInteractionStorage sphereLevelSetInteractions_;
         LevelSetInteractionStorage levelSetLevelSetInteractions_;
 
@@ -496,6 +513,10 @@ namespace fundem
         FixedArray<bool, 3> periodicAxes_{}; ///< Axes using periodic images in the configured domain.
         Vec3 gravity_{0, 0, -9.81}; ///< World acceleration used by the velocity integrator [m/s²].
         Real timeStep_{1.e-6};
+        Real sphereSphereVerletSkin_{0}; ///< Extra sphere-pair search distance [m].
+        Real levelSetParticleNeighborSkin_{0}; ///< Extra particle-pair search distance [m].
+        Real levelSetParticleSurfaceNodeNeighborSkin_{0}; ///< Extra surface-node search distance [m].
+        bool hasExplicitLevelSetParticleVerletSkin_{false}; ///< A configured pair of values overrides automatic sizing.
 
         std::size_t totalSteps_{0};
         std::size_t animationOutputIntervalSteps_{1'000'000};

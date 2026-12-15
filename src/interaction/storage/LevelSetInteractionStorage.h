@@ -7,7 +7,9 @@
 #include "interaction/storage/LevelSetContactHistoryStorage.h"
 #include "interaction/storage/LevelSetContactStorage.h"
 #include "interaction/storage/LevelSetParticleNeighborStorage.h"
+#include "interaction/storage/LevelSetParticleSurfaceNodeNeighborStorage.h"
 #include "interaction/storage/NeighborRangeStorage.h"
+#include "interaction/types/LevelSetParticleVerletReferencePose.h"
 #include "particle/storage/LevelSetParticleStorage.h"
 
 #if FUNDEMGAMMA_HAS_CUDA
@@ -20,6 +22,8 @@
 namespace fundem
 {
     class GeometryStorage;
+
+    using LevelSetParticleVerletReferencePoseStorage = HostDeviceStorage<LevelSetParticleVerletReferencePose>;
 
     /// Owns level-set particle candidates, nodal contacts, histories and persistent bonds for a level-set pair batch.
     /// Candidate ranges use particle rows. Contact and history ranges use global surface-node rows.
@@ -161,6 +165,34 @@ namespace fundem
         /// Borrows the candidate neighbors and the areas recorded by detection for read-only access.
         const LevelSetParticleNeighborStorage& particleNeighbors() const noexcept;
 
+        /// Borrows the particle candidate reference poses for writable access.
+        LevelSetParticleVerletReferencePoseStorage& particleNeighborReferencePoses() noexcept;
+        /// Borrows the particle candidate reference poses for read-only access.
+        const LevelSetParticleVerletReferencePoseStorage& particleNeighborReferencePoses() const noexcept;
+
+        /// Borrows the surface-node candidate reference poses for writable access.
+        LevelSetParticleVerletReferencePoseStorage& surfaceNodeNeighborReferencePoses() noexcept;
+        /// Borrows the surface-node candidate reference poses for read-only access.
+        const LevelSetParticleVerletReferencePoseStorage& surfaceNodeNeighborReferencePoses() const noexcept;
+
+        /// Borrows the buffered surface-node candidate table for writable access.
+        LevelSetParticleSurfaceNodeNeighborStorage& surfaceNodeNeighbors() noexcept;
+        /// Borrows the buffered surface-node candidate table for read-only access.
+        const LevelSetParticleSurfaceNodeNeighborStorage& surfaceNodeNeighbors() const noexcept;
+
+        /// Returns whether the particle candidate table and its reference poses have been built.
+        bool hasValidParticleNeighborCache() const noexcept;
+        /// Returns whether the surface-node table matches the current particle candidate table.
+        bool hasValidSurfaceNodeNeighborCache() const noexcept;
+        /// Publishes a completed particle candidate rebuild and invalidates dependent surface-node rows.
+        void markParticleNeighborCacheValid() noexcept;
+        /// Publishes a completed surface-node rebuild against a valid particle candidate table.
+        void markSurfaceNodeNeighborCacheValid() noexcept;
+        /// Invalidates both candidate tables while retaining their allocated storage.
+        void invalidateParticleNeighborCache() noexcept;
+        /// Invalidates the surface-node candidate table while retaining its allocated storage.
+        void invalidateSurfaceNodeNeighborCache() noexcept;
+
         /// Borrows global surface-node offsets in LevelSet particle order, including the terminal end offset.
         const std::vector<int>& globalSurfaceNodeOffsetsByLevelSetParticle() const noexcept;
         /// Borrows reusable CPU nodal contact buffers in search block order.
@@ -202,6 +234,11 @@ namespace fundem
         GlobalSurfaceNodeStorage globalSurfaceNodes_; ///< Expanded particle nodes mapped to shared geometry.
         NeighborRangeStorage particleNeighborRanges_; ///< Candidate ranges indexed by master level-set particle.
         LevelSetParticleNeighborStorage particleNeighbors_; ///< Candidate slaves and their active contact areas.
+        LevelSetParticleVerletReferencePoseStorage particleNeighborReferencePoses_; ///< Poses at particle-table build.
+        LevelSetParticleVerletReferencePoseStorage surfaceNodeNeighborReferencePoses_; ///< Poses at node-table build.
+        LevelSetParticleSurfaceNodeNeighborStorage surfaceNodeNeighbors_; ///< Buffered node-to-particle-pair rows.
+        bool particleNeighborCacheValid_{false}; ///< References match the buffered particle table.
+        bool surfaceNodeNeighborCacheValid_{false}; ///< References and rows match the buffered surface-node table.
         std::vector<int> globalSurfaceNodeOffsetsByLevelSetParticle_; ///< Includes the terminal end offset.
         std::vector<std::vector<LevelSetContact>> contactSearchBlocksHost_; ///< CPU scratch contacts by search block.
         std::vector<std::vector<LevelSetParticleNeighbor>> particleNeighborSearchBlocksHost_; ///< CPU candidate blocks.

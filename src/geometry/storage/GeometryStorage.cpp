@@ -2,6 +2,7 @@
 #include "GeometryStorage.h"
 
 #include "geometry/types/GeometryInput.h"
+#include "geometry/types/LevelSetVerletEnvelope.h"
 #include "math/Constants.h"
 #include "math/FixedArray.h"
 #include "math/Vec3.h"
@@ -28,6 +29,7 @@ namespace fundem
     namespace
     {
         constexpr std::size_t k_maxElementCount = std::numeric_limits<int>::max();
+        constexpr Real k_envelopeRoundoff = 32 * std::numeric_limits<Real>::epsilon();
 
         /// Adds the current and incoming record counts within the supported 32-bit index range.
         /// @throws std::length_error if the combined count exceeds the supported range.
@@ -93,6 +95,121 @@ namespace fundem
             const Real fieldRadius = std::min(gridRadius, maximumRadiusMinusDistance) + k_roundoffAllowance * gridRadius;
             const Real searchRadius = std::max(fieldRadius, surfaceNodeRadius + k_roundoffAllowance * surfaceNodeRadius);
             return searchRadius > 0 ? std::nextafter(searchRadius, std::numeric_limits<Real>::infinity()) : 0;
+        }
+
+        /// Bounds the complete rotational sweep of cells that can meet the contact threshold.
+        /// @param geometry Validated signed-distance grid metadata.
+        /// @param signedDistances Contiguous signed-distance samples for the geometry.
+        /// @param axis Enabled geometry-local sweep axis.
+        /// @param contactThreshold Maximum distance for a possible contact [m].
+        /// @return Closed radial and axial bounds, or an empty interval when none can be represented.
+        FixedArray<Real, 4> computeVerletEnvelopeBounds(
+            const LevelSetGeometry& geometry,
+            const SignedDistance* signedDistances,
+            LevelSetVerletEnvelopeAxis axis,
+            Real contactThreshold)
+        {
+            const int axialIndex = static_cast<int>(axis);
+            const int firstRadialIndex = (axialIndex + 1) % 3;
+            const int secondRadialIndex = (axialIndex + 2) % 3;
+            const auto& counts = geometry.gridNodeCountsPerAxis();
+            const auto& origin = geometry.gridOrigin();
+            const Real spacing = geometry.gridSpacing();
+            const auto rowStride = static_cast<std::size_t>(counts[0]);
+            const auto planeStride = rowStride * static_cast<std::size_t>(counts[1]);
+            const Real infinity = std::numeric_limits<Real>::infinity();
+            Real radialMinimum = infinity;
+            Real radialMaximum = 0;
+            Real axialMinimum = infinity;
+            Real axialMaximum = -infinity;
+
+            for (int z = 0; z < counts[2] - 1; ++z)
+            {
+                for (int y = 0; y < counts[1] - 1; ++y)
+                {
+                    for (int x = 0; x < counts[0] - 1; ++x)
+                    {
+                        const std::size_t firstCorner = static_cast<std::size_t>(z) * planeStride +
+                            static_cast<std::size_t>(y) * rowStride + static_cast<std::size_t>(x);
+                        Real cornerDistances[8];
+                        for (int corner = 0; corner < 8; ++corner)
+                        {
+                            const std::size_t sampleIndex = firstCorner + (corner & 1) +
+                                ((corner & 2) != 0 ? rowStride : 0) + ((corner & 4) != 0 ? planeStride : 0);
+                            cornerDistances[corner] = signedDistances[sampleIndex].value();
+                        }
+                        if (!canLevelSetParticleContactCellContainContact(cornerDistances, contactThreshold))
+                        {
+                            continue;
+                        }
+
+                        const Vec3 lower{std::fma(x, spacing, origin.x),
+                                         std::fma(y, spacing, origin.y),
+                                         std::fma(z, spacing, origin.z)};
+                        const Vec3 upper{std::fma(x + 1, spacing, origin.x),
+                                         std::fma(y + 1, spacing, origin.y),
+                                         std::fma(z + 1, spacing, origin.z)};
+
+                        // Each transverse interval contributes zero minimum distance if it crosses the axis.
+                        const Real firstRadialMinimum =
+                            std::max({Real{0}, lower[firstRadialIndex], -upper[firstRadialIndex]});
+                        const Real secondRadialMinimum =
+                            std::max({Real{0}, lower[secondRadialIndex], -upper[secondRadialIndex]});
+                        const Real firstRadialMaximum = std::max(
+                            std::abs(lower[firstRadialIndex]), std::abs(upper[firstRadialIndex]));
+                        const Real secondRadialMaximum = std::max(
+                            std::abs(lower[secondRadialIndex]), std::abs(upper[secondRadialIndex]));
+
+                        radialMinimum = std::min(radialMinimum, std::hypot(firstRadialMinimum, secondRadialMinimum));
+                        radialMaximum = std::max(radialMaximum, std::hypot(firstRadialMaximum, secondRadialMaximum));
+                        axialMinimum = std::min(axialMinimum, lower[axialIndex]);
+                        axialMaximum = std::max(axialMaximum, upper[axialIndex]);
+                    }
+                }
+            }
+            if (radialMinimum == infinity)
+            {
+                return k_emptyLevelSetVerletEnvelopeBounds;
+            }
+
+            // Round the complete cell bounds outward, including coordinate and radius arithmetic.
+            const Real roundoff = k_envelopeRoundoff * geometry.gridBoundingRadius();
+            const FixedArray<Real, 4> bounds{
+                std::max(Real{0}, std::nextafter(radialMinimum - roundoff, -infinity)),
+                std::nextafter(radialMaximum + roundoff, infinity),
+                std::nextafter(axialMinimum - roundoff, -infinity),
+                std::nextafter(axialMaximum + roundoff, infinity)};
+            if (!isFinite(bounds[1]) || !isFinite(bounds[2]) || !isFinite(bounds[3]))
+            {
+                return k_emptyLevelSetVerletEnvelopeBounds;
+            }
+            return bounds;
+        }
+
+        /// Builds the zero-threshold envelope used by LevelSet surface nodes.
+        /// @param[in,out] geometry Validated grid metadata. Leaves the envelope disabled if none can be represented.
+        /// @param input Validated signed-distance grid and sweep axis.
+        void buildVerletEnvelope(LevelSetGeometry& geometry, const GeometryInput& input)
+        {
+            const LevelSetVerletEnvelopeAxis axis = input.verletEnvelopeAxis();
+            if (axis == LevelSetVerletEnvelopeAxis::None)
+            {
+                return;
+            }
+            const auto bounds = computeVerletEnvelopeBounds(geometry, input.signedDistances().data(), axis, 0);
+            if (bounds[0] > bounds[1])
+            {
+                return;
+            }
+
+            const Real maximumAxialDistance = std::max(std::abs(bounds[2]), std::abs(bounds[3]));
+            const Real radius = std::nextafter(
+                (1 + k_envelopeRoundoff) * std::hypot(bounds[1], maximumAxialDistance),
+                std::numeric_limits<Real>::infinity());
+            if (isFinite(radius))
+            {
+                geometry.setVerletEnvelope(bounds, axis, radius);
+            }
         }
 
         /// Checks every input record before insertion.
@@ -196,6 +313,10 @@ namespace fundem
         {
             throw std::invalid_argument("Geometry grid spacing must be finite and positive.");
         }
+        if (!isValidLevelSetVerletEnvelopeAxis(input.verletEnvelopeAxis()))
+        {
+            throw std::invalid_argument("The level-set geometry requires a valid Verlet envelope axis.");
+        }
         LevelSetGeometry storedGeometry;
         storedGeometry.setGrid(input.gridOrigin(), input.gridNodeCountsPerAxis(), input.gridSpacing());
         storedGeometry.setVolume(input.volume());
@@ -223,6 +344,7 @@ namespace fundem
         }
         storedGeometry.setBoundingRadius(boundingRadius);
         storedGeometry.setSearchBoundingRadius(computeSearchBoundingRadius(input, boundingRadius));
+        buildVerletEnvelope(storedGeometry, input);
         requireValidRecords(surfaceTriangles, "Invalid triangle in geometry.");
         for (const SurfaceTriangle& triangle : surfaceTriangles)
         {
@@ -245,6 +367,23 @@ namespace fundem
         appendRecords(surfaceTriangles_, surfaceTriangles);
         static_assert(std::is_nothrow_copy_constructible_v<LevelSetGeometry>);
         return static_cast<int>(geometries_.add(storedGeometry));
+    }
+
+    void GeometryStorage::buildSphereContactEnvelopes(Real maximumSphereRadius)
+    {
+        if (!isFinite(maximumSphereRadius) || maximumSphereRadius < 0)
+        {
+            throw std::invalid_argument("The maximum sphere contact envelope radius must be finite and nonnegative.");
+        }
+        for (std::size_t geometryIndex = 0; geometryIndex < geometries_.size(); ++geometryIndex)
+        {
+            auto& geometry = geometries_.host(geometryIndex);
+            const auto axis = geometry.verletEnvelopeAxis();
+            const auto bounds = maximumSphereRadius > 0 && axis != LevelSetVerletEnvelopeAxis::None
+                ? computeVerletEnvelopeBounds(geometry, signedDistanceData(geometryIndex), axis, maximumSphereRadius)
+                : k_emptyLevelSetVerletEnvelopeBounds;
+            geometry.setSphereContactEnvelopeBounds(bounds);
+        }
     }
 
     void GeometryStorage::swapRowsHost(GeometryStorage& other) noexcept

@@ -9,6 +9,7 @@
 
 #include <climits>
 #include <cstddef>
+#include <stdexcept>
 
 namespace fundem
 {
@@ -52,5 +53,24 @@ namespace fundem
         const cudaError_t releaseStatus = cudaFreeAsync(workspace, stream);
         throwOnCudaError(scanStatus);
         throwOnCudaError(releaseStatus);
+    }
+
+    int NeighborRange::downloadTotalCount(const Storage& ranges, cudaStream_t stream)
+    {
+        const auto offsets = ranges.device<EndOffsetField>();
+        if (offsets.size == 0)
+        {
+            return 0;
+        }
+
+        int totalCount = 0;
+        throwOnCudaError(cudaMemcpyAsync(
+            &totalCount, offsets.data + offsets.size - 1, sizeof(totalCount), cudaMemcpyDeviceToHost, stream));
+        throwOnCudaError(cudaStreamSynchronize(stream));
+        if (totalCount < 0)
+        {
+            throw std::range_error("The final device neighbor range end offset is negative.");
+        }
+        return totalCount;
     }
 } // namespace fundem

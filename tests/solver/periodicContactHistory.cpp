@@ -8,8 +8,11 @@
 #endif
 
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -126,13 +129,25 @@ namespace
     }
 #endif
 
+    struct LevelSetParticleVerletSkins
+    {
+        Real particle;
+        Real surfaceNode;
+    };
+
     /// Runs an overlapping pair with constant slip while the periodic master crosses an x face.
     class HistorySolver final : public DEMSolver
     {
     public:
-        HistorySolver(fs::path outputDirectory, DEMExecutionMode mode, bool periodic, bool useLevelSets)
+        HistorySolver(
+            fs::path outputDirectory,
+            DEMExecutionMode mode,
+            bool periodic,
+            bool useLevelSets,
+            std::optional<LevelSetParticleVerletSkins> verletSkins = std::nullopt,
+            Real sphereSkin = 0)
             : outputDirectory_(std::move(outputDirectory)), mode_(mode), periodic_(periodic),
-              useLevelSets_(useLevelSets)
+              useLevelSets_(useLevelSets), verletSkins_(verletSkins), sphereSkin_(sphereSkin)
         {
         }
 
@@ -162,6 +177,11 @@ namespace
             setOutputDirectory(outputDirectory_.string());
             setGravity({});
             setTimeStep(k_timeStep);
+            setSphereSphereVerletSkin(sphereSkin_);
+            if (verletSkins_)
+            {
+                setLevelSetParticleVerletSkin(verletSkins_->particle, verletSkins_->surfaceNode);
+            }
             addSteps(k_steps);
 
             ParticleMaterial material;
@@ -256,6 +276,7 @@ namespace
         {
             if (useLevelSets_)
             {
+                checkVerletCaches(levelSetLevelSetInteractions);
                 recordNodeSpringHost(levelSetLevelSetInteractions.viewHost(), evaluationStep);
             }
             else
@@ -283,6 +304,7 @@ namespace
         {
             if (useLevelSets_)
             {
+                checkVerletCaches(levelSetLevelSetInteractions);
                 const auto [first, end] =
                     readContactRange(levelSetLevelSetInteractions.nodeContactRanges(), masterSurfaceNode_, stream);
                 require(end - first == 1, "Expected exactly one device contact at the master face center.");
@@ -322,6 +344,17 @@ namespace
 #endif
 
     private:
+        /// Checks that this fixture uses the requested caches after force evaluation.
+        void checkVerletCaches(const LevelSetInteractionStorage& interactions) const
+        {
+            const bool usesParticleCache = !verletSkins_ || verletSkins_->particle > 0;
+            const bool usesSurfaceNodeCache = !verletSkins_ || verletSkins_->surfaceNode > 0;
+            require(interactions.hasValidParticleNeighborCache() == usesParticleCache,
+                    "The level-set particle neighbor cache did not match the requested skin.");
+            require(interactions.hasValidSurfaceNodeNeighborCache() == usesSurfaceNodeCache,
+                    "The surface-node neighbor cache did not match the requested skin.");
+        }
+
         /// Records the spring at the completed step, including an evaluation after reconfiguration.
         void record(const Vec3& spring, std::size_t evaluationStep)
         {
@@ -364,17 +397,25 @@ namespace
         DEMExecutionMode mode_;
         bool periodic_;
         bool useLevelSets_;
+        std::optional<LevelSetParticleVerletSkins> verletSkins_;
+        Real sphereSkin_;
         std::size_t masterSurfaceNode_{static_cast<std::size_t>(-1)};
         std::vector<Vec3> springs_;
     };
 
     /// Compares a cross-seam history with the same motion translated entirely into the ordinary domain.
-    void compareHistories(const fs::path& directory, DEMExecutionMode mode, bool useLevelSets)
+    void compareHistories(
+        const fs::path& directory,
+        DEMExecutionMode mode,
+        bool useLevelSets,
+        std::optional<LevelSetParticleVerletSkins> verletSkins = std::nullopt,
+        Real sphereSkin = 0)
     {
-        HistorySolver reference(directory / "reference", mode, false, useLevelSets);
+        HistorySolver reference(
+            directory / "reference", mode, false, useLevelSets, LevelSetParticleVerletSkins{0, 0});
         reference.configure();
         reference.run();
-        HistorySolver periodic(directory / "periodic", mode, true, useLevelSets);
+        HistorySolver periodic(directory / "periodic", mode, true, useLevelSets, verletSkins, sphereSkin);
         periodic.configure();
         periodic.run();
 
@@ -397,9 +438,14 @@ namespace
         }
     }
     /// Keeps the active periodic interval and accumulated springs through reinitialization.
-    void checkBoundaryChanges(const fs::path& directory, DEMExecutionMode mode, bool useLevelSets)
+    void checkBoundaryChanges(
+        const fs::path& directory,
+        DEMExecutionMode mode,
+        bool useLevelSets,
+        std::optional<LevelSetParticleVerletSkins> verletSkins = std::nullopt,
+        Real sphereSkin = 0)
     {
-        HistorySolver solver(directory, mode, true, useLevelSets);
+        HistorySolver solver(directory, mode, true, useLevelSets, verletSkins, sphereSkin);
         solver.configure();
         solver.initialize();
         solver.step();
@@ -430,6 +476,69 @@ namespace
                 "Reinitialization advanced time or moved a particle.");
     }
 
+    /// Uses the same shape at both endpoints to set the period from the actual pair search reach.
+    class PeriodicReachSolver final : public DEMSolver
+    {
+    public:
+        using DEMSolver::setLevelSetParticleVerletSkin;
+        using DEMSolver::setOutputDirectory;
+
+        void configure() override
+        {
+            setExecutionCpu(1);
+            setPeriodicAxes(true, false, false);
+            setGravity({});
+            setTimeStep(k_timeStep);
+
+            ParticleMaterial material;
+            material.setDensity(1000);
+            material.setYoungModulus(20000);
+            material.setPoissonRatio(0.25);
+            add(material);
+
+            levelset::BoxParticle cube({0.75, 0.75, 0.75});
+            cube.setTargetSurfaceSpacing(0.375);
+            cube.buildLevelsetGrid(Real{0.125});
+            const int geometryIndex = add(cube);
+            const auto& geometry = geometries().geometry(geometryIndex);
+            const Real reach = geometry.boundingRadius() + geometry.searchBoundingRadius();
+            const Real halfPeriod = std::nextafter(reach, std::numeric_limits<Real>::infinity());
+            setDomain({}, {2 * halfPeriod, 8, 8});
+
+            LevelSetParticle particle;
+            particle.setGeometryAndParticleMaterialIndices(geometries(), particleMaterials(), geometryIndex, 0);
+            particle.setPosition({0.5, 4, 4});
+            add(particle);
+            particle.setPosition({1.0, 4, 4});
+            add(particle);
+        }
+    };
+
+    /// Leaves only one representable increment above the unbuffered search reach.
+    void checkAutomaticPeriodicReach(const fs::path& directory)
+    {
+        PeriodicReachSolver automatic;
+        automatic.setOutputDirectory((directory / "automatic").string());
+        automatic.configure();
+        automatic.initialize();
+        automatic.finalize();
+
+        PeriodicReachSolver manual;
+        manual.setOutputDirectory((directory / "manual").string());
+        manual.configure();
+        manual.setLevelSetParticleVerletSkin(0.125, 0.0625);
+        bool rejected = false;
+        try
+        {
+            manual.initialize();
+        }
+        catch (const std::invalid_argument& error)
+        {
+            rejected = std::string_view{error.what()}.find("Contact search reach") != std::string_view::npos;
+        }
+        require(rejected, "An oversized manual Verlet skin passed periodic search reach validation.");
+    }
+
 } // namespace
 
 int main(int argc, char* argv[])
@@ -457,9 +566,22 @@ int main(int argc, char* argv[])
         }
         const TemporaryDirectory directory;
         compareHistories(directory.path / "spheres", mode, false);
+        compareHistories(directory.path / "sphere-verlet", mode, false, std::nullopt, 0.60);
         compareHistories(directory.path / "level-set", mode, true);
+        // The two skins trigger at different steps as the master crosses the seam.
+        compareHistories(
+            directory.path / "level-set-particle-verlet", mode, true, LevelSetParticleVerletSkins{0.60, 0});
+        compareHistories(directory.path / "level-set-particle-surface-node-verlet", mode, true,
+                         LevelSetParticleVerletSkins{0.60, 0.38});
         checkBoundaryChanges(directory.path / "sphere-boundary-changes", mode, false);
+        checkBoundaryChanges(directory.path / "sphere-verlet-reinitialize", mode, false, std::nullopt, 0.60);
         checkBoundaryChanges(directory.path / "level-set-boundary-changes", mode, true);
+        checkBoundaryChanges(directory.path / "level-set-particle-verlet-reinitialize", mode, true,
+                             LevelSetParticleVerletSkins{0.60, 0.38});
+        if (mode == DEMExecutionMode::Cpu)
+        {
+            checkAutomaticPeriodicReach(directory.path / "automatic-verlet-periodic-reach");
+        }
     }
     catch (const std::exception& error)
     {

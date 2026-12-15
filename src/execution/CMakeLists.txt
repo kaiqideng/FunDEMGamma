@@ -21,6 +21,7 @@ target_sources(
             sharedCore/bondFunction.h
             sharedCore/contactDetection.h
             sharedCore/contactFunction.h
+            sharedCore/levelSetParticleVerlet.h
             sharedCore/motionFunction.h
             sharedCore/periodicBoundary.h
             sharedCore/periodicGridSearch.h

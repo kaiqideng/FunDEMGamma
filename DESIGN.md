@@ -227,7 +227,7 @@ The solver's `SpatialGridStorage` owns `GridCellStorage` and `SortedGridParticle
 
 Use `build(spheres, minimumBoundary, maximumBoundary)` or `build(particles, geometries, minimumBoundary, maximumBoundary)` for an adaptive grid. Sphere diameters come from their radii and level-set diameters from shared geometry bounding radii. The finite-mass diameter ratio selects one band up to 4, two up to 16 and three above 16. The band thresholds assign particles to levels. After assignment, each populated level uses its own maximum particle diameter to size the cells. Infinite-mass particles occupy a separate final level. Each level preserves the original particle order during assignment and reserves one sparse cell row per particle. Each level can address up to 2^48 logical cells.
 
-Call `launchUpdateParticleGridCellMapping(grid, particles)` after `build()` and after particle motion. It hashes current host positions within each initialized level, sorts by cell hash and original particle index, and updates the half-open sorted-row range for each occupied cell. The domain, cell dimensions and particle-to-level assignment come from `build()`. Initialize the layout again when the domain, particle sizes, mobility, geometry bounds or population membership change. CPU queries read the last CPU mapping update. Within each sparse level, occupied cells precede unused rows with hash `-1`.
+For direct grid searches, call `launchUpdateParticleGridCellMapping(grid, particles)` after `build()` and after particle motion. With a positive sphere-pair skin, the sphere candidate rebuild updates the grid mapping. It hashes current host positions within each initialized level, sorts by cell hash and original particle index, and updates the half-open sorted-row range for each occupied cell. The domain, cell dimensions and particle-to-level assignment come from `build()`. Initialize the layout again when the domain, particle sizes, mobility, geometry bounds or population membership change. CPU queries read the last CPU mapping update. Within each sparse level, occupied cells precede unused rows with hash `-1`.
 
 For GPU execution, upload the initialized grid and particles on the owning GPU, then call `launchUpdateParticleGridCellMapping(grid, particles, stream)`. After motion, repeat the mapping update with current device positions. The GPU stably sorts by cell hash within each level, starting from the original particle index order saved by `build()`. CPU and GPU therefore use the same original-index order for ties on every update. The GPU writes the cell ranges and sorted particle rows on the supplied stream. For sparse levels it also publishes each occupied range end. Acquire a fresh `readOnlyDevice()` view for contact search. Update the mapping on the CPU if host queries are needed. A new `build()` or a CPU mapping update invalidates the device tables in their storages. `upload(stream)` copies the current host mapping and publishes the occupied ends of those host rows for GPU use.
 
@@ -319,6 +319,31 @@ All three searches skip pairs of fixed bodies. On the CPU, OpenMP workers search
 On the supplied CUDA stream, each search enqueues counting and the inclusive scan, waits for the final offset read to reserve enough device rows, and fills the active prefix. The level-set search does this for both particle candidates and node contacts. Its count pass completes both area sums for each pair before the fill pass computes the nodal effective masses.
 
 The returned count is the active length. Contact writes are ordered on the same stream. Each reused row starts with zero forces and energies. A matching history restores the spring deformations using the owner range and slave index. Use the returned count as the valid contact length for assembly and output. The next load evaluation captures the updated springs from this active prefix before replacing the contact ranges.
+
+### Verlet candidate caches
+
+A positive sphere-pair skin lets `SphereSphereVerletStorage` retain the
+sorted candidate spheres and their build positions. The sphere grid is
+updated when the candidate table is built again. Each search evaluates the
+current positions and restores contact history using the ordered pair.
+The direct path uses a zero skin.
+
+Level-set pairs can reuse particle candidates and master surface-node
+candidates in separate tables. The solver checks reference positions and
+orientations before reusing them. A rebuilt particle table invalidates the
+surface-node table. The candidate tables bound the search. Contact
+positions, normals, overlaps and loads use the current poses.
+
+An optional local-axis envelope lets an infinite-mass level-set wall rotate
+about the configured axis while its conservative bounds remain valid.
+Wall translation or axis tilt still changes those bounds. A separate
+sphere-center envelope uses the largest configured sphere radius to reject
+sphere–wall queries before exact SDF sampling.
+
+The solver recreates the caches at initialization, including after a
+checkpoint load. Geometry records preserve a selected envelope axis in the
+optional `verlet_envelope_axis` checkpoint field.
+[Configuration](doc/Configuration.md#contact-search-caches)
 
 ### Execution preconditions
 
@@ -419,7 +444,7 @@ Use the [Configuration API](doc/Configuration.md) for input fields, units and ro
 
 The [bonded cantilever case](validation/bondCantilever/README.md) compares beam deflection with a reference solution. The [external comparison report](validation/externalComparison/report/README.md) lists observables and errors for FunDEMGamma, LAMMPS and PFC cases.
 
-The [sphere-pair benchmark](doc/Performance.md) records development timings
+The [sphere-pair benchmark](doc/Performance.md) records timings
 for candidate caching, separates search from whole-step time, and checks
 the final contact pairs.
 

@@ -23,6 +23,7 @@
 #endif
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <limits>
 #include <stdexcept>
@@ -33,6 +34,7 @@ namespace fundem
     namespace
     {
         constexpr const char* k_axisNames[] = {"X", "Y", "Z"};
+        constexpr Real k_levelSetParticleVerletDiameterFraction = 0.05;
 
 #if defined(FUNDEMGAMMA_SOLVER_HAS_HDF5)
         constexpr const char* k_fastStartFileName = "restart.fstart";
@@ -44,8 +46,8 @@ namespace fundem
         }
 #endif
 
-        /// Bounds the reach of all eligible periodic pairs using the existing grid-level radii [m].
-        Real computeMaximumPeriodicPairSearchReach(
+        /// Bounds the unbuffered reach of all eligible pairs using the existing grid-level radii [m].
+        Real computeMaximumPairSearchReach(
             const SpatialGridStorage& masterGrid, const SpatialGridStorage& slaveGrid)
         {
             const bool samePopulation = &masterGrid == &slaveGrid;
@@ -338,6 +340,40 @@ namespace fundem
         timeStep_ = timeStep;
     }
 
+    void DEMSolver::setSphereSphereVerletSkin(Real skin)
+    {
+        if (state_ != DEMSolverState::Configurating)
+        {
+            throw std::logic_error("DEMSolver settings are locked until finalize().");
+        }
+        if (!isFiniteNonnegative(skin))
+        {
+            throw std::invalid_argument("The sphere-sphere Verlet skin must be nonnegative and finite.");
+        }
+        sphereSphereVerletSkin_ = skin;
+        sphereSphereVerletNeighbors_.invalidateNeighbors();
+    }
+
+    void DEMSolver::setLevelSetParticleVerletSkin(Real particleSkin, Real surfaceNodeSkin)
+    {
+        if (state_ != DEMSolverState::Configurating)
+        {
+            throw std::logic_error("DEMSolver settings are locked until finalize().");
+        }
+        if (!isFiniteNonnegative(particleSkin) || !isFiniteNonnegative(surfaceNodeSkin))
+        {
+            throw std::invalid_argument("LevelSetParticle Verlet skins must be nonnegative and finite.");
+        }
+        if (particleSkin == 0 && surfaceNodeSkin > 0)
+        {
+            throw std::invalid_argument("A LevelSetParticle surface-node skin requires a positive particle skin.");
+        }
+        levelSetParticleNeighborSkin_ = particleSkin;
+        levelSetParticleSurfaceNodeNeighborSkin_ = surfaceNodeSkin;
+        hasExplicitLevelSetParticleVerletSkin_ = true;
+        levelSetLevelSetInteractions_.invalidateParticleNeighborCache();
+    }
+
     void DEMSolver::setGravity(const Vec3& gravity)
     {
         if (state_ != DEMSolverState::Configurating)
@@ -386,22 +422,24 @@ namespace fundem
         animationOutputFields_ = AnimationOutputFields{extraFields};
     }
 
-    void DEMSolver::validateSphereRadiiAgainstLevelSetGridBoundaries() const
+    Real DEMSolver::computeMaximumSphereRadius() const
     {
-        const std::size_t sphereCount = spheres_.size();
-        const std::size_t geometryCount = geometries_.size();
-        if (sphereCount == 0 || geometryCount == 0)
+        Real maximumSphereRadius = 0;
+        for (std::size_t sphereIndex = 0; sphereIndex < spheres_.size(); ++sphereIndex)
+        {
+            maximumSphereRadius = std::max(maximumSphereRadius, spheres_.host(sphereIndex).radius());
+        }
+        return maximumSphereRadius;
+    }
+
+    void DEMSolver::validateSphereRadiiAgainstLevelSetGridBoundaries(Real maximumSphereRadius) const
+    {
+        if (maximumSphereRadius == 0)
         {
             return;
         }
 
-        Real maximumSphereRadius = 0;
-        for (std::size_t sphereIndex = 0; sphereIndex < sphereCount; ++sphereIndex)
-        {
-            maximumSphereRadius = std::max(maximumSphereRadius, spheres_.host(sphereIndex).radius());
-        }
-
-        for (std::size_t geometryIndex = 0; geometryIndex < geometryCount; ++geometryIndex)
+        for (std::size_t geometryIndex = 0; geometryIndex < geometries_.size(); ++geometryIndex)
         {
             const auto& counts = geometries_.geometry(geometryIndex).gridNodeCountsPerAxis();
             const auto* signedDistances = geometries_.signedDistanceData(geometryIndex);
@@ -469,17 +507,115 @@ namespace fundem
         }
     }
 
-    void DEMSolver::validatePeriodicContactSearchReach() const
+    void DEMSolver::initializeLevelSetParticleVerletSkin(Real levelSetParticlePairSearchReach)
+    {
+        if (hasExplicitLevelSetParticleVerletSkin_)
+        {
+            return;
+        }
+
+        levelSetParticleNeighborSkin_ = 0;
+        levelSetParticleSurfaceNodeNeighborSkin_ = 0;
+        if (levelSetParticlePairSearchReach == 0)
+        {
+            return;
+        }
+
+        const Real infinity = std::numeric_limits<Real>::infinity();
+        Real minimumSolidVolume = infinity;
+        Real minimumFallbackRadius = infinity;
+        Real firstContactOwnerRadius = infinity;
+        std::size_t firstContactOwnerIndex = levelSetParticles_.size();
+        for (std::size_t particleIndex = 0; particleIndex < levelSetParticles_.size(); ++particleIndex)
+        {
+            const auto& particle = levelSetParticles_.host(particleIndex);
+            if (particle.inverseMass() == 0)
+            {
+                continue;
+            }
+
+            const auto& geometry = geometries_.geometry(particle.geometryIndex());
+            const Real volume = geometry.volume();
+            const Real radius = geometry.boundingRadius();
+            if (volume > 0)
+            {
+                minimumSolidVolume = std::min(minimumSolidVolume, volume);
+            }
+            else
+            {
+                minimumFallbackRadius = std::min(minimumFallbackRadius, radius);
+            }
+
+            if (radius < firstContactOwnerRadius)
+            {
+                firstContactOwnerRadius = radius;
+                firstContactOwnerIndex = particleIndex;
+            }
+        }
+
+        // The positive constant pi gives the diameter of a sphere with the same volume.
+        const Real minimumParticleDiameter =
+            std::min(std::cbrt(minimumSolidVolume) * std::cbrt(6 / k_pi), 2 * minimumFallbackRadius);
+        Real particleSkin = k_levelSetParticleVerletDiameterFraction * minimumParticleDiameter;
+        for (std::size_t axis = 0; axis < Vec3::size(); ++axis)
+        {
+            if (!periodicAxes_[axis])
+            {
+                continue;
+            }
+
+            const Real halfPeriod = 0.5 * (maximumBoundary_[axis] - minimumBoundary_[axis]);
+            if (levelSetParticlePairSearchReach + particleSkin >= halfPeriod)
+            {
+                const Real maximumReach = std::nextafter(halfPeriod, Real{0});
+                particleSkin = std::max(Real{0}, maximumReach - levelSetParticlePairSearchReach);
+                // Recheck the same rounded sum used by the periodic reach validation.
+                if (levelSetParticlePairSearchReach + particleSkin >= halfPeriod)
+                {
+                    particleSkin = 0;
+                }
+            }
+        }
+        if (particleSkin == 0)
+        {
+            return;
+        }
+
+        // The smallest mobile owner (first by index on a tie) is the only particle that
+        // cannot be a query target. Its geometry can still be shared by other particles.
+        Real minimumGridSpacing = infinity;
+        for (std::size_t particleIndex = 0; particleIndex < levelSetParticles_.size(); ++particleIndex)
+        {
+            if (particleIndex != firstContactOwnerIndex)
+            {
+                const auto& particle = levelSetParticles_.host(particleIndex);
+                minimumGridSpacing = std::min(minimumGridSpacing, geometries_.geometry(particle.geometryIndex()).gridSpacing());
+            }
+        }
+
+        levelSetParticleNeighborSkin_ = particleSkin;
+        levelSetParticleSurfaceNodeNeighborSkin_ = 0.5 * std::min(particleSkin, minimumGridSpacing);
+    }
+
+    void DEMSolver::validatePeriodicContactSearchReach(Real levelSetParticlePairSearchReach) const
     {
         if (!hasPeriodicAxes(periodicAxes_))
         {
             return;
         }
         const Vec3 periodLengths = maximumBoundary_ - minimumBoundary_;
+        // The cached particle and surface-node searches use their own reference images.
+        const Real levelSetParticleVerletSearchReach = levelSetParticlePairSearchReach > 0
+            ? levelSetParticlePairSearchReach +
+                std::max(levelSetParticleNeighborSkin_, levelSetParticleSurfaceNodeNeighborSkin_)
+            : 0;
+        const Real spherePairSearchReach = computeMaximumPairSearchReach(sphereSpatialGrid_, sphereSpatialGrid_);
+        const Real sphereVerletSearchReach = spherePairSearchReach > 0
+            ? spherePairSearchReach + sphereSphereVerletSkin_ : 0;
         const Real maximumContactSearchReach = std::max({
-            computeMaximumPeriodicPairSearchReach(sphereSpatialGrid_, sphereSpatialGrid_),
-            computeMaximumPeriodicPairSearchReach(sphereSpatialGrid_, levelSetParticleSpatialGrid_),
-            computeMaximumPeriodicPairSearchReach(levelSetParticleSpatialGrid_, levelSetParticleSpatialGrid_)});
+            sphereVerletSearchReach,
+            computeMaximumPairSearchReach(sphereSpatialGrid_, levelSetParticleSpatialGrid_),
+            levelSetParticleVerletSearchReach});
         for (std::size_t axis = 0; axis < Vec3::size(); ++axis)
         {
             if (periodicAxes_[axis] && maximumContactSearchReach >= 0.5 * periodLengths[axis])
@@ -502,14 +638,20 @@ namespace fundem
 
         try
         {
-            validateSphereRadiiAgainstLevelSetGridBoundaries();
+            const Real maximumSphereRadius = geometries_.size() == 0 ? 0 : computeMaximumSphereRadius();
+            validateSphereRadiiAgainstLevelSetGridBoundaries(maximumSphereRadius);
+            geometries_.buildSphereContactEnvelopes(maximumSphereRadius);
             validatePeriodicDomainLengths();
             linearContactMaterials_.ensureParticleMaterialCount(particleMaterials_.size());
             levelSetContactMaterials_.ensureParticleMaterialCount(particleMaterials_.size());
             sphereSpatialGrid_.build(spheres_, minimumBoundary_, maximumBoundary_);
             levelSetParticleSpatialGrid_.build(levelSetParticles_, geometries_, minimumBoundary_, maximumBoundary_);
-            validatePeriodicContactSearchReach();
+            const Real levelSetParticlePairSearchReach =
+                computeMaximumPairSearchReach(levelSetParticleSpatialGrid_, levelSetParticleSpatialGrid_);
+            initializeLevelSetParticleVerletSkin(levelSetParticlePairSearchReach);
+            validatePeriodicContactSearchReach(levelSetParticlePairSearchReach);
             sphereSphereInteractions_.build(spheres_);
+            sphereSphereVerletNeighbors_.reset(sphereSphereVerletSkin_ > 0 ? spheres_.size() : 0);
             sphereLevelSetInteractions_.build(spheres_);
             levelSetLevelSetInteractions_.build(levelSetParticles_, geometries_);
 
@@ -528,6 +670,10 @@ namespace fundem
                 levelSetParticles_.upload(stream);
                 sphereSpatialGrid_.upload(stream);
                 sphereSphereInteractions_.upload(stream);
+                if (sphereSphereVerletSkin_ > 0)
+                {
+                    sphereSphereVerletNeighbors_.upload(stream);
+                }
                 sphereLevelSetInteractions_.upload(stream);
                 levelSetContactMaterials_.upload(stream);
                 levelSetParticleSpatialGrid_.upload(stream);
@@ -542,6 +688,10 @@ namespace fundem
                 levelSetParticles_.upload(stream);
                 sphereSpatialGrid_.upload(stream);
                 sphereSphereInteractions_.upload(stream);
+                if (sphereSphereVerletSkin_ > 0)
+                {
+                    sphereSphereVerletNeighbors_.upload(stream);
+                }
                 sphereLevelSetInteractions_.upload(stream);
                 break;
             }
@@ -775,6 +925,7 @@ namespace fundem
                 cudaStreamSynchronize(stream);
             }
 #endif
+            levelSetLevelSetInteractions_.invalidateParticleNeighborCache();
             stepIndex_ = previousStep;
             time_ = previousTime;
             throw;

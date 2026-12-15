@@ -22,21 +22,31 @@ namespace fundem
         const Vec3 domainLength = maximumBoundary_ - minimumBoundary_;
         if (hasPeriodicAxes(periodicAxes_))
         {
-            launchUpdateParticleGridCellMapping(sphereSpatialGrid_, spheres_, domainLength, periodicAxes_);
+            if (sphereSphereVerletSkin_ == 0)
+            {
+                launchUpdateParticleGridCellMapping(sphereSpatialGrid_, spheres_, domainLength, periodicAxes_);
+            }
             launchUpdateParticleGridCellMapping(
                 levelSetParticleSpatialGrid_, levelSetParticles_, domainLength, periodicAxes_);
         }
         else
         {
-            launchUpdateParticleGridCellMapping(sphereSpatialGrid_, spheres_);
+            if (sphereSphereVerletSkin_ == 0)
+            {
+                launchUpdateParticleGridCellMapping(sphereSpatialGrid_, spheres_);
+            }
             launchUpdateParticleGridCellMapping(levelSetParticleSpatialGrid_, levelSetParticles_);
         }
     }
 
     void DEMSolver::updateParticleLoadsCpu(Real historyTimeStep)
     {
+        const bool hasSphereLevelSetPairs = spheres_.size() != 0 && levelSetParticles_.size() != 0;
         sphereSphereInteractions_.captureContactHistory();
-        sphereLevelSetInteractions_.captureContactHistory();
+        if (hasSphereLevelSetPairs)
+        {
+            sphereLevelSetInteractions_.captureContactHistory();
+        }
         levelSetLevelSetInteractions_.captureContactHistory();
 
         const bool usesPeriodicBoundary = hasPeriodicAxes(periodicAxes_);
@@ -44,42 +54,45 @@ namespace fundem
         launchClearParticleLoads(spheres_);
         launchClearParticleLoads(levelSetParticles_);
 
+        launchSearchSphereSphereContacts(
+            sphereSphereInteractions_, sphereSphereVerletNeighbors_, sphereSpatialGrid_, spheres_,
+            domainLength, periodicAxes_, sphereSphereVerletSkin_);
         if (usesPeriodicBoundary)
         {
-            launchSearchSphereSphereContacts(
-                sphereSphereInteractions_, spheres_, sphereSpatialGrid_, domainLength, periodicAxes_);
             launchAssembleInteractionForces(
                 spheres_, sphereSphereInteractions_, particleMaterials_, linearContactMaterials_, bondMaterials_,
                 minimumBoundary_, domainLength, periodicAxes_, historyTimeStep);
 
-            launchSearchSphereLevelSetContacts(
-                sphereLevelSetInteractions_, spheres_, levelSetParticles_, geometries_, levelSetParticleSpatialGrid_,
-                domainLength, periodicAxes_);
-            launchAssembleInteractionForces(
-                spheres_, levelSetParticles_, sphereLevelSetInteractions_, particleMaterials_, linearContactMaterials_,
-                bondMaterials_, minimumBoundary_, domainLength, periodicAxes_, historyTimeStep);
+            if (hasSphereLevelSetPairs)
+            {
+                launchSearchSphereLevelSetContacts(
+                    sphereLevelSetInteractions_, spheres_, levelSetParticles_, geometries_, levelSetParticleSpatialGrid_,
+                    domainLength, periodicAxes_);
+                launchAssembleInteractionForces(
+                    spheres_, levelSetParticles_, sphereLevelSetInteractions_, particleMaterials_, linearContactMaterials_,
+                    bondMaterials_, minimumBoundary_, domainLength, periodicAxes_, historyTimeStep);
+            }
 
-            launchSearchLevelSetLevelSetContacts(
-                levelSetLevelSetInteractions_, levelSetParticles_, geometries_, levelSetParticleSpatialGrid_,
-                domainLength, periodicAxes_);
+            launchSearchLevelSetParticleContactsCpu(domainLength);
             launchAssembleInteractionForces(
                 levelSetParticles_, levelSetLevelSetInteractions_, levelSetContactMaterials_, bondMaterials_,
                 minimumBoundary_, domainLength, periodicAxes_, historyTimeStep);
         }
         else
         {
-            launchSearchSphereSphereContacts(sphereSphereInteractions_, spheres_, sphereSpatialGrid_);
             launchAssembleInteractionForces(spheres_, sphereSphereInteractions_, particleMaterials_,
                                             linearContactMaterials_, bondMaterials_, historyTimeStep);
 
-            launchSearchSphereLevelSetContacts(sphereLevelSetInteractions_, spheres_, levelSetParticles_,
-                                               geometries_, levelSetParticleSpatialGrid_);
-            launchAssembleInteractionForces(spheres_, levelSetParticles_, sphereLevelSetInteractions_,
-                                            particleMaterials_, linearContactMaterials_, bondMaterials_,
-                                            historyTimeStep);
+            if (hasSphereLevelSetPairs)
+            {
+                launchSearchSphereLevelSetContacts(
+                    sphereLevelSetInteractions_, spheres_, levelSetParticles_, geometries_, levelSetParticleSpatialGrid_);
+                launchAssembleInteractionForces(
+                    spheres_, levelSetParticles_, sphereLevelSetInteractions_, particleMaterials_, linearContactMaterials_,
+                    bondMaterials_, historyTimeStep);
+            }
 
-            launchSearchLevelSetLevelSetContacts(
-                levelSetLevelSetInteractions_, levelSetParticles_, geometries_, levelSetParticleSpatialGrid_);
+            launchSearchLevelSetParticleContactsCpu(domainLength);
             launchAssembleInteractionForces(
                 levelSetParticles_, levelSetLevelSetInteractions_, levelSetContactMaterials_,
                 bondMaterials_, historyTimeStep);
@@ -95,6 +108,27 @@ namespace fundem
             sphereStates, levelSetStates, sphereSphereInteractions_,
             sphereLevelSetInteractions_, levelSetLevelSetInteractions_, stepIndex_);
         applyCouplingCpu(sphereStates, levelSetStates);
+    }
+
+    void DEMSolver::launchSearchLevelSetParticleContactsCpu(const Vec3& domainLength)
+    {
+        if (levelSetParticleNeighborSkin_ > 0)
+        {
+            launchSearchLevelSetParticleVerletContacts(
+                levelSetLevelSetInteractions_, levelSetParticles_, geometries_, levelSetParticleSpatialGrid_,
+                domainLength, periodicAxes_, levelSetParticleNeighborSkin_, levelSetParticleSurfaceNodeNeighborSkin_);
+        }
+        else if (hasPeriodicAxes(periodicAxes_))
+        {
+            launchSearchLevelSetLevelSetContacts(
+                levelSetLevelSetInteractions_, levelSetParticles_, geometries_, levelSetParticleSpatialGrid_,
+                domainLength, periodicAxes_);
+        }
+        else
+        {
+            launchSearchLevelSetLevelSetContacts(
+                levelSetLevelSetInteractions_, levelSetParticles_, geometries_, levelSetParticleSpatialGrid_);
+        }
     }
 
     void DEMSolver::launchIntegrateVelocitiesCpu(Real timeStep)

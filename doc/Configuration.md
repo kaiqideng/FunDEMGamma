@@ -28,11 +28,42 @@ See the [Ubuntu and WSL quick start](QuickStart-Ubuntu-WSL.md) for a complete mi
 | `setPeriodicAxes(bool periodicX, bool periodicY, bool periodicZ)` | | Enable periodic images per axis. All three axes default to off. |
 | `setGravity(const Vec3& gravity)` | `gravity()` | Set gravity [m/s²]. The default is `(0, 0, −9.81)`. |
 | `setTimeStep(Real timeStep)` | `timeStep()` | Set a positive finite DEM time step [s]. The default is `1e-6` s. |
+| `setSphereSphereVerletSkin(Real skin)` | | Set the sphere-pair candidate skin [m]. The default of zero uses the direct search. A positive skin lets the solver reuse the candidate table and sphere grid until a sphere center has moved half the skin. The skin must satisfy the periodic search reach check. |
+| `setLevelSetParticleVerletSkin(Real particleSkin, Real surfaceNodeSkin)` | | Override the automatic LevelSetParticle Verlet buffers with finite nonnegative particle-pair and surface-node distances [m]. Pass `(0, 0)` to disable both caches. A positive particle buffer with a zero node buffer enables pair caching alone. A positive node buffer requires a positive particle buffer. Explicit values must satisfy the periodic search reach check. |
 | `addSteps(std::size_t stepCount)` | `stepIndex()`, `totalSteps()`, `time()` | Set the stopping step to the current step plus `stepCount`. A second call recomputes the stopping step from the current step. |
 | `setOutputDirectory(const std::string& directory)` | `outputDirectory()` | Set the fast-start and animation output root. The default is `output/`. |
 | `loadFastStart(const std::filesystem::path& path)` | `stepIndex()`, `time()`, `timeStep()` | With HDF5, restore the saved model, state and time step into a fresh solver. The new run starts at step and time zero. Set execution and output options, then schedule steps with `addSteps()`. |
 | `setAnimationOutputIntervalSteps(std::size_t intervalSteps)` | `animationOutputIntervalSteps()` | Set the interval between animation frames in positive steps. |
 | `setAnimationOutputFields(const AnimationOutputFields& extraFields)` | | Replace the selection of optional animation columns. |
+
+### Contact search caches
+
+Set the cache controls while configuring the solver. Sphere–sphere caching is
+opt-in. The benchmark uses a 0.5 mm skin for 5 mm spheres.
+[Sphere-pair benchmark](Performance.md#sphere-pair-cache-benchmark)
+
+When `setLevelSetParticleVerletSkin()` is omitted, the solver sizes both
+level-set buffers at each initialization. The particle buffer is 5% of the
+smallest mobile level-set particle's equivalent-sphere diameter. A geometry
+without solid volume uses twice its surface-node bounding radius. The node
+buffer is half the smaller of the effective particle buffer and the smallest
+SDF grid spacing among possible query targets, including fixed walls. The
+solver shortens automatic buffers as needed to keep the search reach below
+half of each enabled period. Cases without an eligible level-set pair use
+zero buffers in automatic mode.
+
+Set `GeometryInput::setVerletEnvelopeAxis(LevelSetVerletEnvelopeAxis::X)`
+before adding a rotating wall geometry to select a conservative search envelope
+around its local X axis through the geometry origin. The Y and Z axes are
+available as well. The default is `LevelSetVerletEnvelopeAxis::None`.
+Verlet search uses the envelope for infinite-mass LevelSetParticle walls.
+Translation and axis tilt still consume the buffer. Every contact uses the
+current wall pose, original signed-distance field and wall velocity.
+Fast-start files save the selected axis and rebuild the envelope from the grid.
+When spheres are present, the same axis also defines a separate sphere-center
+search envelope up to the largest configured sphere radius.
+The solver builds its candidate caches from the current model at initialization,
+including after a checkpoint load. Configure the skin for each new solver.
 
 Before a run with periodic boundaries, size each periodic domain axis so
 that the maximum contact-search reach is strictly less than half its length.

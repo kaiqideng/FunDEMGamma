@@ -47,6 +47,7 @@ namespace fundem
             throw std::invalid_argument("Level-set node history range values differ between host and device.");
         }
 
+        invalidateParticleNeighborCache();
         nodeContactRanges_.upload(stream);
         contacts_.upload(stream);
         contactHistoryRanges_.upload(stream);
@@ -209,6 +210,70 @@ namespace fundem
         return particleNeighbors_;
     }
 
+    LevelSetParticleVerletReferencePoseStorage& LevelSetInteractionStorage::particleNeighborReferencePoses() noexcept
+    {
+        return particleNeighborReferencePoses_;
+    }
+
+    const LevelSetParticleVerletReferencePoseStorage&
+    LevelSetInteractionStorage::particleNeighborReferencePoses() const noexcept
+    {
+        return particleNeighborReferencePoses_;
+    }
+
+    LevelSetParticleVerletReferencePoseStorage& LevelSetInteractionStorage::surfaceNodeNeighborReferencePoses() noexcept
+    {
+        return surfaceNodeNeighborReferencePoses_;
+    }
+
+    const LevelSetParticleVerletReferencePoseStorage&
+    LevelSetInteractionStorage::surfaceNodeNeighborReferencePoses() const noexcept
+    {
+        return surfaceNodeNeighborReferencePoses_;
+    }
+
+    LevelSetParticleSurfaceNodeNeighborStorage& LevelSetInteractionStorage::surfaceNodeNeighbors() noexcept
+    {
+        return surfaceNodeNeighbors_;
+    }
+
+    const LevelSetParticleSurfaceNodeNeighborStorage& LevelSetInteractionStorage::surfaceNodeNeighbors() const noexcept
+    {
+        return surfaceNodeNeighbors_;
+    }
+
+    bool LevelSetInteractionStorage::hasValidParticleNeighborCache() const noexcept
+    {
+        return particleNeighborCacheValid_;
+    }
+
+    bool LevelSetInteractionStorage::hasValidSurfaceNodeNeighborCache() const noexcept
+    {
+        return surfaceNodeNeighborCacheValid_;
+    }
+
+    void LevelSetInteractionStorage::markParticleNeighborCacheValid() noexcept
+    {
+        particleNeighborCacheValid_ = true;
+        invalidateSurfaceNodeNeighborCache();
+    }
+
+    void LevelSetInteractionStorage::markSurfaceNodeNeighborCacheValid() noexcept
+    {
+        surfaceNodeNeighborCacheValid_ = true;
+    }
+
+    void LevelSetInteractionStorage::invalidateParticleNeighborCache() noexcept
+    {
+        particleNeighborCacheValid_ = false;
+        invalidateSurfaceNodeNeighborCache();
+    }
+
+    void LevelSetInteractionStorage::invalidateSurfaceNodeNeighborCache() noexcept
+    {
+        surfaceNodeNeighborCacheValid_ = false;
+    }
+
     const std::vector<int>& LevelSetInteractionStorage::globalSurfaceNodeOffsetsByLevelSetParticle() const noexcept
     {
         return globalSurfaceNodeOffsetsByLevelSetParticle_;
@@ -276,6 +341,7 @@ namespace fundem
         particleNeighborRanges_.reserveHost(particleCount);
         nodeContactRanges_.reserveHost(globalNodeCount);
         contactHistoryRanges_.reserveHost(globalNodeCount);
+        invalidateParticleNeighborCache();
         particleNeighborRanges_.resizeHost(particleCount);
         const std::size_t previousContactRangeCount = nodeContactRanges_.size();
         nodeContactRanges_.resizeHost(globalNodeCount);

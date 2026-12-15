@@ -89,9 +89,6 @@ namespace fundem
 
     private:
 #if FUNDEMGAMMA_HAS_CUDA
-        /// Reads only the final scanned offset, leaving both the contact buffer and host ranges untouched.
-        int readContactCountDevice(cudaStream_t stream) const;
-
         int contactCountDevice_{0}; ///< Active contact count of the current device ranges.
 #endif
 

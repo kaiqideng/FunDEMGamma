@@ -1,6 +1,7 @@
 /// @file GeometryInput.h
 #pragma once
 
+#include "geometry/types/LevelSetVerletEnvelope.h"
 #include "geometry/types/SignedDistance.h"
 #include "geometry/types/SurfaceNode.h"
 #include "geometry/types/SurfaceTriangle.h"
@@ -24,6 +25,8 @@ namespace fundem
         const FixedArray<int, 3>& gridNodeCountsPerAxis() const noexcept;
         /// Returns the physical spacing between adjacent grid nodes [m].
         Real gridSpacing() const noexcept;
+        /// Returns the requested geometry-local axis for the swept search envelope.
+        LevelSetVerletEnvelopeAxis verletEnvelopeAxis() const noexcept;
         /// Returns the solid volume used to compute particle mass [m³].
         Real volume() const noexcept;
         /// Returns the body-frame centroidal inertia tensor per unit density [m⁵].
@@ -40,6 +43,9 @@ namespace fundem
         /// @param gridNodeCountsPerAxis Number of grid nodes along x, y and z.
         /// @param gridSpacing Physical distance between adjacent nodes [m].
         void setGrid(const Vec3& gridOrigin, const FixedArray<int, 3>& gridNodeCountsPerAxis, Real gridSpacing) noexcept;
+
+        /// Requests a swept search envelope through the geometry's origin, or disables it with None.
+        void setVerletEnvelopeAxis(LevelSetVerletEnvelopeAxis axis) noexcept;
 
         /// Sets the solid volume used to compute mass.
         /// @param volume Solid volume [m³].
@@ -59,6 +65,7 @@ namespace fundem
         Vec3 gridOrigin_{};                               ///< Local position of the first grid node [m].
         FixedArray<int, 3> gridNodeCountsPerAxis_{};       ///< Node counts along x, y and z.
         Real gridSpacing_{};                              ///< Uniform grid spacing [m].
+        LevelSetVerletEnvelopeAxis verletEnvelopeAxis_{LevelSetVerletEnvelopeAxis::None}; ///< Swept search axis.
         Real volume_{};                                   ///< Solid volume [m³].
         Mat3 unitDensityInertiaTensor_{};                 ///< Centroidal inertia per unit density [m⁵].
         std::vector<SignedDistance> signedDistances_{};   ///< One signed distance per grid node.

@@ -1,7 +1,9 @@
 /// @file contactSearch.cpp
 #include "contactSearch.h"
 
+#include "execution/cpu/updateParticleGridCellMapping.h"
 #include "execution/sharedCore/contactDetection.h"
+#include "execution/sharedCore/levelSetParticleVerlet.h"
 #include "execution/sharedCore/periodicBoundary.h"
 #include "execution/sharedCore/periodicGridSearch.h"
 #include "interaction/types/LevelSetContactCandidate.h"
@@ -244,6 +246,7 @@ namespace fundem
         /// @param slaveGeometry Slave field metadata.
         /// @param getSignedDistanceSamples Accesses the field after the cell has been located.
         /// @param queryRadius Broad-phase radius of the sphere or zero for a node query [m].
+        /// @param useSphereContactEnvelope True for a sphere query against an infinite-mass slave.
         /// @return True when a cell is found. Both outputs remain unchanged on a miss.
         template <class t_getSignedDistanceSamples>
         bool sampleSlaveLevelSetCell(
@@ -254,8 +257,13 @@ namespace fundem
             const Quaternion& slaveOrientation,
             const LevelSetGeometry& slaveGeometry,
             const t_getSignedDistanceSamples& getSignedDistanceSamples,
-            Real queryRadius)
+            Real queryRadius,
+            bool useSphereContactEnvelope = false)
         {
+            const auto envelopeAxis = useSphereContactEnvelope
+                ? slaveGeometry.verletEnvelopeAxis() : LevelSetVerletEnvelopeAxis::None;
+            const auto* envelopeBounds = envelopeAxis != LevelSetVerletEnvelopeAxis::None
+                ? &slaveGeometry.sphereContactEnvelopeBounds() : nullptr;
             int cornerNodeIndices[8];
             if (!findLevelSetContactCell(
                 cornerNodeIndices, cellFraction,
@@ -263,7 +271,7 @@ namespace fundem
                 slavePosition, slaveOrientation,
                 slaveGeometry.gridOrigin(), slaveGeometry.gridNodeCountsPerAxis(),
                 slaveGeometry.gridSpacing(), slaveGeometry.inverseGridSpacing(),
-                queryRadius, slaveGeometry.searchBoundingRadius()))
+                queryRadius, slaveGeometry.searchBoundingRadius(), envelopeBounds, envelopeAxis))
             {
                 return false;
             }
@@ -376,6 +384,63 @@ namespace fundem
             }
         }
 
+        /// Visits each grid candidate owned by a mobile master using the physical pair ordering.
+        /// @tparam t_visitCandidate Callable receiving the owned slave index, sphere and position.
+        template <class t_visitCandidate>
+        void visitOwnedSphereCandidates(
+            const SphereStorage& spheres,
+            const SpatialGridStorage& sphereGrid,
+            const Sphere& masterSphere,
+            const std::array<int, SpatialGridStorage::k_maximumGridLevelCount>& cellRowEndsByGridLevel,
+            const t_visitCandidate& visitCandidate,
+            int masterParticleIndex,
+            Real searchRadius,
+            const Vec3* domainLength,
+            const FixedArray<bool, 3>* periodicAxes)
+        {
+            if (masterSphere.inverseMass() == 0)
+            {
+                return;
+            }
+            const int masterGridLevelIndex = findParticleSearchGridLevel(sphereGrid, masterSphere.radius());
+            visitContactCandidates(
+                sphereGrid, spheres, masterSphere.position(), cellRowEndsByGridLevel,
+                [&](int slaveParticleIndex, const Sphere& slaveSphere, const Vec3& slavePosition)
+                {
+                    if (isContactPairOwner(
+                            masterParticleIndex, slaveParticleIndex, masterSphere.radius(),
+                            slaveSphere.radius(), slaveSphere.inverseMass()))
+                    {
+                        visitCandidate(slaveParticleIndex, slaveSphere, slavePosition);
+                    }
+                },
+                searchRadius, masterGridLevelIndex, domainLength, periodicAxes);
+        }
+
+        /// Evaluates one sphere pair at the supplied image and appends an active contact.
+        /// @param[in,out] blockContacts Contact rows already collected by the search block.
+        void appendDetectedSphereSphereContact(
+            std::vector<SphereRelatedContact>& blockContacts,
+            const SphereRelatedInteractionStorage& interactions,
+            const Sphere& masterSphere,
+            const Sphere& slaveSphere,
+            const Vec3& slavePosition,
+            int masterParticleIndex,
+            int slaveParticleIndex)
+        {
+            Vec3 contactPoint, contactNormal;
+            Real overlap, effectiveRadius;
+            if (detectSphereSphereContact(
+                contactPoint, contactNormal, overlap, effectiveRadius,
+                masterSphere.position(), slavePosition, masterSphere.radius(), slaveSphere.radius()))
+            {
+                appendSphereRelatedContact(
+                    blockContacts, interactions, contactPoint, contactNormal,
+                    masterParticleIndex, slaveParticleIndex, overlap, effectiveRadius,
+                    computeEffectiveMass(masterSphere.inverseMass(), slaveSphere.inverseMass()));
+            }
+        }
+
         /// Searches the nearby cells for contacts owned by one master sphere.
         /// @param[in,out] blockContacts Contact rows to which the master sphere results are appended.
         void findSphereSphereContacts(
@@ -389,38 +454,125 @@ namespace fundem
             const FixedArray<bool, 3>* periodicAxes = nullptr)
         {
             const auto& masterSphere = spheres.host(masterParticleIndex);
-            if (masterSphere.inverseMass() == 0)
-            {
-                return;
-            }
-            const int masterGridLevelIndex = findParticleSearchGridLevel(sphereGrid, masterSphere.radius());
-            visitContactCandidates(
-                sphereGrid, spheres, masterSphere.position(), cellRowEndsByGridLevel,
+            visitOwnedSphereCandidates(
+                spheres, sphereGrid, masterSphere, cellRowEndsByGridLevel,
                 [&](int slaveParticleIndex, const Sphere& slaveSphere, const Vec3& slavePosition)
                 {
-                    if (!isContactPairOwner(
-                        masterParticleIndex, slaveParticleIndex,
-                        masterSphere.radius(), slaveSphere.radius(),
-                        slaveSphere.inverseMass()))
+                    appendDetectedSphereSphereContact(
+                        blockContacts, interactions, masterSphere, slaveSphere, slavePosition,
+                        masterParticleIndex, slaveParticleIndex);
+                },
+                masterParticleIndex, masterSphere.radius(), domainLength, periodicAxes);
+        }
+
+        /// Returns whether any sphere, including a prescribed fixed sphere, has consumed half the skin.
+        bool launchCheckSphereSphereVerletDisplacements(
+            const SphereSphereVerletStorage& verletNeighbors, const SphereStorage& spheres, Real skin)
+        {
+            const auto& referencePositions = verletNeighbors.referencePositions();
+            const Real halfSkin = 0.5 * skin;
+            const Real squaredHalfSkin = halfSkin * halfSkin;
+            const std::size_t sphereCount = spheres.size();
+            bool mustRebuild = false;
+#ifdef _OPENMP
+#pragma omp parallel for reduction(|| : mustRebuild) if(sphereCount > 512)
+#endif
+            for (std::size_t index = 0; index < sphereCount; ++index)
+            {
+                mustRebuild = mustRebuild ||
+                    distanceSquared(spheres.host(index).position(), referencePositions.host(index).value) >=
+                        squaredHalfSkin;
+            }
+            return mustRebuild;
+        }
+
+        /// Rebuilds buffered host sphere candidates and snapshots all reference centers.
+        /// @param[in,out] verletNeighbors Candidate storage reset for the current sphere count.
+        void launchBuildSphereSphereVerletNeighbors(
+            SphereSphereVerletStorage& verletNeighbors,
+            const SphereStorage& spheres,
+            const SpatialGridStorage& sphereGrid,
+            const Vec3* domainLength,
+            const FixedArray<bool, 3>* periodicAxes,
+            Real skin)
+        {
+            using SlaveSphereIndex = SphereSphereVerletStorage::SlaveSphereIndex;
+            const int sphereCount = static_cast<int>(spheres.size());
+            const int blockCount = computeSearchBlockCount(sphereCount);
+            const auto cellRowEndsByGridLevel = cellRowEndsByGridLevelHost(sphereGrid);
+            std::vector<std::vector<SlaveSphereIndex>> neighborsByBlock(blockCount);
+            std::vector<NeighborRange> ranges(sphereCount);
+            auto& referencePositions = verletNeighbors.referencePositions();
+
+            launchSearchBlocks(
+                [&](int blockIndex, int firstMasterParticleIndex, int masterParticleEndIndex)
+                {
+                    auto& blockNeighbors = neighborsByBlock[blockIndex];
+                    for (int masterParticleIndex = firstMasterParticleIndex;
+                         masterParticleIndex < masterParticleEndIndex; ++masterParticleIndex)
                     {
-                        return;
-                    }
-                    Vec3 contactPoint, contactNormal;
-                    Real overlap, effectiveRadius;
-                    if (detectSphereSphereContact(
-                        contactPoint, contactNormal, overlap, effectiveRadius,
-                        masterSphere.position(), slavePosition,
-                        masterSphere.radius(), slaveSphere.radius()))
-                    {
-                        appendSphereRelatedContact(
-                            blockContacts, interactions,
-                            contactPoint, contactNormal,
-                            masterParticleIndex, slaveParticleIndex,
-                            overlap, effectiveRadius,
-                            computeEffectiveMass(masterSphere.inverseMass(), slaveSphere.inverseMass()));
+                        const auto& masterSphere = spheres.host(masterParticleIndex);
+                        referencePositions.host(masterParticleIndex).value = masterSphere.position();
+                        const auto firstNeighbor = blockNeighbors.size();
+                        const Real bufferedMasterRadius = masterSphere.radius() + skin;
+                        visitOwnedSphereCandidates(
+                            spheres, sphereGrid, masterSphere, cellRowEndsByGridLevel,
+                            [&](int slaveParticleIndex, const Sphere& slaveSphere, const Vec3& slavePosition)
+                            {
+                                // Distinct coincident spheres remain candidates until their centers separate.
+                                if (hasBoundingSphereOverlap(
+                                        masterSphere.position(), slavePosition,
+                                        bufferedMasterRadius, slaveSphere.radius()))
+                                {
+                                    blockNeighbors.push_back({slaveParticleIndex});
+                                }
+                            },
+                            masterParticleIndex, bufferedMasterRadius, domainLength, periodicAxes);
+                        ranges[masterParticleIndex].setCount(static_cast<int>(blockNeighbors.size() - firstNeighbor));
                     }
                 },
-                masterSphere.radius(), masterGridLevelIndex, domainLength, periodicAxes);
+                sphereCount, blockCount);
+
+            const int neighborCount = NeighborRange::computeEndOffsets(ranges);
+            const auto blockOffsets = computeSearchBlockOffsets(neighborsByBlock);
+            auto mergedNeighbors = prepareMergeBuffer(verletNeighbors.slaveSphereIndices(), neighborCount, blockCount);
+            launchPublishSearchBlocks(
+                verletNeighbors.slaveSphereIndices(), neighborsByBlock, mergedNeighbors, blockOffsets, neighborCount);
+            verletNeighbors.neighborRanges().replaceRowsHost(std::move(ranges));
+            verletNeighbors.markNeighborsValid();
+        }
+
+        /// Evaluates cached sphere pairs, choosing the closest slave image from their current centers.
+        /// @param[in,out] blockContacts Contact rows already collected by the search block.
+        void findSphereSphereVerletContacts(
+            std::vector<SphereRelatedContact>& blockContacts,
+            const SphereRelatedInteractionStorage& interactions,
+            const SphereSphereVerletStorage& verletNeighbors,
+            const SphereStorage& spheres,
+            const Vec3& minimumBoundary,
+            const Vec3* domainLength,
+            const FixedArray<bool, 3>* periodicAxes,
+            int masterParticleIndex)
+        {
+            const auto& masterSphere = spheres.host(masterParticleIndex);
+            const auto& range = verletNeighbors.neighborRanges().host(masterParticleIndex);
+            const auto& slaveSphereIndices = verletNeighbors.slaveSphereIndices();
+            for (int neighborIndex = range.beginOffset(); neighborIndex < range.endOffset(); ++neighborIndex)
+            {
+                const int slaveParticleIndex = slaveSphereIndices.host(neighborIndex).value;
+                const auto& slaveSphere = spheres.host(slaveParticleIndex);
+                Vec3 slavePosition = slaveSphere.position();
+                if (domainLength != nullptr)
+                {
+                    FixedArray<int, 3> slaveImageIndex{};
+                    slavePosition = computePeriodicSlavePosition(
+                        slaveImageIndex, masterSphere.position(), slavePosition,
+                        minimumBoundary, *domainLength, *periodicAxes);
+                }
+                appendDetectedSphereSphereContact(
+                    blockContacts, interactions, masterSphere, slaveSphere, slavePosition,
+                    masterParticleIndex, slaveParticleIndex);
+            }
         }
 
         /// Samples candidate level-set fields near one sphere and appends its detected contacts.
@@ -442,7 +594,8 @@ namespace fundem
                 levelSetGrid, levelSetParticles, masterSphere.position(), cellRowEndsByGridLevel,
                 [&](int slaveParticleIndex, const LevelSetParticle& slaveParticle, const Vec3& slavePosition)
                 {
-                    if (masterSphere.inverseMass() == 0 && slaveParticle.inverseMass() == 0)
+                    const Real slaveInverseMass = slaveParticle.inverseMass();
+                    if (masterSphere.inverseMass() == 0 && slaveInverseMass == 0)
                     {
                         return;
                     }
@@ -457,7 +610,7 @@ namespace fundem
                         {
                             return geometries.signedDistanceData(slaveParticle.geometryIndex());
                         },
-                        masterSphere.radius()) &&
+                        masterSphere.radius(), slaveInverseMass == 0) &&
                         detectSphereLevelSetContact(
                             contactPoint, contactNormal, overlap,
                             masterSphere.position(), slaveParticle.orientation(),
@@ -469,7 +622,7 @@ namespace fundem
                             contactPoint, contactNormal,
                             masterParticleIndex, slaveParticleIndex,
                             overlap, masterSphere.radius(),
-                            computeEffectiveMass(masterSphere.inverseMass(), slaveParticle.inverseMass()));
+                            computeEffectiveMass(masterSphere.inverseMass(), slaveInverseMass));
                     }
                 },
                 masterSphere.radius(), 0, domainLength, periodicAxes);
@@ -552,6 +705,50 @@ namespace fundem
             spheres.size());
     }
 
+    int launchSearchSphereSphereContacts(
+        SphereRelatedInteractionStorage& interactions,
+        SphereSphereVerletStorage& verletNeighbors,
+        SpatialGridStorage& sphereGrid,
+        const SphereStorage& spheres,
+        const Vec3& domainLength,
+        const FixedArray<bool, 3>& periodicAxes,
+        Real skin)
+    {
+        const bool periodic = hasPeriodicAxes(periodicAxes);
+        if (skin == 0)
+        {
+            return periodic ? launchSearchSphereSphereContacts(
+                                  interactions, spheres, sphereGrid, domainLength, periodicAxes)
+                            : launchSearchSphereSphereContacts(interactions, spheres, sphereGrid);
+        }
+
+        const Vec3* lengths = periodic ? &domainLength : nullptr;
+        const auto* axes = periodic ? &periodicAxes : nullptr;
+        if (!verletNeighbors.hasValidNeighbors() ||
+            launchCheckSphereSphereVerletDisplacements(verletNeighbors, spheres, skin))
+        {
+            verletNeighbors.invalidateNeighbors();
+            if (periodic)
+            {
+                launchUpdateParticleGridCellMapping(sphereGrid, spheres, domainLength, periodicAxes);
+            }
+            else
+            {
+                launchUpdateParticleGridCellMapping(sphereGrid, spheres);
+            }
+            launchBuildSphereSphereVerletNeighbors(verletNeighbors, spheres, sphereGrid, lengths, axes, skin);
+        }
+        return launchSearchSphereContacts(
+            interactions,
+            [&](std::vector<SphereRelatedContact>& blockContacts, int masterParticleIndex)
+            {
+                findSphereSphereVerletContacts(
+                    blockContacts, interactions, verletNeighbors, spheres, sphereGrid.minimumBoundary(),
+                    lengths, axes, masterParticleIndex);
+            },
+            spheres.size());
+    }
+
     int launchSearchSphereLevelSetContacts(
         SphereRelatedInteractionStorage& interactions,
         const SphereStorage& spheres,
@@ -602,7 +799,6 @@ namespace fundem
     {
         /// Appends broad-phase neighbors and prepares their shared state for the current master's node queries.
         /// @param[in,out] blockNeighbors Candidate rows collected by the search block.
-        /// @param[in,out] candidates Empty scratch rows for this master, appended in the same candidate order.
         /// @param levelSetParticles Read-only level-set particle table.
         /// @param geometries Read-only geometry and signed-distance tables.
         /// @param levelSetGrid Current level-set grid.
@@ -610,21 +806,25 @@ namespace fundem
         /// @param masterParticleIndex Owner of the candidate rows.
         /// @param domainLength Periodic domain lengths, or null for an ordinary search [m].
         /// @param periodicAxes Enabled periodic axes when a domain length is supplied.
+        /// @param[in,out] candidates Scratch rows in candidate order, or null when only collecting the neighbors.
+        /// @param skin Extra reach for cached particle candidates [m].
         void findLevelSetParticleNeighbors(
             std::vector<LevelSetParticleNeighbor>& blockNeighbors,
-            std::vector<LevelSetContactCandidate>& candidates,
             const LevelSetParticleStorage& levelSetParticles,
             const GeometryStorage& geometries,
             const SpatialGridStorage& levelSetGrid,
             const std::array<int, SpatialGridStorage::k_maximumGridLevelCount>& cellRowEndsByGridLevel,
             int masterParticleIndex,
             const Vec3* domainLength,
-            const FixedArray<bool, 3>* periodicAxes)
+            const FixedArray<bool, 3>* periodicAxes,
+            std::vector<LevelSetContactCandidate>* candidates,
+            Real skin = 0)
         {
             const auto& masterParticle = levelSetParticles.host(masterParticleIndex);
             const Vec3& masterPosition = masterParticle.position();
             const Real masterInverseMass = masterParticle.inverseMass();
             const Real masterBoundingRadius = geometries.geometry(masterParticle.geometryIndex()).boundingRadius();
+            const Real masterSearchRadius = masterBoundingRadius + skin;
             const int masterGridLevelIndex = findParticleSearchGridLevel(levelSetGrid, masterBoundingRadius);
             visitContactCandidates(
                 levelSetGrid, levelSetParticles, masterPosition, cellRowEndsByGridLevel,
@@ -633,20 +833,96 @@ namespace fundem
                     const int slaveGeometryIndex = slaveParticle.geometryIndex();
                     const auto& slaveGeometry = geometries.geometry(slaveGeometryIndex);
                     const Real slaveInverseMass = slaveParticle.inverseMass();
-                    if (isLevelSetParticleNeighbor(
-                        masterPosition, slavePosition,
-                        masterParticleIndex, slaveParticleIndex,
-                        masterBoundingRadius, slaveGeometry.boundingRadius(),
-                        slaveGeometry.searchBoundingRadius(), slaveInverseMass))
+                    if (!isContactPairOwner(
+                            masterParticleIndex, slaveParticleIndex,
+                            masterBoundingRadius, slaveGeometry.boundingRadius(), slaveInverseMass) ||
+                        !hasBoundingSphereOverlap(
+                            masterPosition, slavePosition, masterSearchRadius, slaveGeometry.searchBoundingRadius()))
                     {
-                        blockNeighbors.emplace_back().setNeighborParticleIndex(slaveParticleIndex);
-                        candidates.push_back({
+                        return;
+                    }
+                    const auto envelopeAxis = skin > 0 && slaveInverseMass == 0
+                        ? slaveGeometry.verletEnvelopeAxis() : LevelSetVerletEnvelopeAxis::None;
+                    const bool overlapsSlave = envelopeAxis != LevelSetVerletEnvelopeAxis::None
+                        ? overlapsLevelSetVerletEnvelope(
+                            masterPosition, slavePosition, slaveParticle.orientation(),
+                            slaveGeometry.verletEnvelopeBounds(), envelopeAxis,
+                            slaveGeometry.verletEnvelopeBoundingRadius(), masterSearchRadius)
+                        : overlapsLevelSetGridBounds(
+                            masterPosition, slavePosition, slaveParticle.orientation(),
+                            slaveGeometry.gridOrigin(), slaveGeometry.gridNodeCountsPerAxis(),
+                            slaveGeometry.gridSpacing(), masterSearchRadius);
+                    if (!overlapsSlave)
+                    {
+                        return;
+                    }
+                    blockNeighbors.emplace_back().setNeighborParticleIndex(slaveParticleIndex);
+                    if (candidates != nullptr)
+                    {
+                        candidates->push_back({
                             slavePosition, &slaveParticle.orientation(), &slaveGeometry,
                             geometries.signedDistanceData(slaveGeometryIndex),
                             computeEffectiveMass(masterInverseMass, slaveInverseMass)});
                     }
                 },
-                masterBoundingRadius, masterGridLevelIndex, domainLength, periodicAxes);
+                masterSearchRadius, masterGridLevelIndex, domainLength, periodicAxes);
+        }
+
+        /// Samples one node against one candidate and appends a hit with its restored spring.
+        /// @param[in,out] blockContacts Current search block results.
+        /// @param[in,out] neighbor Particle pair receiving detected and penetrating areas.
+        /// @param interactions Previous history for the node.
+        /// @param candidate Current slave image and distance field.
+        /// @param nodeWorldPosition Current world node position [m].
+        /// @param masterParticleIndex Particle owning the sampled node.
+        /// @param globalSurfaceNodeIndex Owner of the preceding contact history.
+        /// @param surfaceNodeArea Surface area represented by the node [m²].
+        /// @return True when a contact was appended.
+        inline bool appendLevelSetParticleSurfaceNodeContact(
+            std::vector<LevelSetContact>& blockContacts,
+            LevelSetParticleNeighbor& neighbor,
+            const LevelSetInteractionStorage& interactions,
+            const LevelSetContactCandidate& candidate,
+            const Vec3& nodeWorldPosition,
+            int masterParticleIndex,
+            int globalSurfaceNodeIndex,
+            Real surfaceNodeArea)
+        {
+            const auto& slaveGeometry = *candidate.slaveGeometry;
+            const auto& slaveOrientation = *candidate.slaveOrientation;
+            Vec3 cellFraction, contactPoint, contactNormal;
+            Real cornerSignedDistances[8], overlap;
+            if (!sampleSlaveLevelSetCell(
+                cellFraction, cornerSignedDistances,
+                nodeWorldPosition, candidate.slavePosition,
+                slaveOrientation, slaveGeometry,
+                [&]
+                {
+                    return candidate.signedDistanceSamples;
+                },
+                0) ||
+                !detectLevelSetNodeContact(
+                    contactPoint, contactNormal, overlap,
+                    nodeWorldPosition, slaveOrientation,
+                    cellFraction, cornerSignedDistances,
+                    slaveGeometry.inverseGridSpacing()))
+            {
+                return false;
+            }
+            auto& contact = blockContacts.emplace_back();
+            setContactPairAndGeometry(
+                contact,
+                contactPoint, contactNormal, overlap,
+                masterParticleIndex, neighbor.neighborParticleIndex());
+            contact.setGlobalSurfaceNodeIndex(globalSurfaceNodeIndex);
+            contact.setArea(surfaceNodeArea);
+            restoreContactHistory(contact, interactions, globalSurfaceNodeIndex);
+            neighbor.setTotalContactArea(neighbor.totalContactArea() + surfaceNodeArea);
+            if (overlap > 0)
+            {
+                neighbor.setTotalPenetratingNodeArea(neighbor.totalPenetratingNodeArea() + surfaceNodeArea);
+            }
+            return true;
         }
 
         /// Samples one master node against its prepared candidate fields and restores matching springs.
@@ -676,41 +952,13 @@ namespace fundem
             {
                 auto& neighbor = blockNeighbors[firstMasterNeighborRow + candidateIndex];
                 const auto& candidate = candidates[candidateIndex];
-                const auto& slaveGeometry = *candidate.slaveGeometry;
-                const auto& slaveOrientation = *candidate.slaveOrientation;
-                Vec3 cellFraction, contactPoint, contactNormal;
-                Real cornerSignedDistances[8], overlap;
-                if (!sampleSlaveLevelSetCell(
-                    cellFraction, cornerSignedDistances,
-                    nodeWorldPosition, candidate.slavePosition,
-                    slaveOrientation, slaveGeometry,
-                    [&]
-                    {
-                        return candidate.signedDistanceSamples;
-                    },
-                    0) ||
-                    !detectLevelSetNodeContact(
-                        contactPoint, contactNormal, overlap,
-                        nodeWorldPosition, slaveOrientation,
-                        cellFraction, cornerSignedDistances,
-                        slaveGeometry.inverseGridSpacing()))
+                if (appendLevelSetParticleSurfaceNodeContact(
+                    blockContacts, neighbor,
+                    interactions, candidate, nodeWorldPosition,
+                    masterParticleIndex, globalSurfaceNodeIndex, surfaceNodeArea))
                 {
-                    continue;
+                    candidateIndicesByContact.push_back(candidateIndex);
                 }
-                auto& contact = blockContacts.emplace_back();
-                setContactPairAndGeometry(
-                    contact,
-                    contactPoint, contactNormal, overlap,
-                    masterParticleIndex, neighbor.neighborParticleIndex());
-                contact.setGlobalSurfaceNodeIndex(globalSurfaceNodeIndex);
-                contact.setArea(surfaceNodeArea);
-                restoreContactHistory(contact, interactions, globalSurfaceNodeIndex);
-                neighbor.setTotalContactArea(neighbor.totalContactArea() + surfaceNodeArea);
-                if (overlap > 0)
-                {
-                    neighbor.setTotalPenetratingNodeArea(neighbor.totalPenetratingNodeArea() + surfaceNodeArea);
-                }
-                candidateIndicesByContact.push_back(candidateIndex);
             }
         }
     } // namespace
@@ -724,6 +972,7 @@ namespace fundem
         const Vec3* domainLength,
         const FixedArray<bool, 3>* periodicAxes)
     {
+        interactions.invalidateParticleNeighborCache();
         const auto globalSurfaceNodeCount = interactions.globalSurfaceNodes().size();
         const int levelSetParticleCount = static_cast<int>(levelSetParticles.size());
         const int searchBlockCount = computeSearchBlockCount(levelSetParticleCount);
@@ -757,10 +1006,10 @@ namespace fundem
                     const auto firstMasterNeighborRow = blockNeighbors.size();
                     candidates.clear();
                     findLevelSetParticleNeighbors(
-                        blockNeighbors, candidates,
+                        blockNeighbors,
                         levelSetParticles, geometries,
                         levelSetGrid, cellRowEndsByGridLevel,
-                        masterParticleIndex, domainLength, periodicAxes);
+                        masterParticleIndex, domainLength, periodicAxes, &candidates);
                     particleNeighborRanges[masterParticleIndex].setCount(
                         static_cast<int>(blockNeighbors.size() - firstMasterNeighborRow));
                     if (firstMasterNeighborRow == blockNeighbors.size())
@@ -845,5 +1094,466 @@ namespace fundem
     {
         return launchSearchLevelSetLevelSetContacts(
             interactions, levelSetParticles, geometries, levelSetGrid, &domainLength, &periodicAxes);
+    }
+
+    namespace
+    {
+        using LevelSetParticleSurfaceNodeNeighborIndex = LevelSetParticleSurfaceNodeNeighborStorage::Index;
+
+        /// Returns a bound on relative motion since the selected candidate cache was built.
+        Real launchComputeLevelSetParticleVerletDisplacement(
+            const HostDeviceStorage<LevelSetParticleVerletReferencePose>& referencePoses,
+            const LevelSetParticleStorage& levelSetParticles,
+            const GeometryStorage& geometries,
+            bool includeMasterRotation)
+        {
+            Real maximumMasterDisplacement = 0;
+            Real maximumSlaveDisplacement = 0;
+            const auto particleCount = levelSetParticles.size();
+#ifdef _OPENMP
+#pragma omp parallel for reduction(max : maximumMasterDisplacement, maximumSlaveDisplacement) if(particleCount > 512)
+#endif
+            for (std::size_t particleIndex = 0; particleIndex < particleCount; ++particleIndex)
+            {
+                const auto& particle = levelSetParticles.host(particleIndex);
+                const auto& geometry = geometries.geometry(particle.geometryIndex());
+                const auto& reference = referencePoses.host(particleIndex);
+                const bool canOwnContact = particle.inverseMass() != 0;
+                const auto envelopeAxis = canOwnContact
+                    ? LevelSetVerletEnvelopeAxis::None : geometry.verletEnvelopeAxis();
+                const Real slaveDisplacement = envelopeAxis != LevelSetVerletEnvelopeAxis::None
+                    ? computeLevelSetParticleVerletEnvelopeDisplacement(
+                        particle.position(), reference.position, particle.orientation(), reference.orientation,
+                        envelopeAxis, geometry.verletEnvelopeBoundingRadius())
+                    : computeLevelSetParticleVerletPointDisplacement(
+                        particle.position(), reference.position, particle.orientation(), reference.orientation,
+                        geometry.gridBoundingRadius());
+                maximumSlaveDisplacement = std::max(maximumSlaveDisplacement, slaveDisplacement);
+                if (canOwnContact)
+                {
+                    const Real masterDisplacement = includeMasterRotation
+                        ? computeLevelSetParticleVerletPointDisplacement(
+                            particle.position(), reference.position, particle.orientation(), reference.orientation,
+                            geometry.boundingRadius())
+                        : distance(particle.position(), reference.position);
+                    maximumMasterDisplacement = std::max(maximumMasterDisplacement, masterDisplacement);
+                }
+            }
+            return maximumMasterDisplacement + maximumSlaveDisplacement;
+        }
+
+        /// Saves the current poses for the cache that was just built.
+        void launchWriteLevelSetParticleVerletReferencePoses(
+            HostDeviceStorage<LevelSetParticleVerletReferencePose>& referencePoses,
+            const LevelSetParticleStorage& levelSetParticles)
+        {
+            const auto particleCount = levelSetParticles.size();
+            referencePoses.resizeHost(particleCount);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) if(particleCount > 512)
+#endif
+            for (std::size_t particleIndex = 0; particleIndex < particleCount; ++particleIndex)
+            {
+                const auto& particle = levelSetParticles.host(particleIndex);
+                auto& reference = referencePoses.host(particleIndex);
+                reference.position = particle.position();
+                reference.orientation = particle.orientation();
+            }
+        }
+
+        /// Publishes buffered LevelSetParticle pairs in original master-row order.
+        void launchBuildLevelSetParticleNeighbors(
+            LevelSetInteractionStorage& interactions,
+            const LevelSetParticleStorage& levelSetParticles,
+            const GeometryStorage& geometries,
+            const SpatialGridStorage& levelSetGrid,
+            const Vec3* domainLength,
+            const FixedArray<bool, 3>* periodicAxes,
+            Real skin)
+        {
+            interactions.invalidateParticleNeighborCache();
+            const int particleCount = static_cast<int>(levelSetParticles.size());
+            const int blockCount = computeSearchBlockCount(particleCount);
+            auto& neighborsByBlock = interactions.particleNeighborSearchBlocksHost();
+            resetSearchBlocks(neighborsByBlock, blockCount);
+            std::vector<NeighborRange> ranges(particleCount);
+            const auto cellRowEndsByGridLevel = cellRowEndsByGridLevelHost(levelSetGrid);
+            launchSearchBlocks(
+                [&](int blockIndex, int firstMaster, int masterEnd)
+                {
+                    auto& blockNeighbors = neighborsByBlock[blockIndex];
+                    for (int masterIndex = firstMaster; masterIndex < masterEnd; ++masterIndex)
+                    {
+                        if (levelSetParticles.host(masterIndex).inverseMass() == 0)
+                        {
+                            continue;
+                        }
+                        const auto firstNeighbor = blockNeighbors.size();
+                        findLevelSetParticleNeighbors(
+                            blockNeighbors, levelSetParticles, geometries, levelSetGrid, cellRowEndsByGridLevel,
+                            masterIndex, domainLength, periodicAxes, nullptr, skin);
+                        ranges[masterIndex].setCount(static_cast<int>(blockNeighbors.size() - firstNeighbor));
+                    }
+                },
+                particleCount, blockCount);
+
+            const int neighborCount = NeighborRange::computeEndOffsets(ranges);
+            const auto blockOffsets = computeSearchBlockOffsets(neighborsByBlock);
+            auto mergedNeighbors = prepareMergeBuffer(interactions.particleNeighbors(), neighborCount, blockCount);
+            launchPublishSearchBlocks(
+                interactions.particleNeighbors(), neighborsByBlock, mergedNeighbors, blockOffsets, neighborCount);
+            interactions.particleNeighborRanges().replaceRowsHost(std::move(ranges));
+            launchWriteLevelSetParticleVerletReferencePoses(
+                interactions.particleNeighborReferencePoses(), levelSetParticles);
+            interactions.markParticleNeighborCacheValid();
+        }
+
+        /// Prepares current slave data in cached pair order, using one closest image for all master nodes.
+        void prepareLevelSetParticleVerletCandidates(
+            std::vector<LevelSetContactCandidate>& candidates,
+            const LevelSetInteractionStorage& interactions,
+            const LevelSetParticleStorage& levelSetParticles,
+            const GeometryStorage& geometries,
+            const LevelSetParticle& master,
+            const NeighborRange& neighborRange,
+            const Vec3& minimumBoundary,
+            const Vec3* domainLength,
+            const FixedArray<bool, 3>* periodicAxes,
+            bool includeSlaveVerletEnvelope = false)
+        {
+            candidates.clear();
+            for (int neighborRow = neighborRange.beginOffset(); neighborRow < neighborRange.endOffset(); ++neighborRow)
+            {
+                const int slaveIndex = interactions.particleNeighbors().host(neighborRow).neighborParticleIndex();
+                const auto& slave = levelSetParticles.host(slaveIndex);
+                const int slaveGeometryIndex = slave.geometryIndex();
+                const auto& slaveGeometry = geometries.geometry(slaveGeometryIndex);
+                const Real slaveInverseMass = slave.inverseMass();
+                Vec3 slavePosition = slave.position();
+                if (domainLength != nullptr)
+                {
+                    FixedArray<int, 3> slaveImageIndex{};
+                    slavePosition = computePeriodicSlavePosition(
+                        slaveImageIndex, master.position(), slave.position(),
+                        minimumBoundary, *domainLength, *periodicAxes);
+                }
+                candidates.push_back({
+                    slavePosition, &slave.orientation(), &slaveGeometry,
+                    geometries.signedDistanceData(slaveGeometryIndex),
+                    computeEffectiveMass(master.inverseMass(), slaveInverseMass),
+                    includeSlaveVerletEnvelope && slaveInverseMass == 0
+                        ? slaveGeometry.verletEnvelopeAxis() : LevelSetVerletEnvelopeAxis::None});
+            }
+        }
+
+        /// Returns whether this buffered node can reach the slave envelope or a potentially active grid cell.
+        bool canLevelSetParticleSurfaceNodeReachContact(
+            const LevelSetContactCandidate& candidate,
+            const Vec3& nodeWorldPosition,
+            Real skin)
+        {
+            const auto& geometry = *candidate.slaveGeometry;
+            if (!hasBoundingSphereOverlap(
+                    nodeWorldPosition, candidate.slavePosition, skin, geometry.searchBoundingRadius()))
+            {
+                return false;
+            }
+            if (candidate.slaveVerletEnvelopeAxis != LevelSetVerletEnvelopeAxis::None)
+            {
+                // Cache every reachable part of the envelope so that a spin may expose a different active cell.
+                return overlapsLevelSetVerletEnvelope(
+                    nodeWorldPosition, candidate.slavePosition, *candidate.slaveOrientation,
+                    geometry.verletEnvelopeBounds(), candidate.slaveVerletEnvelopeAxis,
+                    geometry.verletEnvelopeBoundingRadius(), skin);
+            }
+            const auto& counts = geometry.gridNodeCountsPerAxis();
+            FixedArray<int, 3> lowerCell{}, upperCell{};
+            if (!computeLevelSetParticleContactCellBounds(
+                lowerCell, upperCell, nodeWorldPosition, candidate.slavePosition, *candidate.slaveOrientation,
+                geometry.gridOrigin(), counts, geometry.gridSpacing(), geometry.inverseGridSpacing(), skin))
+            {
+                return false;
+            }
+            const int planeStride = counts[0] * counts[1];
+            for (int z = lowerCell[2]; z <= upperCell[2]; ++z)
+            {
+                for (int y = lowerCell[1]; y <= upperCell[1]; ++y)
+                {
+                    const int rowOffset = z * planeStride + y * counts[0];
+                    for (int x = lowerCell[0]; x <= upperCell[0]; ++x)
+                    {
+                        const auto* samples = candidate.signedDistanceSamples + rowOffset + x;
+                        const Real distances[8]{
+                            samples[0].value(), samples[1].value(),
+                            samples[counts[0]].value(), samples[counts[0] + 1].value(),
+                            samples[planeStride].value(), samples[planeStride + 1].value(),
+                            samples[planeStride + counts[0]].value(), samples[planeStride + counts[0] + 1].value()};
+                        if (canLevelSetParticleContactCellContainContact(distances))
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+            return false;
+        }
+
+        /// Builds a sparse surface-node cache from all buffered particle pairs in global node order.
+        void launchBuildLevelSetParticleSurfaceNodeNeighbors(
+            LevelSetInteractionStorage& interactions,
+            const LevelSetParticleStorage& levelSetParticles,
+            const GeometryStorage& geometries,
+            const Vec3& minimumBoundary,
+            const Vec3* domainLength,
+            const FixedArray<bool, 3>* periodicAxes,
+            Real skin)
+        {
+            interactions.invalidateSurfaceNodeNeighborCache();
+            const int particleCount = static_cast<int>(levelSetParticles.size());
+            const int blockCount = computeSearchBlockCount(particleCount);
+            std::vector<std::vector<LevelSetParticleSurfaceNodeNeighborIndex>> nodesByBlock(blockCount);
+            std::vector<std::vector<NeighborRange>> rangesByBlock(blockCount);
+            std::vector<std::vector<LevelSetParticleSurfaceNodeNeighborIndex>> neighborRowsByBlock(blockCount);
+            const auto& nodeOffsets = interactions.globalSurfaceNodeOffsetsByLevelSetParticle();
+            launchSearchBlocks(
+                [&](int blockIndex, int firstMaster, int masterEnd)
+                {
+                    auto& blockNodes = nodesByBlock[blockIndex];
+                    auto& blockRanges = rangesByBlock[blockIndex];
+                    auto& blockNeighborRows = neighborRowsByBlock[blockIndex];
+                    std::vector<LevelSetContactCandidate> candidates;
+                    for (int masterIndex = firstMaster; masterIndex < masterEnd; ++masterIndex)
+                    {
+                        const auto& range = interactions.particleNeighborRanges().host(masterIndex);
+                        const int firstGlobalNode = nodeOffsets[masterIndex];
+                        const int endGlobalNode = nodeOffsets[masterIndex + 1];
+                        if (range.count() == 0 || firstGlobalNode == endGlobalNode)
+                        {
+                            continue;
+                        }
+                        const auto& master = levelSetParticles.host(masterIndex);
+                        prepareLevelSetParticleVerletCandidates(
+                            candidates, interactions, levelSetParticles, geometries, master, range,
+                            minimumBoundary, domainLength, periodicAxes, true);
+                        const auto* surfaceNodes = &geometries.surfaceNode(master.geometryIndex(), 0);
+                        for (int globalNode = firstGlobalNode; globalNode < endGlobalNode; ++globalNode)
+                        {
+                            const auto& surfaceNode = surfaceNodes[globalNode - firstGlobalNode];
+                            const Vec3 position =
+                                master.position() + rotateUnit(master.orientation(), surfaceNode.localPosition());
+                            const auto firstNeighbor = blockNeighborRows.size();
+                            for (int candidateIndex = 0; candidateIndex < range.count(); ++candidateIndex)
+                            {
+                                if (canLevelSetParticleSurfaceNodeReachContact(
+                                    candidates[candidateIndex], position, skin))
+                                {
+                                    blockNeighborRows.push_back({range.beginOffset() + candidateIndex});
+                                }
+                            }
+                            const int neighborCount = static_cast<int>(blockNeighborRows.size() - firstNeighbor);
+                            if (neighborCount > 0)
+                            {
+                                blockNodes.push_back({globalNode});
+                                blockRanges.emplace_back().setCount(neighborCount);
+                            }
+                        }
+                    }
+                },
+                particleCount, blockCount);
+
+            auto& cache = interactions.surfaceNodeNeighbors();
+            std::vector<NeighborRange> ranges;
+            for (const auto& blockRanges : rangesByBlock)
+            {
+                ranges.insert(ranges.end(), blockRanges.begin(), blockRanges.end());
+            }
+            const int nodeCount = static_cast<int>(ranges.size());
+            const int neighborCount = NeighborRange::computeEndOffsets(ranges);
+            const auto nodeBlockOffsets = computeSearchBlockOffsets(nodesByBlock);
+            const auto neighborBlockOffsets = computeSearchBlockOffsets(neighborRowsByBlock);
+            auto mergedNodes = prepareMergeBuffer(cache.activeGlobalSurfaceNodeIndices(), nodeCount, blockCount);
+            auto mergedNeighborRows = prepareMergeBuffer(cache.particleNeighborRowIndices(), neighborCount, blockCount);
+            launchPublishSearchBlocks(
+                cache.activeGlobalSurfaceNodeIndices(), nodesByBlock, mergedNodes, nodeBlockOffsets, nodeCount);
+            launchPublishSearchBlocks(
+                cache.particleNeighborRowIndices(), neighborRowsByBlock, mergedNeighborRows,
+                neighborBlockOffsets, neighborCount);
+            cache.nodeNeighborRanges().replaceRowsHost(std::move(ranges));
+            launchWriteLevelSetParticleVerletReferencePoses(
+                interactions.surfaceNodeNeighborReferencePoses(), levelSetParticles);
+            interactions.markSurfaceNodeNeighborCacheValid();
+        }
+
+        /// Detects and publishes current contacts using the selected buffered candidate tables.
+        int launchDetectLevelSetParticleVerletContacts(
+            LevelSetInteractionStorage& interactions,
+            const LevelSetParticleStorage& levelSetParticles,
+            const GeometryStorage& geometries,
+            const Vec3& minimumBoundary,
+            const Vec3* domainLength,
+            const FixedArray<bool, 3>* periodicAxes,
+            bool useSurfaceNodeNeighbors)
+        {
+            const int particleCount = static_cast<int>(levelSetParticles.size());
+            const int blockCount = computeSearchBlockCount(particleCount);
+            auto& contactsByBlock = interactions.contactSearchBlocksHost();
+            resetSearchBlocks(contactsByBlock, blockCount);
+            std::vector<NeighborRange> nodeContactRanges(interactions.globalSurfaceNodes().size());
+            const auto& nodeOffsets = interactions.globalSurfaceNodeOffsetsByLevelSetParticle();
+            const auto& cache = interactions.surfaceNodeNeighbors();
+            const auto& cachedNodes = cache.activeGlobalSurfaceNodeIndices();
+            const auto& cachedRanges = cache.nodeNeighborRanges();
+            const auto& cachedNeighborRows = cache.particleNeighborRowIndices();
+            const int cachedNodeCount = static_cast<int>(cachedNodes.size());
+            launchSearchBlocks(
+                [&](int blockIndex, int firstMaster, int masterEnd)
+                {
+                    auto& blockContacts = contactsByBlock[blockIndex];
+                    std::vector<LevelSetContactCandidate> candidates;
+                    std::vector<int> neighborRowsByContact;
+                    int cachedNodeRow = 0;
+                    if (useSurfaceNodeNeighbors && cachedNodeCount > 0)
+                    {
+                        const auto* firstCachedNode = &cachedNodes.host(0);
+                        const auto* nextCachedNode = std::lower_bound(
+                            firstCachedNode, firstCachedNode + cachedNodeCount, nodeOffsets[firstMaster],
+                            [](const LevelSetParticleSurfaceNodeNeighborIndex& cachedNode, int globalNode)
+                            {
+                                return cachedNode.value < globalNode;
+                            });
+                        cachedNodeRow = static_cast<int>(nextCachedNode - firstCachedNode);
+                    }
+                    for (int masterIndex = firstMaster; masterIndex < masterEnd; ++masterIndex)
+                    {
+                        const auto& range = interactions.particleNeighborRanges().host(masterIndex);
+                        if (range.count() == 0)
+                        {
+                            continue;
+                        }
+                        for (int neighborRow = range.beginOffset(); neighborRow < range.endOffset(); ++neighborRow)
+                        {
+                            auto& neighbor = interactions.particleNeighbors().host(neighborRow);
+                            neighbor.setTotalContactArea(0);
+                            neighbor.setTotalPenetratingNodeArea(0);
+                        }
+                        const int firstGlobalNode = nodeOffsets[masterIndex];
+                        const int endGlobalNode = nodeOffsets[masterIndex + 1];
+                        if (firstGlobalNode == endGlobalNode ||
+                            (useSurfaceNodeNeighbors &&
+                             (cachedNodeRow == cachedNodeCount ||
+                              cachedNodes.host(cachedNodeRow).value >= endGlobalNode)))
+                        {
+                            continue;
+                        }
+                        const auto& master = levelSetParticles.host(masterIndex);
+                        prepareLevelSetParticleVerletCandidates(
+                            candidates, interactions, levelSetParticles, geometries, master, range,
+                            minimumBoundary, domainLength, periodicAxes);
+                        const auto* surfaceNodes = &geometries.surfaceNode(master.geometryIndex(), 0);
+                        const auto firstMasterContact = blockContacts.size();
+                        neighborRowsByContact.clear();
+                        const auto detectNode = [&](int globalNode, int rowBegin, int rowEnd)
+                        {
+                            const auto& surfaceNode = surfaceNodes[globalNode - firstGlobalNode];
+                            const Vec3 nodeWorldPosition =
+                                master.position() + rotateUnit(master.orientation(), surfaceNode.localPosition());
+                            const auto firstContact = blockContacts.size();
+                            for (int row = rowBegin; row < rowEnd; ++row)
+                            {
+                                const int neighborRow = useSurfaceNodeNeighbors
+                                    ? cachedNeighborRows.host(row).value : row;
+                                const auto& candidate = candidates[neighborRow - range.beginOffset()];
+                                if (appendLevelSetParticleSurfaceNodeContact(
+                                    blockContacts, interactions.particleNeighbors().host(neighborRow),
+                                    interactions, candidate,
+                                    nodeWorldPosition, masterIndex, globalNode, surfaceNode.area()))
+                                {
+                                    neighborRowsByContact.push_back(neighborRow);
+                                }
+                            }
+                            nodeContactRanges[globalNode].setCount(static_cast<int>(blockContacts.size() - firstContact));
+                        };
+                        if (useSurfaceNodeNeighbors)
+                        {
+                            while (cachedNodeRow < cachedNodeCount &&
+                                   cachedNodes.host(cachedNodeRow).value < endGlobalNode)
+                            {
+                                const auto& nodeRange = cachedRanges.host(cachedNodeRow);
+                                detectNode(
+                                    cachedNodes.host(cachedNodeRow).value,
+                                    nodeRange.beginOffset(), nodeRange.endOffset());
+                                ++cachedNodeRow;
+                            }
+                        }
+                        else
+                        {
+                            for (int globalNode = firstGlobalNode; globalNode < endGlobalNode; ++globalNode)
+                            {
+                                detectNode(globalNode, range.beginOffset(), range.endOffset());
+                            }
+                        }
+                        // The full set of penetrating nodes is now known for every pair of this master.
+                        for (std::size_t contactOffset = 0; contactOffset < neighborRowsByContact.size(); ++contactOffset)
+                        {
+                            auto& contact = blockContacts[firstMasterContact + contactOffset];
+                            const int neighborRow = neighborRowsByContact[contactOffset];
+                            const auto& neighbor = interactions.particleNeighbors().host(neighborRow);
+                            contact.setEffectiveMass(computeLevelSetNodeEffectiveMass(
+                                candidates[neighborRow - range.beginOffset()].pairEffectiveMass,
+                                contact.overlap() > 0 ? contact.area() : 0,
+                                neighbor.totalPenetratingNodeArea()));
+                        }
+                    }
+                },
+                particleCount, blockCount);
+
+            const int contactCount = NeighborRange::computeEndOffsets(nodeContactRanges);
+            const auto blockOffsets = computeSearchBlockOffsets(contactsByBlock);
+            auto mergedContacts = prepareMergeBuffer(interactions.contacts(), contactCount, blockCount);
+            launchPublishSearchBlocks(
+                interactions.contacts(), contactsByBlock, mergedContacts, blockOffsets, contactCount);
+            interactions.nodeContactRanges().replaceRowsHost(std::move(nodeContactRanges));
+            return contactCount;
+        }
+    } // namespace
+
+    int launchSearchLevelSetParticleVerletContacts(
+        LevelSetInteractionStorage& interactions,
+        const LevelSetParticleStorage& levelSetParticles,
+        const GeometryStorage& geometries,
+        const SpatialGridStorage& levelSetGrid,
+        const Vec3& domainLength,
+        const FixedArray<bool, 3>& periodicAxes,
+        Real particleSkin,
+        Real surfaceNodeSkin)
+    {
+        const bool periodic = hasPeriodicAxes(periodicAxes);
+        const Vec3* lengths = periodic ? &domainLength : nullptr;
+        const auto* axes = periodic ? &periodicAxes : nullptr;
+        if (particleSkin == 0)
+        {
+            return launchSearchLevelSetLevelSetContacts(
+                interactions, levelSetParticles, geometries, levelSetGrid, lengths, axes);
+        }
+        if (!interactions.hasValidParticleNeighborCache() ||
+            launchComputeLevelSetParticleVerletDisplacement(
+                interactions.particleNeighborReferencePoses(), levelSetParticles, geometries, false) >= particleSkin)
+        {
+            launchBuildLevelSetParticleNeighbors(
+                interactions, levelSetParticles, geometries, levelSetGrid, lengths, axes, particleSkin);
+        }
+        const bool useSurfaceNodeNeighbors = surfaceNodeSkin > 0;
+        if (useSurfaceNodeNeighbors &&
+            (!interactions.hasValidSurfaceNodeNeighborCache() ||
+             launchComputeLevelSetParticleVerletDisplacement(
+                 interactions.surfaceNodeNeighborReferencePoses(), levelSetParticles, geometries, true) >= surfaceNodeSkin))
+        {
+            launchBuildLevelSetParticleSurfaceNodeNeighbors(
+                interactions, levelSetParticles, geometries, levelSetGrid.minimumBoundary(),
+                lengths, axes, surfaceNodeSkin);
+        }
+        return launchDetectLevelSetParticleVerletContacts(
+            interactions, levelSetParticles, geometries, levelSetGrid.minimumBoundary(),
+            lengths, axes, useSurfaceNodeNeighbors);
     }
 } // namespace fundem

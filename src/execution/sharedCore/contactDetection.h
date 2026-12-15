@@ -1,6 +1,7 @@
 /// @file contactDetection.h
 #pragma once
 
+#include "geometry/types/LevelSetVerletEnvelope.h"
 #include "math/Constants.h"
 #include "math/FixedArray.h"
 #include "math/Quaternion.h"
@@ -14,8 +15,44 @@ namespace fundem
     {
         inline constexpr Real k_largestCellFraction = 1 - 0.5 * std::numeric_limits<Real>::epsilon();
         inline constexpr Real k_gridFaceRoundoff = 4 * std::numeric_limits<Real>::epsilon();
-        inline constexpr Real k_trilinearRoundoff = 12 * std::numeric_limits<Real>::epsilon();
         inline constexpr Real k_squaredRadiusRoundoff = 8 * std::numeric_limits<Real>::epsilon();
+        inline constexpr Real k_gridBoundsTransformRoundoff = 32 * std::numeric_limits<Real>::epsilon();
+        inline constexpr Real k_levelSetVerletAxisRoundoff = 32 * std::numeric_limits<Real>::epsilon();
+
+        /// Tests the closed radial and axial intervals of an envelope for an already transformed query.
+        /// @param localPosition Query center in the slave's local frame [m].
+        /// @param queryPosition World query center used to bound transform roundoff [m].
+        /// @param slavePosition World slave center used to bound transform roundoff [m].
+        /// @param bounds Radial minimum and maximum followed by axial minimum and maximum [m].
+        /// @param envelopeAxis Validated local axis of the envelope.
+        /// @param boundingRadius Radius used to scale local transform roundoff [m].
+        /// @param queryRadius Extra query reach, zero for a precomputed sphere-center envelope [m].
+        FUNDEM_MATH_HD inline bool overlapsLocalLevelSetEnvelope(
+            const Vec3& localPosition,
+            const Vec3& queryPosition,
+            const Vec3& slavePosition,
+            const FixedArray<Real, 4>& bounds,
+            LevelSetVerletEnvelopeAxis envelopeAxis,
+            Real boundingRadius,
+            Real queryRadius) noexcept
+        {
+            const int axialIndex = static_cast<int>(envelopeAxis);
+            const Real axialPosition = localPosition[axialIndex];
+            const Real firstRadialPosition = localPosition[(axialIndex + 1) % 3];
+            const Real secondRadialPosition = localPosition[(axialIndex + 2) % 3];
+            const Real radialPosition = sqrt(
+                firstRadialPosition * firstRadialPosition + secondRadialPosition * secondRadialPosition);
+            const Real transformRoundoff = k_gridBoundsTransformRoundoff * (
+                abs(queryPosition.x) + abs(queryPosition.y) + abs(queryPosition.z) +
+                abs(slavePosition.x) + abs(slavePosition.y) + abs(slavePosition.z));
+            const Real localScale = max(boundingRadius, max(abs(axialPosition), radialPosition));
+            // Reserve for near-unit transforms, radial arithmetic, and the cached axis comparison's ignored roundoff.
+            const Real orientationRoundoff = (32 * k_defaultTolerance + 2 * k_levelSetVerletAxisRoundoff) *
+                (localScale + queryRadius);
+            const Real reach = queryRadius + transformRoundoff + orientationRoundoff;
+            return radialPosition + reach >= bounds[0] && radialPosition - reach <= bounds[1] &&
+                   axialPosition + reach >= bounds[2] && axialPosition - reach <= bounds[3];
+        }
     } // namespace detail
 
     /// Returns whether the mobile master owns this sphere-sphere or level-set pair.
@@ -60,6 +97,45 @@ namespace fundem
                hasBoundingSphereOverlap(masterPosition, slavePosition, masterRadius, slaveSearchRadius);
     }
 
+    /// Tests whether the master surface-node sphere can reach the slave's finite interpolation grid.
+    /// @param masterPosition World center of the master particle [m].
+    /// @param slavePosition World center of the selected slave image [m].
+    /// @param slaveOrientation Unit orientation from the slave frame to the world.
+    /// @param gridOrigin First grid node in the slave frame [m].
+    /// @param gridNodeCountsPerAxis Node counts along the grid axes.
+    /// @param gridSpacing Distance between grid nodes [m].
+    /// @param masterBoundingRadius Radius enclosing the master surface nodes [m].
+    FUNDEM_MATH_HD inline bool overlapsLevelSetGridBounds(
+        const Vec3& masterPosition,
+        const Vec3& slavePosition,
+        const Quaternion& slaveOrientation,
+        const Vec3& gridOrigin,
+        const FixedArray<int, 3>& gridNodeCountsPerAxis,
+        Real gridSpacing,
+        Real masterBoundingRadius) noexcept
+    {
+        const Vec3 slaveLocalMasterPosition = inverseRotateUnit(slaveOrientation, masterPosition - slavePosition);
+        // Narrow-phase nodes are transformed and translated in world coordinates before entering the slave frame.
+        const Real worldCoordinateScale =
+            detail::abs(masterPosition.x) + detail::abs(masterPosition.y) + detail::abs(masterPosition.z)
+            + detail::abs(slavePosition.x) + detail::abs(slavePosition.y) + detail::abs(slavePosition.z);
+        const Real transformRoundoff = detail::k_gridBoundsTransformRoundoff * (worldCoordinateScale + masterBoundingRadius);
+        // Both orientations satisfy the rigid-body unit-norm tolerance.
+        const Real paddedRadius = masterBoundingRadius * (1 + 32 * k_defaultTolerance) + transformRoundoff;
+
+        Real squaredDistanceToGrid = 0;
+        for (int axis = 0; axis < 3; ++axis)
+        {
+            const Real lastGridNodeIndex = static_cast<Real>(gridNodeCountsPerAxis[axis] - 1);
+            const Real lastGridNode = detail::fma(lastGridNodeIndex, gridSpacing, gridOrigin[axis]);
+            const Real distanceOutsideGrid = detail::max(
+                gridOrigin[axis] - slaveLocalMasterPosition[axis], slaveLocalMasterPosition[axis] - lastGridNode);
+            const Real distanceToGrid = detail::max(0, distanceOutsideGrid);
+            squaredDistanceToGrid += distanceToGrid * distanceToGrid;
+        }
+        return squaredDistanceToGrid <= paddedRadius * paddedRadius * (1 + detail::k_squaredRadiusRoundoff);
+    }
+
     /// Returns the pair mass for damping [kg]. Two infinite-mass particles contribute zero.
     FUNDEM_MATH_HD constexpr Real computeEffectiveMass(Real masterInverseMass, Real slaveInverseMass) noexcept
     {
@@ -74,6 +150,15 @@ namespace fundem
         Real totalPenetratingNodeArea) noexcept
     {
         return totalPenetratingNodeArea > 0 ? pairEffectiveMass * (penetratingNodeArea / totalPenetratingNodeArea) : 0;
+    }
+
+    /// Tests the squared center distance against the closed, padded sphere contact threshold.
+    /// Coincident centers have no unique contact normal.
+    FUNDEM_MATH_HD constexpr bool hasSphereSphereContact(
+        Real centerDistanceSquared, Real radiusSumSquared) noexcept
+    {
+        return centerDistanceSquared != 0 &&
+               centerDistanceSquared <= radiusSumSquared * (1 + detail::k_squaredRadiusRoundoff);
     }
 
     /// Detects touching or penetrating spheres. Coincident centers have no unique normal.
@@ -97,8 +182,7 @@ namespace fundem
         const Real distanceSquaredBetweenCenters = normSquared(centerSeparation);
         const Real radiusSum = masterRadius + slaveRadius;
         const Real squaredRadiusSum = radiusSum * radiusSum;
-        const Real squaredContactLimit = squaredRadiusSum * (1 + detail::k_squaredRadiusRoundoff);
-        if (distanceSquaredBetweenCenters == 0 || distanceSquaredBetweenCenters > squaredContactLimit)
+        if (!hasSphereSphereContact(distanceSquaredBetweenCenters, squaredRadiusSum))
         {
             point = normal = Vec3::zero();
             overlap = effectiveRadius = 0;
@@ -220,6 +304,8 @@ namespace fundem
     /// Use a query radius of zero for a surface node.
     /// @param[out] cornerIndices Geometry-local sample indices in x-fastest order, unchanged on a miss.
     /// @param[out] cellFraction Fractional coordinates within the cell, unchanged on a miss.
+    /// @param sphereContactEnvelopeBounds Optional local intervals enclosing all eligible sphere-center cells [m].
+    /// @param envelopeAxis Validated local envelope axis when bounds are supplied.
     FUNDEM_MATH_HD inline bool findLevelSetContactCell(
         int (&cornerIndices)[8],
         Vec3& cellFraction,
@@ -231,13 +317,23 @@ namespace fundem
         Real gridSpacing,
         Real inverseGridSpacing,
         Real queryRadius,
-        Real slaveSearchRadius) noexcept
+        Real slaveSearchRadius,
+        const FixedArray<Real, 4>* sphereContactEnvelopeBounds = nullptr,
+        LevelSetVerletEnvelopeAxis envelopeAxis = LevelSetVerletEnvelopeAxis::None) noexcept
     {
         if (!hasBoundingSphereOverlap(queryPosition, slavePosition, queryRadius, slaveSearchRadius))
         {
             return false;
         }
         const Vec3 localPosition = inverseRotateUnit(slaveOrientation, queryPosition - slavePosition);
+        if (sphereContactEnvelopeBounds != nullptr &&
+            (*sphereContactEnvelopeBounds)[0] <= (*sphereContactEnvelopeBounds)[1] &&
+            !detail::overlapsLocalLevelSetEnvelope(
+                localPosition, queryPosition, slavePosition, *sphereContactEnvelopeBounds,
+                envelopeAxis, slaveSearchRadius, 0))
+        {
+            return false;
+        }
         return findLevelSetCell(
             cornerIndices, cellFraction,
             localPosition, gridOrigin, gridNodeCountsPerAxis,

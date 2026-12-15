@@ -2,6 +2,7 @@
 #pragma once
 
 #include "execution/sharedCore/contactDetection.h"
+#include "execution/sharedCore/levelSetParticleVerlet.h"
 #include "geometry/storage/GeometryStorage.h"
 
 #include "math/FixedArray.h"
@@ -143,6 +144,35 @@ namespace fundem::test
         return 0;
     }
 
+    /// Checks buffered queries at a rotated finite grid face and a sign-equivalent reference quaternion.
+    FUNDEM_MATH_HD inline int checkLevelSetParticleVerletCellBounds()
+    {
+        const Vec3 slavePosition{1.e6, -1.e6, 1.e6};
+        const Quaternion slaveOrientation{0.5, 0.5, 0.5, 0.5};
+        const FixedArray<int, 3> counts{3, 3, 3};
+        const Vec3 outsideNode = slavePosition + rotateUnit(slaveOrientation, {2.03125, 0.5, 0.5});
+        FixedArray<int, 3> lowerCell{}, upperCell{};
+        if (!computeLevelSetParticleContactCellBounds(
+                lowerCell, upperCell, outsideNode, slavePosition, slaveOrientation, {}, counts, 1, 1, 0.0625) ||
+            lowerCell[0] != 1 || upperCell[0] != 1 ||
+            computeLevelSetParticleContactCellBounds(
+                lowerCell, upperCell, outsideNode, slavePosition, slaveOrientation, {}, counts, 1, 1, 0.015625))
+        {
+            return __LINE__;
+        }
+
+        const Real contactCorners[8]{0, 1, 1, 1, 1, 1, 1, 1};
+        const Real separatedCorners[8]{0.25, 1, 1, 1, 1, 1, 1, 1};
+        if (!canLevelSetParticleContactCellContainContact(contactCorners) ||
+            canLevelSetParticleContactCellContainContact(separatedCorners) ||
+            computeLevelSetParticleVerletPointDisplacement(
+                slavePosition, slavePosition, slaveOrientation, -slaveOrientation, 1) != 0)
+        {
+            return __LINE__;
+        }
+        return 0;
+    }
+
     FUNDEM_MATH_HD inline int checkCellBoundaries()
     {
         const FixedArray<int, 3> counts{3, 2, 2};
@@ -220,7 +250,8 @@ namespace fundem::test
         {
             return __LINE__;
         }
-        return checkPhysicalGridFaces();
+        const int physicalFaceResult = checkPhysicalGridFaces();
+        return physicalFaceResult == 0 ? checkLevelSetParticleVerletCellBounds() : physicalFaceResult;
     }
 
     FUNDEM_MATH_HD inline int checkLevelSetDetection()

@@ -2,6 +2,7 @@
 #include "data/FastStart.h"
 
 #include "data/AnimationOutput.h"
+#include "geometry/types/LevelSetVerletEnvelope.h"
 #include "math/Indexing.h"
 
 #include <algorithm>
@@ -593,6 +594,10 @@ namespace fundem
                 writeValueColumn(shape.id(), "grid_origin", geometry.gridOrigin());
                 writeValueColumn(shape.id(), "grid_node_counts_per_axis", geometry.gridNodeCountsPerAxis());
                 writeValueColumn(shape.id(), "grid_spacing", geometry.gridSpacing());
+                if (geometry.verletEnvelopeAxis() != LevelSetVerletEnvelopeAxis::None)
+                {
+                    writeValueColumn(shape.id(), "verlet_envelope_axis", geometry.verletEnvelopeAxis());
+                }
                 writeValueColumn(shape.id(), "volume", geometry.volume());
                 writeValueColumn(shape.id(), "unit_density_inertia_tensor", geometry.unitDensityInertiaTensor());
                 writeRows([&](std::size_t row) -> const auto& { return geometries.signedDistance(index, row); },
@@ -615,6 +620,13 @@ namespace fundem
                 const auto origin = readValueColumn<Vec3>(shape.id(), "grid_origin");
                 const auto dimensions = readValueColumn<FixedArray<int, 3>>(shape.id(), "grid_node_counts_per_axis");
                 input.setGrid(origin, dimensions, readValueColumn<Real>(shape.id(), "grid_spacing"));
+                const htri_t hasVerletEnvelopeAxis = H5Lexists(shape.id(), "verlet_envelope_axis", H5P_DEFAULT);
+                checkRead(hasVerletEnvelopeAxis, "verlet_envelope_axis");
+                if (hasVerletEnvelopeAxis > 0)
+                {
+                    input.setVerletEnvelopeAxis(
+                        readValueColumn<LevelSetVerletEnvelopeAxis>(shape.id(), "verlet_envelope_axis"));
+                }
                 input.setVolume(readValueColumn<Real>(shape.id(), "volume"));
                 input.setUnitDensityInertiaTensor(readValueColumn<Mat3>(shape.id(), "unit_density_inertia_tensor"));
                 std::vector<SignedDistance> distances;

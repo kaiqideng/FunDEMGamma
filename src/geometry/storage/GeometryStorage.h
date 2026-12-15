@@ -61,6 +61,11 @@ namespace fundem
         /// @throws std::length_error if any packed table or grid exceeds the supported int count.
         int add(const GeometryInput& input);
 
+        /// Rebuilds configured swept sphere-center bounds from the stored signed-distance grids.
+        /// Call before uploading geometry to the GPU. Pass zero to clear all sphere-center bounds.
+        /// @param maximumSphereRadius Maximum radius of the spheres that can contact the opted-in shapes [m].
+        void buildSphereContactEnvelopes(Real maximumSphereRadius);
+
         /// Exchanges validated host geometry tables before a full device upload.
         void swapRowsHost(GeometryStorage& other) noexcept;
 

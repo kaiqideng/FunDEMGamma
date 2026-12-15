@@ -1,6 +1,7 @@
 /// @file LevelSetContactCandidate.h
 #pragma once
 
+#include "geometry/types/LevelSetVerletEnvelope.h"
 #include "math/Quaternion.h"
 #include "math/Vec3.h"
 
@@ -19,5 +20,6 @@ namespace fundem
         const LevelSetGeometry* slaveGeometry{}; ///< Slave field metadata.
         const SignedDistance* signedDistanceSamples{}; ///< First sample of the slave's contiguous field.
         Real pairEffectiveMass{}; ///< Effective mass of the particle pair before nodal area weighting [kg].
+        LevelSetVerletEnvelopeAxis slaveVerletEnvelopeAxis{LevelSetVerletEnvelopeAxis::None}; ///< Cached slave axis.
     };
 } // namespace fundem

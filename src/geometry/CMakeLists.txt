@@ -20,6 +20,7 @@ target_sources(
             storage/GeometryStorage.h
             types/GeometryInput.h
             types/LevelSetGeometry.h
+            types/LevelSetVerletEnvelope.h
             types/SignedDistance.h
             types/SurfaceNode.h
             types/SurfaceTriangle.h

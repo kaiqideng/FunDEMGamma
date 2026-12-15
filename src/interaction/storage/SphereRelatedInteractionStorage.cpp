@@ -57,7 +57,7 @@ namespace fundem
 
     int SphereRelatedInteractionStorage::downloadContactCount(cudaStream_t stream)
     {
-        const int activeContactCount = readContactCountDevice(stream);
+        const int activeContactCount = NeighborRange::downloadTotalCount(contactRanges_, stream);
         contacts_.ensureRowsDevice(static_cast<std::size_t>(activeContactCount), stream);
         contactCountDevice_ = activeContactCount;
         return contactCountDevice_;
@@ -234,31 +234,4 @@ namespace fundem
         return ownerCount == 0 ? 0 : contactRanges_.host(ownerCount - 1).endOffset();
     }
 
-#if FUNDEMGAMMA_HAS_CUDA
-    int SphereRelatedInteractionStorage::readContactCountDevice(cudaStream_t stream) const
-    {
-        const auto endOffsets = contactRanges_.device<NeighborRange::EndOffsetField>();
-        if (endOffsets.size == 0)
-        {
-            return 0;
-        }
-        int activeContactCount = 0;
-        const int* finalEndOffset = endOffsets.data + (endOffsets.size - 1);
-        cudaError_t status = cudaMemcpyAsync(&activeContactCount, finalEndOffset, sizeof(activeContactCount),
-                                             cudaMemcpyDeviceToHost, stream);
-        if (status == cudaSuccess)
-        {
-            status = cudaStreamSynchronize(stream);
-        }
-        else
-        {
-            throw std::runtime_error(cudaGetErrorString(status));
-        }
-        if (activeContactCount < 0)
-        {
-            throw std::range_error("The final device contact range end offset is negative.");
-        }
-        return activeContactCount;
-    }
-#endif
 } // namespace fundem

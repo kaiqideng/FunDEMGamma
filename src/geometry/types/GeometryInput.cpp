@@ -20,6 +20,11 @@ namespace fundem
         return gridSpacing_;
     }
 
+    LevelSetVerletEnvelopeAxis GeometryInput::verletEnvelopeAxis() const noexcept
+    {
+        return verletEnvelopeAxis_;
+    }
+
     Real GeometryInput::volume() const noexcept
     {
         return volume_;
@@ -53,6 +58,11 @@ namespace fundem
         gridOrigin_ = gridOrigin;
         gridNodeCountsPerAxis_ = gridNodeCountsPerAxis;
         gridSpacing_ = gridSpacing;
+    }
+
+    void GeometryInput::setVerletEnvelopeAxis(LevelSetVerletEnvelopeAxis axis) noexcept
+    {
+        verletEnvelopeAxis_ = axis;
     }
 
     void GeometryInput::setVolume(Real volume) noexcept
