@@ -192,6 +192,15 @@ The executable reads the copy of `Gomboc.obj` placed beside it by CMake.
 Open `tutorial/gombocDrop/gombocDrop-output/animation/animation.pvsm`
 from the build directory to view the result.
 
+For a shorter trial, pass the mesh, a separate output directory, and a step
+count. This command runs 10,000 steps (0.5 s) and writes 11 animation frames.
+
+~~~bash
+./tutorial/gombocDrop/gombocDrop ./tutorial/gombocDrop/Gomboc.obj ./gomboc-drop-smoke 10000
+~~~
+
+Open `gomboc-drop-smoke/animation/animation.pvsm` from the build directory.
+
 ### Other examples and validation cases
 
 | Case or example | Build target | Description |

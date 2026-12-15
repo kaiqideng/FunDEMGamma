@@ -1,10 +1,11 @@
 # FunDEMGamma
 
-FunDEMGamma is a C++17 and CUDA computational core for the discrete element
-method (DEM). It models spherical and level-set particles, frictional contacts,
-and bonded interactions. A model can run on the CPU, on one NVIDIA GPU, or in
-Hybrid mode. FunDEMGamma includes periodic contact search and can write
-fast-start archives and VTKHDF animation frames when HDF5 is available.
+FunDEMGamma is a C++17 computational core for the discrete element method
+(DEM). It models spherical and level-set particles, frictional contacts, and
+bonded interactions. A CPU-only build uses `FUNDEMGAMMA_ENABLE_CUDA=OFF`.
+A CUDA build adds single-GPU and Hybrid execution. FunDEMGamma supports
+periodic contact search. HDF5 enables fast-start archives and VTKHDF
+animation frames.
 
 The optional SPH–DEM solver couples a 3D SPHinXsys fluid to level-set
 bodies on the CPU.
@@ -27,6 +28,8 @@ The [documentation index](doc/README.md) groups the guides by task.
 ## Development
 
 The [design notes](DESIGN.md) describe the solver architecture and code style.
+The [performance notes](doc/Performance.md) document the sphere-contact search
+benchmark and its measurement scope.
 
 ## License
 

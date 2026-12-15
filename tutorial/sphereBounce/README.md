@@ -19,8 +19,10 @@ to build and run it.
 After building with HDF5, run `./tutorial/sphereBounce/sphereBounce` from the
 build directory. The default output folder is `sphereBounce-output/` beside the
 executable. To select a different folder, pass it as the only argument. Use a
-dedicated output folder because a new run clears earlier results there. The
-executable prints the absolute animation path at startup.
+dedicated output folder. The first initialization clears earlier animation
+output and preserves the last published `restart.fstart` until the solver
+publishes a new checkpoint. The executable prints the absolute animation
+path at startup.
 
 The `DEMSolver` writes a frame every 50 steps (0.005 s), from step 0 through step 20,000. The `animation` directory contains `geometry.vtkhdf` and the `frame_step_*.vtkhdf` sequence.
 

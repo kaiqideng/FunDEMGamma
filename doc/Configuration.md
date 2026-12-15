@@ -23,7 +23,7 @@ See the [Ubuntu and WSL quick start](QuickStart-Ubuntu-WSL.md) for a complete mi
 | --- | --- | --- |
 | `setExecutionCpu(int cpuThreadCount)` | | Select CPU execution. Use a positive OpenMP thread count. |
 | `setExecutionGpu(int gpuDeviceId)` | | Select a visible CUDA device in a CUDA build. IDs are zero-based. |
-| `setExecutionHybrid(int cpuThreadCount, int gpuDeviceId)` | | Select a visible CUDA device for spheres and an OpenMP thread count for host work. |
+| `setExecutionHybrid(int cpuThreadCount, int gpuDeviceId)` | | Select a visible CUDA device for sphere integration and contacts involving spheres. The CPU integrates level-set particles and handles level-set–level-set contacts. |
 | `setDomain(const Vec3& minimumBoundary, const Vec3& maximumBoundary)` | `minimumBoundary()`, `maximumBoundary()` | Order the finite world-space search bounds [m] on every axis. A periodic axis needs positive length. |
 | `setPeriodicAxes(bool periodicX, bool periodicY, bool periodicZ)` | | Enable periodic images per axis. All three axes default to off. |
 | `setGravity(const Vec3& gravity)` | `gravity()` | Set gravity [m/s²]. The default is `(0, 0, −9.81)`. |
@@ -33,6 +33,12 @@ See the [Ubuntu and WSL quick start](QuickStart-Ubuntu-WSL.md) for a complete mi
 | `loadFastStart(const std::filesystem::path& path)` | `stepIndex()`, `time()`, `timeStep()` | With HDF5, restore the saved model, state and time step into a fresh solver. The new run starts at step and time zero. Set execution and output options, then schedule steps with `addSteps()`. |
 | `setAnimationOutputIntervalSteps(std::size_t intervalSteps)` | `animationOutputIntervalSteps()` | Set the interval between animation frames in positive steps. |
 | `setAnimationOutputFields(const AnimationOutputFields& extraFields)` | | Replace the selection of optional animation columns. |
+
+Before a run with periodic boundaries, size each periodic domain axis so
+that the maximum contact-search reach is strictly less than half its length.
+For models containing spheres and level-set geometry, build the signed-distance
+grid with enough padding to satisfy the [sphere-query boundary requirement](#level-set-geometry).
+[Contact search](../DESIGN.md#contact-detection)
 
 The animation interval defaults to 1,000,000 steps. The first successful
 initialization fixes execution settings, output settings, all domain bounds

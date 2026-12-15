@@ -419,6 +419,10 @@ Use the [Configuration API](doc/Configuration.md) for input fields, units and ro
 
 The [bonded cantilever case](validation/bondCantilever/README.md) compares beam deflection with a reference solution. The [external comparison report](validation/externalComparison/report/README.md) lists observables and errors for FunDEMGamma, LAMMPS and PFC cases.
 
+The [sphere-pair benchmark](doc/Performance.md) records development timings
+for candidate caching, separates search from whole-step time, and checks
+the final contact pairs.
+
 Report the workload and hardware alongside any performance measurement. Include particle and contact counts, time per step and peak memory where relevant.
 
 ## 6. Code style

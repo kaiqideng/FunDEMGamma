@@ -35,7 +35,9 @@ Run `./tutorial/gombocDrop/gombocDrop` from the build directory. CMake copies
 same directory and prints the absolute animation path at startup.
 
 To choose an OBJ or output directory, use `gombocDrop OBJ_PATH OUTPUT_DIRECTORY [STEPS]`.
-Use a dedicated output folder because a new run clears earlier results there.
+Use a dedicated output folder. The first initialization clears earlier animation
+output and preserves the last published `restart.fstart` until the solver
+publishes a new checkpoint.
 The optional step count changes only the duration. With 10,000 steps the solver
 writes 11 animation frames from 0 to 0.5 s, covering the initial drop and impact.
 The full 120 s configuration is the default.

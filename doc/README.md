@@ -22,4 +22,7 @@
 - [Bonded cantilever](../validation/bondCantilever/README.md)
 - [LAMMPS and PFC comparisons](../validation/externalComparison/README.md)
 
-The [design notes](../DESIGN.md) cover solver architecture and code style.
+## Design and performance
+
+- [Design notes](../DESIGN.md) cover solver architecture and code style.
+- [Performance notes](Performance.md) record the development benchmark for sphere-pair candidate caching.
