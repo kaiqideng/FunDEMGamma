@@ -37,6 +37,18 @@ namespace fundem
         KernelCorrection kernelCorrection{KernelCorrection::None}; ///< Shared fluid and wall gradient correction.
     };
 
+    /// Finite circular inlet in world coordinates, using the common fluid material and spacing.
+    class FluidJet
+    {
+    public:
+        Vec3 outletCenter{}; ///< Center of the outlet plane [m].
+        Vec3 direction{};    ///< Nonzero downstream axis, normalized when preparing the inlet.
+        Real radius{0};      ///< Radius of the circular cross section [m].
+        Real speed{0};       ///< Prescribed axial velocity [m/s].
+        Real startTime{0};   ///< Start on the original fluid clock, preserved across restarts [s].
+        Real duration{0};    ///< Duration of the prescribed supply [s].
+    };
+
     /// Initial particle input. Its insertion index is preserved when native rows are sorted.
     struct FluidParticleInput
     {
@@ -54,7 +66,9 @@ namespace fundem
         Vec3 position{}; ///< Last committed world-space position [m].
         Vec3 velocity{}; ///< Velocity after the accepted acoustic step [m/s].
         Real density{};  ///< Current density [kg/m³].
-        Real pressure{}; ///< Native pressure [Pa].
+        Real pressure{}; ///< Pressure from the accepted density and the fluid equation of state [Pa].
+        int jetIndex{-1}; ///< Insertion index of the source jet, or -1 for initial fluid.
+        bool isJetInlet{false}; ///< Prescribed only until the particle crosses the outlet.
     };
 
     /// Fixed local geometry of one native wall particle.
@@ -96,5 +110,6 @@ namespace fundem
         Real DEMEndpointTime{};    ///< DEM evaluation time when this snapshot was published [s].
         Real acceptedTime{};       ///< Last accepted acoustic endpoint [s].
         Real positionCommitTime{}; ///< Time of the last native particle position update [s].
+        std::size_t jetCount{};    ///< Configured inlets, including those scheduled to start later.
     };
 } // namespace fundem

@@ -24,6 +24,9 @@ namespace
     using namespace fundem;
 
     constexpr Real k_spacing = 0.05;
+    constexpr Real k_smoothingLength = 1.3 * k_spacing;
+    constexpr Real k_soundSpeed = 20;
+    constexpr Real k_initialFluidSpeed = 0.1;
     constexpr Real k_referenceDensity = 1000;
     constexpr Real k_mass = k_referenceDensity * k_spacing * k_spacing * k_spacing;
     constexpr Real k_demTimeStep = 0.0001;
@@ -82,6 +85,7 @@ namespace
         using DEMSolver::addSteps;
         using DEMSolver::levelSetParticles;
         using DEMSolver::stepIndex;
+        using DEMSolver::setTimeStep;
         using DEMSolver::time;
         using SPHDEMSolver::step;
 
@@ -106,6 +110,12 @@ namespace
 
         void configure() override
         {
+            configurePlate({}, true);
+        }
+
+        /// Selects the plate's initial translation and whether fluid reactions can accelerate it.
+        void configurePlate(const Vec3& initialVelocity, bool infiniteMass, Real fluidOffsetX = 0)
+        {
             setExecutionCpu(cpuThreadCount_);
             setDomain({-1, -1, -1}, {1, 1, 1});
             setTimeStep(k_demTimeStep);
@@ -113,7 +123,7 @@ namespace
             setOutputDirectory(output_.string());
             setWallLoadOutputEnabled(true);
             setFluidConfig({{-1, -1, -1}, {1, 1, 1},
-                            {k_spacing, 1.3 * k_spacing, k_referenceDensity, 20, 0.001}, 1, correction_});
+                            {k_spacing, k_smoothingLength, k_referenceDensity, k_soundSpeed, 0.001}, 1, correction_});
             setWallSampling({0, 0, 0}, k_spacing);
 
             ParticleMaterial material;
@@ -123,13 +133,15 @@ namespace
             const int materialIndex = add(material);
 
             levelset::BoxWall box({0.4, 0.1, 0.4});
-            box.buildLevelsetGrid(0.025, 4);
+            box.buildLevelsetGrid(0.025, 4, infiniteMass);
             LevelSetParticle wall;
             wall.setGeometryAndParticleMaterialIndices(geometries(), particleMaterials(), add(box), materialIndex);
-            wall.setInfiniteMass();
-            wall.setPosition({-0.6, 0.6, 0.6});
-            add(wall);
+            auto unboundWall = wall;
+            unboundWall.setInfiniteMass();
+            unboundWall.setPosition({-0.6, 0.6, 0.6});
+            add(unboundWall);
             wall.setPosition(k_wallCenter);
+            wall.setVelocity(initialVelocity);
             require(bindLevelSetWall(static_cast<std::size_t>(add(wall)), prescribedMotion_) == 0,
                     "The first wall binding must be indexed by owner zero.");
 
@@ -139,8 +151,9 @@ namespace
                 {
                     for (int x = -2; x < 2; ++x)
                     {
-                        add(FluidParticleInput{k_spacing * Vec3{x + 0.5, y + 0.5, z + 0.5},
-                                               {0, -0.1, 0}, k_mass, k_referenceDensity, std::nullopt});
+                        const Vec3 position = k_spacing * Vec3{x + 0.5, y + 0.5, z + 0.5} + Vec3{fluidOffsetX, 0, 0};
+                        add(FluidParticleInput{position, {0, -k_initialFluidSpeed, 0}, k_mass, k_referenceDensity,
+                                               std::nullopt});
                     }
                 }
             }
@@ -251,6 +264,356 @@ namespace
         std::string firstLoad;
         require(std::getline(wallLoadsCsv, firstLoad) && !firstLoad.empty(),
                 "The wall-load CSV did not contain a reaction record.");
+    }
+
+    constexpr Real k_columnSpacing = 0.008;
+
+    /// A small wall-free fluid column isolates the acoustic and advection clocks from DEM contacts.
+    class FluidColumn final : public SPHDEMSolver
+    {
+    public:
+        explicit FluidColumn(const fs::path& output, Real referenceVelocity = 1)
+            : referenceVelocity_(referenceVelocity)
+        {
+            setExecutionCpu(1);
+            setOutputDirectory(output.string());
+        }
+
+        using DEMSolver::addSteps;
+        using DEMSolver::time;
+        using SPHDEMSolver::add;
+        using SPHDEMSolver::setGravity;
+
+        /// Sets the shared fluid parameters for a column or an initially empty jet domain.
+        void configureDomain()
+        {
+            setDomain({-0.08, -0.08, -0.08}, {0.08, 0.08, 0.08});
+            setTimeStep(k_demTimeStep);
+            setGravity({});
+            setFluidConfig({{-0.08, -0.08, -0.08}, {0.08, 0.08, 0.08},
+                            {k_columnSpacing, 0.01, k_referenceDensity, 20, 0.001}, referenceVelocity_});
+        }
+
+        void configure() override
+        {
+            configureDomain();
+            constexpr Real k_columnMass = k_referenceDensity * k_columnSpacing * k_columnSpacing * k_columnSpacing;
+            for (int z = -2; z < 2; ++z)
+            {
+                for (int y = 0; y < 3; ++y)
+                {
+                    for (int x = -2; x < 2; ++x)
+                    {
+                        add(FluidParticleInput{k_columnSpacing * Vec3{x + 0.5, y + 0.5, z + 0.5},
+                                               {}, k_columnMass, k_referenceDensity, std::nullopt});
+                    }
+                }
+            }
+        }
+
+    private:
+        Real referenceVelocity_;
+    };
+
+    /// A zero initial speed must not prevent gravity-driven motion from reaching committed positions.
+    void checkGravityStartup(const fs::path& output)
+    {
+        FluidColumn solver(output, 0);
+        solver.configure();
+        solver.setGravity({0, -9.81, 0});
+        constexpr Real k_initialHeight = 0.5 * k_columnSpacing;
+        solver.addSteps(400);
+        solver.run();
+        const auto& result = solver.result();
+        require(!result.fluid.empty() && result.positionCommitTime > 0 &&
+                    result.positionCommitTime <= result.acceptedTime &&
+                    result.fluid.front().position.y < k_initialHeight && result.fluid.front().velocity.y < 0,
+                "A fluid at rest with zero reference velocity did not commit its fall under gravity.");
+    }
+
+    /// At rest the acoustic limit 0.6 h / c is exactly three DEM steps for this column.
+    void checkAcousticEndpoint(const fs::path& output)
+    {
+        FluidColumn continuous(output / "continuous");
+        continuous.configure();
+        continuous.addSteps(3);
+        continuous.run();
+        require(isNearlyEqual(continuous.result().acceptedTime, continuous.time()),
+                "The acoustic endpoint did not coincide with the third DEM step.");
+
+#if defined(FUNDEMGAMMA_TEST_HAS_HDF5)
+        FluidColumn first(output / "first");
+        first.configure();
+        first.addSteps(1);
+        first.run();
+        require(first.result().acceptedTime == 0, "A partial acoustic step was accepted prematurely.");
+
+        FluidColumn resumed(output / "resumed");
+        resumed.loadFastStart(output / "first" / "restart.fstart");
+        resumed.addSteps(2);
+        resumed.run();
+        require(isNearlyEqual(resumed.result().acceptedTime, resumed.time()) &&
+                    isNearlyEqual(resumed.result().acceptedTime + first.time(), continuous.result().acceptedTime),
+                "Resetting the DEM clock deferred an acoustic step that ends exactly at the restored endpoint.");
+#endif
+    }
+
+    /// Compares published observations and times in the resumed DEM time coordinates.
+    void requireEqualResults(const SPHCouplingResult& actual, const SPHCouplingResult& expected, Real savedDEMTime)
+    {
+        require(isNearlyEqual(actual.DEMEndpointTime, expected.DEMEndpointTime - savedDEMTime, 1e-12, 0) &&
+                    isNearlyEqual(actual.acceptedTime, expected.acceptedTime - savedDEMTime, 1e-12, 0) &&
+                    isNearlyEqual(actual.positionCommitTime, expected.positionCommitTime - savedDEMTime, 1e-12, 0),
+                "The coupled checkpoint changed the published phase clocks.");
+        require(actual.jetCount == expected.jetCount && actual.fluid.size() == expected.fluid.size(),
+                "The coupled checkpoint changed the number of jets or fluid particles.");
+        for (std::size_t row = 0; row < actual.fluid.size(); ++row)
+        {
+            const auto& a = actual.fluid[row];
+            const auto& b = expected.fluid[row];
+            require(a.originalId == b.originalId && a.jetIndex == b.jetIndex && a.isJetInlet == b.isJetInlet &&
+                        isNearlyEqual(a.position, b.position) &&
+                        isNearlyEqual(a.velocity, b.velocity) && isNearlyEqual(a.density, b.density) &&
+                        isNearlyEqual(a.pressure, b.pressure),
+                    "The coupled checkpoint changed a published fluid row.");
+        }
+        require(actual.wallLoads.size() == expected.wallLoads.size(), "The coupled checkpoint changed wall loads.");
+        for (std::size_t owner = 0; owner < actual.wallLoads.size(); ++owner)
+        {
+            const auto& a = actual.wallLoads[owner];
+            const auto& b = expected.wallLoads[owner];
+            require(isNearlyEqual(a.force, b.force) && isNearlyEqual(a.torque, b.torque) &&
+                        isNearlyEqual(a.torqueCenter, b.torqueCenter) &&
+                        isNearlyEqual(a.sampleTime, b.sampleTime - savedDEMTime, 1e-12, 0) &&
+                        isNearlyEqual(a.wallMotionTime, b.wallMotionTime - savedDEMTime, 1e-12, 0),
+                    "The coupled checkpoint changed a cached wall reaction.");
+        }
+    }
+
+    /// Five points per layer, six layers in total, with the outlet below the initial fluid column.
+    constexpr FluidJet k_delayedJet{{-0.016, -0.045, 0}, {3, 0, 0}, k_columnSpacing, 2, 0.004, 0.024};
+
+    /// Invalid inlets must be rejected before any fluid step is taken.
+    void checkInvalidJets(const fs::path& output)
+    {
+        auto zeroSpeed = k_delayedJet;
+        zeroSpeed.speed = 0;
+        auto zeroDirection = k_delayedJet;
+        zeroDirection.direction = {};
+        for (const auto& jet : {zeroSpeed, zeroDirection})
+        {
+            FluidColumn solver(output);
+            solver.configure();
+            bool rejected = false;
+            try
+            {
+                solver.add(jet);
+                solver.initialize();
+            }
+            catch (const std::invalid_argument&)
+            {
+                rejected = true;
+            }
+            require(rejected, "A jet with zero speed or direction was accepted.");
+        }
+    }
+
+    /// Two signed directions share one fluid body, but only their own unreleased layers are constrained.
+    void checkJetVelocityConditions(const fs::path& output)
+    {
+        FluidColumn solver(output, 2);
+        solver.configureDomain();
+        solver.setGravity({0, 0, -9.81});
+        solver.add(FluidJet{{0, 0.04, 0}, {-4, 3, 0}, k_columnSpacing, 2, 0, 0.024});
+        solver.add(FluidJet{{0, -0.04, 0}, {0, 0, -1}, k_columnSpacing, 1, 0, 0.032});
+        solver.addSteps(60);
+        solver.run();
+
+        // At 6 ms the oblique jet releases its second disk. The vertical jet released one at 4 ms.
+        std::size_t released[2]{};
+        std::size_t constrained[2]{};
+        for (const auto& row : solver.result().fluid)
+        {
+            require(row.jetIndex == 0 || row.jetIndex == 1, "Unexpected jet index.");
+            if (row.isJetInlet)
+            {
+                const Vec3 expectedVelocity = row.jetIndex == 0 ? Vec3{-1.6, 1.2, 0} : Vec3{0, 0, -1};
+                require(isNearlyEqual(row.velocity, expectedVelocity), "Wrong native inlet velocity.");
+                ++constrained[row.jetIndex];
+            }
+            else
+            {
+                ++released[row.jetIndex];
+            }
+        }
+        require(released[0] == 10 && released[1] == 5 && constrained[0] == 20 && constrained[1] == 15,
+                "A velocity boundary changed its jet's release schedule.");
+    }
+
+    /// Check the two source populations after injection and the first native reorder.
+    void checkColumnWithJet(const fs::path& output)
+    {
+        FluidColumn solver(output, 20);
+        solver.configure();
+        require(solver.add(k_delayedJet) == 0, "Initial fluid particles must not consume jet indices.");
+        solver.addSteps(300);
+        solver.run();
+        const auto& result = solver.result();
+        constexpr std::size_t k_columnCount = 4 * 3 * 4;
+        require(result.jetCount == 1 && result.fluid.size() == k_columnCount + 6 * 5,
+                "The combined column and jet have the wrong particle count.");
+        for (std::size_t id = 0; id < result.fluid.size(); ++id)
+        {
+            const auto& row = result.fluid[id];
+            const bool fromJet = id >= k_columnCount;
+            require(row.originalId == id && row.jetIndex == (fromJet ? 0 : -1) && !row.isJetInlet &&
+                        (row.position.y < -0.025) == fromJet,
+                    "Appending and sorting jet particles changed their source or original ID.");
+        }
+    }
+
+#if defined(FUNDEMGAMMA_TEST_HAS_HDF5)
+    /// A checkpoint before the first jet starts has no particle rows but retains the inlet clock.
+    void checkEmptyJetCheckpoint(const fs::path& output)
+    {
+        FluidColumn first(output / "first");
+        first.configureDomain();
+        first.add(k_delayedJet);
+        first.addSteps(17);
+        first.run();
+        require(first.result().fluid.empty() && first.result().jetCount == 1,
+                "An inactive jet must not seed an empty tank before its start time.");
+
+        FluidColumn resumed(output / "resumed");
+        resumed.loadFastStart(output / "first" / "restart.fstart");
+        resumed.addSteps(43);
+        resumed.run();
+
+        FluidColumn continuous(output / "continuous");
+        continuous.configureDomain();
+        continuous.add(k_delayedJet);
+        continuous.addSteps(60);
+        continuous.run();
+        requireEqualResults(resumed.result(), continuous.result(), first.time());
+
+        // At 6 ms the first layer crosses the outlet and one replacement joins the four-layer buffer.
+        const auto& rows = resumed.result().fluid;
+        require(rows.size() == 25, "Resuming from zero particles shifted the first layer crossing.");
+        for (std::size_t id = 0; id < rows.size(); ++id)
+        {
+            const auto& row = rows[id];
+            require(row.originalId == id && row.jetIndex == 0 && row.isJetInlet == (id >= 5) &&
+                        isNearlyEqual(row.velocity, Vec3{2, 0, 0}),
+                    "The restored jet lost its layer order, normalized velocity or release state.");
+        }
+    }
+#endif
+
+    /// A translating infinite-mass plate must move its SPH boundary even without a motion callback.
+    void checkInitialWallVelocity(const fs::path& output)
+    {
+        CouplingProbe solver(output, false, 1);
+        solver.configurePlate(k_wallVelocity, true);
+        solver.addSteps(100);
+        solver.run();
+        const auto& loads = solver.result().wallLoads;
+        require(loads.size() == 1 && loads.front().wallMotionTime > 0,
+                "The moving plate did not produce a sampled wall reaction.");
+        const auto& load = loads.front();
+        require(isNearlyEqual(solver.appliedWallState().position, k_wallCenter + solver.time() * k_wallVelocity) &&
+                    isNearlyEqual(load.torqueCenter, k_wallCenter + load.wallMotionTime * k_wallVelocity),
+                "An infinite-mass plate moved in DEM but its SPH torque center was left behind.");
+    }
+
+    /// Compare one coarse DEM step with two unequal acoustic intervals about the same reference point.
+    void checkWeightedReaction(const fs::path& output, bool moving)
+    {
+        constexpr Real k_coarseStep = 0.003;
+        // The initial acoustic CFL bound uses a positive sound speed and the initial fluid speed.
+        constexpr Real k_firstStep = 0.6 * k_smoothingLength / (k_soundSpeed + k_initialFluidSpeed);
+        constexpr Real k_secondStep = k_coarseStep - k_firstStep;
+        static_assert(k_secondStep > 0 && k_secondStep < k_firstStep);
+
+        CouplingProbe fine(output / "fine", moving, 1);
+        fine.configurePlate({}, true, k_spacing); // An off-center fluid column also exercises torque.
+        const auto advance = [&](Real interval)
+        {
+            fine.setTimeStep(interval);
+            fine.addSteps(1);
+            fine.run();
+            const auto& result = fine.result();
+            require(result.wallLoads.size() == 1 && isNearlyEqual(result.acceptedTime, fine.time()),
+                    "The reference DEM interval must end on an acoustic endpoint.");
+            return result.wallLoads.front();
+        };
+        const auto first = advance(k_firstStep);
+        const auto second = advance(k_secondStep);
+        require(isNearlyEqual(second.wallMotionTime, first.sampleTime) &&
+                    !isNearlyEqual(first.force, second.force) && !isNearlyEqual(first.torque, second.torque),
+                "The reference intervals must exercise two distinct wall reactions.");
+
+        CouplingProbe coarse(output / "coarse", moving, 1);
+        coarse.configurePlate({}, true, k_spacing);
+        coarse.setTimeStep(k_coarseStep);
+        coarse.addSteps(1);
+        coarse.run();
+        const auto& result = coarse.result();
+        require(result.wallLoads.size() == 1 && isNearlyEqual(result.acceptedTime, fine.time()),
+                "The coarse DEM interval ended before the last acoustic substep.");
+        const auto& load = result.wallLoads.front();
+        const auto plate = coarse.appliedWallState();
+        const Vec3 impulse = first.force * k_firstStep + second.force * k_secondStep;
+        const Vec3 torqueShift = cross(second.torqueCenter - first.torqueCenter, second.force);
+        require(!moving || normSquared(torqueShift) > 0, "The translating plate did not change the torque reference.");
+        const Vec3 angularImpulse = first.torque * k_firstStep + (second.torque + torqueShift) * k_secondStep;
+        const Vec3 plateAngularImpulse = angularImpulse + cross(first.torqueCenter - plate.position, impulse);
+        require(isNearlyEqual(load.force * k_coarseStep, impulse) &&
+                    isNearlyEqual(load.torque * k_coarseStep, angularImpulse) &&
+                    isNearlyEqual((plate.force - k_externalForce) * k_coarseStep, impulse) &&
+                    isNearlyEqual((plate.torque - k_externalTorque) * k_coarseStep, plateAngularImpulse),
+                "A coarse DEM step lost linear or angular impulse from an acoustic substep.");
+    }
+
+    /// Preserve the open wall interval when reinitializing at a completed DEM endpoint.
+    void checkFreePlateContinuation(const fs::path& output, Real timeStep, std::size_t splitStep, std::size_t totalSteps)
+    {
+        CouplingProbe continuous(output / "continuous", false, 1);
+        continuous.configurePlate({}, false);
+        continuous.setTimeStep(timeStep);
+        continuous.addSteps(totalSteps);
+        continuous.run();
+        const auto& expected = continuous.levelSetParticles().host(k_wallRow);
+        require(expected.inverseMass() > 0 && expected.position().y < k_wallCenter.y &&
+                    !continuous.result().wallLoads.empty(),
+                "The free plate fixture did not exercise moving-wall feedback.");
+
+        const auto compare = [&](const CouplingProbe& solver, Real timeOrigin)
+        {
+            const auto& actual = solver.levelSetParticles().host(k_wallRow);
+            require(isNearlyEqual(actual.position(), expected.position()) &&
+                        isNearlyEqual(actual.velocity(), expected.velocity()) &&
+                        isNearlyEqual(actual.orientation(), expected.orientation()) &&
+                        isNearlyEqual(actual.angularVelocity(), expected.angularVelocity()) &&
+                        isNearlyEqual(actual.force(), expected.force()) &&
+                        isNearlyEqual(actual.torque(), expected.torque()),
+                    "Splitting the run changed the free plate trajectory or reaction.");
+            requireEqualResults(solver.result(), continuous.result(), timeOrigin);
+        };
+
+        CouplingProbe split(output / "split", false, 1);
+        split.configurePlate({}, false);
+        split.setTimeStep(timeStep);
+        split.addSteps(splitStep);
+        split.run();
+#if defined(FUNDEMGAMMA_TEST_HAS_HDF5)
+        CouplingProbe resumed(output / "resumed", false, 1);
+        resumed.configureResume(output / "split" / "restart.fstart", totalSteps - splitStep);
+        resumed.run();
+        compare(resumed, split.time());
+#endif
+        split.addSteps(totalSteps - splitStep);
+        split.run();
+        compare(split, 0);
     }
 
 #if defined(FUNDEMGAMMA_TEST_HAS_HDF5)
@@ -376,36 +739,6 @@ namespace
                 "A rejected checkpoint must leave the solver reusable for a valid pair.");
     }
 
-    /// Compares published observations and times in the resumed DEM time coordinates.
-    void requireEqualResults(const SPHCouplingResult& actual, const SPHCouplingResult& expected, Real savedDEMTime)
-    {
-        require(isNearlyEqual(actual.DEMEndpointTime, expected.DEMEndpointTime - savedDEMTime, 1e-12, 0) &&
-                    isNearlyEqual(actual.acceptedTime, expected.acceptedTime - savedDEMTime, 1e-12, 0) &&
-                    isNearlyEqual(actual.positionCommitTime, expected.positionCommitTime - savedDEMTime, 1e-12, 0),
-                "The coupled checkpoint changed the published phase clocks.");
-        require(actual.fluid.size() == expected.fluid.size(), "The coupled checkpoint changed fluid count.");
-        for (std::size_t row = 0; row < actual.fluid.size(); ++row)
-        {
-            const auto& a = actual.fluid[row];
-            const auto& b = expected.fluid[row];
-            require(a.originalId == b.originalId && isNearlyEqual(a.position, b.position) &&
-                        isNearlyEqual(a.velocity, b.velocity) && isNearlyEqual(a.density, b.density) &&
-                        isNearlyEqual(a.pressure, b.pressure),
-                    "The coupled checkpoint changed a published fluid row.");
-        }
-        require(actual.wallLoads.size() == expected.wallLoads.size(), "The coupled checkpoint changed wall loads.");
-        for (std::size_t owner = 0; owner < actual.wallLoads.size(); ++owner)
-        {
-            const auto& a = actual.wallLoads[owner];
-            const auto& b = expected.wallLoads[owner];
-            require(isNearlyEqual(a.force, b.force) && isNearlyEqual(a.torque, b.torque) &&
-                        isNearlyEqual(a.torqueCenter, b.torqueCenter) &&
-                        isNearlyEqual(a.sampleTime, b.sampleTime - savedDEMTime, 1e-12, 0) &&
-                        isNearlyEqual(a.wallMotionTime, b.wallMotionTime - savedDEMTime, 1e-12, 0),
-                    "The coupled checkpoint changed a cached wall reaction.");
-        }
-    }
-
     /// Fails an extension write while retaining the committed coupled archive in place.
     void checkCheckpointPublicationFailure(const fs::path& checkpoint)
     {
@@ -446,16 +779,14 @@ namespace
                 "An extension publication error must occur after the run's last requested DEM step.");
     }
 
-    /// Compares a fresh loaded solver with uninterrupted execution across a prepared acoustic step.
+    /// Compares a restored solver with uninterrupted execution across an open coupling interval.
     void checkFastStart(const fs::path& output, bool prescribedMotion, std::size_t splitStep)
     {
         constexpr std::size_t totalSteps = 240;
         const auto correction = prescribedMotion ? KernelCorrection::Linear : KernelCorrection::None;
         CouplingProbe continuous(output / "continuous", prescribedMotion, 1, correction);
         continuous.configure();
-        continuous.addSteps(splitStep);
-        continuous.run();
-        continuous.addSteps(totalSteps - splitStep);
+        continuous.addSteps(totalSteps);
         continuous.run();
         require(fs::is_regular_file(output / "continuous/animation/fluid/frame_step_000000000000.vtkhdf"),
                 "The first coupled step did not record the initial fluid frame.");
@@ -526,7 +857,7 @@ namespace
                     isNearlyEqual(actualWall.position, expectedWall.position) &&
                     isNearlyEqual(actualWall.force, expectedWall.force) &&
                     isNearlyEqual(actualWall.torque, expectedWall.torque),
-                "The restored DEM trajectory or wall reaction differs from the reinitialized live solver.");
+                "The restored DEM trajectory or wall reaction differs from the uninterrupted live solver.");
         requireEqualResults(resumed.result(), continuous.result(), first.time());
         require(fs::is_regular_file(output / "first/animation/frame_step_000000000000.vtkhdf") &&
                     fs::is_regular_file(output / "first/animation/fluid/frame_step_000000000000.vtkhdf"),
@@ -551,9 +882,22 @@ int main()
     {
         const fundem::test::TemporaryWorkingDirectory workingDirectory;
         checkBoxWallNormals();
+        checkGravityStartup("gravity-startup");
+        checkAcousticEndpoint("acoustic-endpoint");
+        checkInvalidJets("invalid-jets");
+        checkJetVelocityConditions("jet-velocity");
+        checkColumnWithJet("column-with-jet");
+        checkInitialWallVelocity("initial-wall-velocity");
+        // Stop before and exactly at the first 19-step exchange, then inside a run with multiple SPH substeps.
+        checkFreePlateContinuation("free-plate-open", k_demTimeStep, 18, 40);
+        checkFreePlateContinuation("free-plate-aligned", k_demTimeStep, 19, 40);
+        checkFreePlateContinuation("free-plate-substeps", 0.0025, 2, 4);
+        checkWeightedReaction("weighted-fixed", false);
+        checkWeightedReaction("weighted-moving", true);
         checkCoupling("DEM-fixed", false);
         checkCoupling("DEM-moving", true);
 #if defined(FUNDEMGAMMA_TEST_HAS_HDF5)
+        checkEmptyJetCheckpoint("checkpoint-empty-jet");
         checkFastStart("checkpoint-fixed", false, 1);
         checkFastStart("checkpoint-moving", true, 23);
 #endif

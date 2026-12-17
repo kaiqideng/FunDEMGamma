@@ -37,12 +37,15 @@ namespace fundem
         /// Appends a fluid input and returns its stable original row index.
         std::size_t add(const FluidParticleInput& particle);
 
+        /// Adds a finite circular inlet. Its returned index identifies every particle from this jet.
+        std::size_t add(const FluidJet& jet);
+
         /// Sets the common wall sample spacing and the world-coordinate lattice cell corner [m].
         void setWallSampling(const Vec3& latticeOrigin, Real spacing);
 
         /// Binds a native level-set particle and returns its wall owner index.
         /// @param levelSetRow Index in the native particle table.
-        /// @param prescribedMotion Whether an infinite-mass owner follows a prescribed trajectory.
+        /// @param prescribedMotion Set for prescribed motion even if the infinite-mass wall starts at rest.
         std::size_t bindLevelSetWall(std::size_t levelSetRow, bool prescribedMotion = false);
 
         /// Sets native gravity before the fluid backend captures it [m/s²].
@@ -86,20 +89,19 @@ namespace fundem
         void advanceCoupling(const DEMParticleStatesHost<LevelSetParticle>& states, Real DEMTime);
         void initializeCoupling(Real timeOrigin);
 
-        /// Captures wall kinematics and estimates acceleration over a DEM interval.
+        /// Computes mean wall velocities and accelerations over the whole coupling window.
         /// @param states Native host particle kinematics ordered by DEM row.
         /// @param duration Elapsed DEM time since the preceding wall capture [s].
         void captureWallInterval(const DEMParticleStatesHost<LevelSetParticle>& states, Real duration);
 
         /// Samples the wall motions used to prepare an acoustic step.
-        /// @param sampleTime Acoustic step start time [s].
-        /// @param duration Validated positive duration of the current DEM interval [s].
-        /// @return Sampled motions in wall owner order.
-        std::vector<WallMotion> sampleWallMotion(Real sampleTime, Real duration) const;
+        /// @param fraction Position of the substep start within the coupling window.
+        /// @return Sampled poses and interval-averaged kinematics in wall owner order.
+        std::vector<WallMotion> sampleWallMotion(Real fraction) const;
 
-        /// Completes acoustic steps that fit within the current DEM endpoint.
+        /// Integrates up to the DEM endpoint and combines the substep reactions about one center.
         /// @param DEMTime Validated finite, nondecreasing DEM endpoint [s].
-        /// @param duration Validated positive duration of the current DEM interval [s].
+        /// @param duration Positive duration of the coupling window [s].
         void advanceFluidTo(Real DEMTime, Real duration);
         void addWallLoadsCpu(const DEMParticleStatesHost<LevelSetParticle>& states) const;
 
@@ -109,12 +111,14 @@ namespace fundem
 
         std::optional<FluidConfig> fluidConfig_;
         std::vector<FluidParticleInput> fluidInputs_;
+        std::vector<FluidJet> jets_; ///< Inlets staged for the first initialization.
         std::optional<Real> wallSpacing_;
         Vec3 wallLatticeOrigin_{};
         std::vector<SPHFastStartBinding> wallBindings_;
         std::vector<WallMotion> previousWallMotions_;
         std::vector<WallMotion> currentWallMotions_;
         std::optional<Real> previousDEMTime_;
+        Real acousticLimit_{}; ///< Native stability estimate cached while DEM advances to the next exchange [s].
         SPHBackend backend_;
         std::optional<SPHFastStartData> stagedFastStart_; ///< Validated rows awaiting native initialization.
         int cpuThreadCount_{}; ///< Zero selects the native host concurrency.

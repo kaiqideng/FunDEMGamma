@@ -103,6 +103,123 @@ namespace
         return result;
     }
 
+    /// Both neighbor lists must follow the frozen wall geometry while velocities remain live.
+    void checkMovingWallWindow()
+    {
+        const Real h = k_properties.smoothingLength;
+        const FluidParticleInput fluid{{}, {}, k_mass, k_referenceDensity, std::nullopt};
+        const WallSample sample{0, {}, {0, 1, 0}, k_spacing * k_spacing * k_spacing, true};
+        WallMotion wall;
+        wall.position.y = -1.89 * h;
+        SPHBackend backend;
+        backend.initialize(k_config, {fluid}, {sample}, {wall}, {}, 0, 1);
+        SPHBackendFastStartData checkpoint;
+        for (const bool inside : {false, true, false})
+        {
+            wall.position.y = (inside ? -1.89 : -2.01) * h;
+            const Vec3 windowPosition = wall.position;
+            const std::size_t neighborCount = inside ? 1 : 0;
+            int steps = 0;
+            do
+            {
+                require(++steps <= 32, "The moving wall window did not close.");
+                const Real dt = backend.prepareAcousticStep({wall});
+                backend.captureFastStart(checkpoint);
+                const auto& group = checkpoint.movingWall;
+                const auto& row = group.rows.at(0);
+                require(row.position == windowPosition && row.velocity == wall.linearVelocity,
+                        "The wall geometry moved before the window closed or the velocity was frozen.");
+                require(group.fluidToWall.neighbors.size() == neighborCount &&
+                            group.wallToFluid.neighbors.size() == neighborCount,
+                        "The two wall relations did not track the same kernel support.");
+                backend.advancePreparedStep(backend.acceptedTime() + dt);
+                // Cross the 2h cutoff before the next acoustic step.
+                wall.position.y = (inside ? -2.01 : -1.89) * h;
+                wall.linearVelocity.y = inside ? -0.5 : 0.5;
+            } while (backend.result().positionCommitTime < backend.acceptedTime());
+            require(steps > 1, "The fixture needs an acoustic step inside the advection window.");
+        }
+
+        WallMotion rotor;
+        rotor.position.y = -0.5;
+        rotor.angularVelocity.z = 100;
+        WallSample tip = sample;
+        tip.localPosition.x = 0.25;
+        SPHBackend rotating;
+        rotating.initialize(k_config, {fluid}, {tip, sample}, {rotor}, {}, 0, 1);
+        const Real dt = rotating.prepareAcousticStep({rotor});
+        rotating.captureFastStart(checkpoint);
+        // The outer sample travels at 25 m/s even though the final sample is at the rotation center.
+        const Real tipLimit = 0.25 * h / 25;
+        require(std::abs(dt - tipLimit) < 1.e-12 && std::abs(checkpoint.advectionTimeStep - tipLimit) < 1.e-12,
+                "The largest wall lever arm must limit both acoustic and advection steps.");
+
+        // A rapid start can shorten the limit below the time already spent in the window.
+        rotor.angularVelocity = {};
+        SPHBackend accelerating;
+        accelerating.initialize(k_config, {fluid}, {tip}, {rotor}, {}, 0, 1);
+        const Real firstStep = accelerating.prepareAcousticStep({rotor});
+        accelerating.advancePreparedStep(firstStep);
+        rotor.angularVelocity.z = 100;
+        const Real limitedStep = accelerating.prepareAcousticStep({rotor});
+        accelerating.captureFastStart(checkpoint);
+        SPHBackend resumed;
+        resumed.restoreFastStart(checkpoint, 1);
+        resumed.advancePreparedStep(firstStep + limitedStep);
+        require(resumed.result().positionCommitTime == resumed.acceptedTime(),
+                "A rapid wall acceleration did not close the restored window at the next step.");
+    }
+
+    /// A pending window and its checkpoint must expose the same endpoint as an immediate read.
+    void checkDeferredFluidRead(std::vector<FluidParticleInput> particles)
+    {
+        auto config = k_config;
+        config.referenceVelocity = k_properties.soundSpeed;
+        for (auto& particle : particles)
+        {
+            particle.velocity = -particle.position;
+        }
+        SPHBackend immediate;
+        SPHBackend deferred;
+        for (auto* backend : {&immediate, &deferred})
+        {
+            backend->initialize(config, particles, {}, {}, {}, 0, 1);
+            const Real dt = backend->prepareAcousticStep({});
+            backend->advancePreparedStep(dt);
+        }
+        const auto& accepted = immediate.result();
+        require(accepted.positionCommitTime == accepted.acceptedTime,
+                "The next preparation must begin a new advection window.");
+        const Real nextDt = deferred.prepareAcousticStep({});
+        SPHBackendFastStartData pending;
+        deferred.captureFastStart(pending);
+        SPHBackend restored;
+        restored.restoreFastStart(pending, 1);
+        const auto& resumed = restored.result();
+        require(resumed.acceptedTime == accepted.acceptedTime && resumed.fluid.size() == particles.size(),
+                "Preparing the next step changed the accepted snapshot.");
+        for (std::size_t id = 0; id < particles.size(); ++id)
+        {
+            const auto& expected = accepted.fluid[id];
+            const auto& actual = resumed.fluid[id];
+            require(actual.originalId == id && actual.position == expected.position && actual.velocity == expected.velocity &&
+                        actual.density == expected.density && actual.pressure == expected.pressure,
+                    "A pending window overwrote the last accepted fluid state.");
+            // The fixture uses a positive reference density and the native weakly compressible fluid law.
+            const Real pressure = k_referenceDensity * k_properties.soundSpeed * k_properties.soundSpeed *
+                                  (actual.density / k_referenceDensity - 1);
+            require(std::abs(actual.pressure - pressure) < 1.e-9,
+                    "Pressure and density must describe the same accepted endpoint.");
+        }
+
+        restored.advancePreparedStep(accepted.acceptedTime + nextDt);
+        SPHBackendFastStartData advanced;
+        restored.captureFastStart(advanced);
+        require(advanced.published.acceptedTime == accepted.acceptedTime + nextDt &&
+                    advanced.published.fluid.front().position != accepted.fluid.front().position,
+                "A checkpoint without an intervening result read retained the previous observations.");
+    }
+
     void checkParticleSorting(std::vector<FluidParticleInput> particles)
     {
         constexpr int k_sortCommit = 100;
@@ -135,6 +252,11 @@ namespace
             {
                 SPHBackendFastStartData checkpoint;
                 backend.captureFastStart(checkpoint);
+                for (const auto& row : checkpoint.fluid)
+                {
+                    require(snapshot.fluid.at(row.originalId).density == row.compression * k_referenceDensity,
+                            "Sorted endpoint density no longer follows the original fluid particle ID.");
+                }
                 restored.restoreFastStart(checkpoint, 4);
             }
             else if (commit == k_sortCommit + 1)
@@ -228,6 +350,8 @@ int main()
         const auto singleThread = checkNativeFluid(particles, 1);
         const auto fourThreads = checkNativeFluid(particles, 4);
         checkThreadCounts(singleThread, fourThreads);
+        checkMovingWallWindow();
+        checkDeferredFluidRead(particles);
         checkParticleSorting(particles);
         checkInconsistentFluidProperties(particles);
     }

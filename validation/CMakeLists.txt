@@ -1,2 +1,3 @@
 add_subdirectory(bondCantilever)
 add_subdirectory(externalComparison)
+add_subdirectory(sphJet)

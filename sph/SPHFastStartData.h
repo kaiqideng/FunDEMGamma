@@ -75,6 +75,7 @@ namespace fundem
     struct SPHBackendFastStartData
     {
         FluidConfig config;
+        std::vector<FluidJet> jets; ///< Inlet order and schedule on the continuous native clock.
         FluidProperties properties;
         Vec3 gravity{};
         std::vector<WallSample> wallSamples;

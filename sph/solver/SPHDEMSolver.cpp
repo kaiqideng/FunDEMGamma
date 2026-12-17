@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -47,9 +48,9 @@ namespace fundem
             {
                 restoreCoupling();
             }
-            if (!backend_.isInitialized() && (!fluidConfig_ || fluidInputs_.empty()))
+            if (!backend_.isInitialized() && (!fluidConfig_ || (fluidInputs_.empty() && jets_.empty())))
             {
-                throw std::invalid_argument("Configure the fluid and add particles before initializing SPH coupling.");
+                throw std::invalid_argument("Configure the fluid and add particles or a jet before initializing SPH coupling.");
             }
             validateWallBindings();
         }
@@ -100,6 +101,7 @@ namespace fundem
     {
         DEMSolver::setExecutionCpu(cpuThreadCount);
         cpuThreadCount_ = cpuThreadCount;
+        cpuExecutionSelected_ = true;
     }
 
     void SPHDEMSolver::setFluidConfig(const FluidConfig& config)
@@ -113,6 +115,13 @@ namespace fundem
         requireConfigurableCoupling();
         fluidInputs_.push_back(particle);
         return fluidInputs_.size() - 1;
+    }
+
+    std::size_t SPHDEMSolver::add(const FluidJet& jet)
+    {
+        requireConfigurableCoupling();
+        jets_.push_back(jet);
+        return jets_.size() - 1;
     }
 
     void SPHDEMSolver::setWallSampling(const Vec3& latticeOrigin, Real spacing)
@@ -143,7 +152,9 @@ namespace fundem
             throw std::invalid_argument("The DEM level-set row is already bound as an SPH wall.");
         }
         const auto& body = levelSetParticles().host(levelSetRow);
-        wallBindings_.push_back({levelSetRow, body.geometryIndex(), body.inverseMass() != 0 || prescribedMotion});
+        const bool moving = prescribedMotion || body.inverseMass() != 0 ||
+                            body.velocity() != Vec3{} || body.angularVelocity() != Vec3{};
+        wallBindings_.push_back({levelSetRow, body.geometryIndex(), moving});
         return wallBindings_.size() - 1;
     }
 
@@ -177,7 +188,7 @@ namespace fundem
     {
 #if defined(FUNDEMGAMMA_SPH_HAS_HDF5)
         requireConfigurableCoupling();
-        if (fluidConfig_ || !fluidInputs_.empty() || !wallBindings_.empty())
+        if (fluidConfig_ || !fluidInputs_.empty() || !jets_.empty() || !wallBindings_.empty())
         {
             throw std::logic_error("Load a coupled fast-start file before configuring a fluid or binding DEM walls.");
         }
@@ -352,17 +363,44 @@ namespace fundem
         {
             throw std::logic_error("SPH coupling requires a finite nondecreasing DEM clock.");
         }
-        captureWallInterval(states, duration);
         if (!backend_.isInitialized())
         {
+            captureWallInterval(states, 0);
             initializeCoupling(DEMTime);
+            previousWallMotions_.swap(currentWallMotions_);
+            previousDEMTime_ = DEMTime;
+            return;
         }
-        else if (duration > 0)
+        if (duration == 0)
         {
-            advanceFluidTo(DEMTime, duration);
+            // Reinitializing at the same endpoint must preserve the open wall interval.
+            return;
         }
-        previousWallMotions_.swap(currentWallMotions_);
         previousDEMTime_ = DEMTime;
+
+        // Keep the native fluid state untouched until the last complete DEM step within the acoustic limit.
+        if (acousticLimit_ == 0)
+        {
+            acousticLimit_ = backend_.acousticTimeStep();
+        }
+        const Real startTime = backend_.acceptedTime();
+        const Real elapsed = DEMTime - startTime;
+        const Real roundoff = 8 * std::numeric_limits<Real>::epsilon() *
+                              std::max({std::abs(DEMTime), std::abs(startTime), acousticLimit_});
+        // The solver requires a positive DEM time step. A pre-existing prepared step keeps its original end.
+        const Real wholeSteps = std::floor((acousticLimit_ + roundoff) / timeStep());
+        const Real exchangeInterval = backend_.preparedAcousticTimeStep()
+                                          ? acousticLimit_
+                                          : std::max(Real{1}, wholeSteps) * timeStep();
+        if (elapsed + roundoff < exchangeInterval)
+        {
+            return;
+        }
+
+        captureWallInterval(states, elapsed);
+        advanceFluidTo(DEMTime, elapsed);
+        previousWallMotions_.swap(currentWallMotions_);
+        acousticLimit_ = 0;
     }
 
     void SPHDEMSolver::initializeCoupling(Real timeOrigin)
@@ -379,7 +417,8 @@ namespace fundem
         connectSPHWallBoxes(normalShapes, currentWallMotions_, movingWalls);
 
         // SPHinXsys pads its input domain by four reference fluid spacings.
-        const auto& fluidProperties = fluidInputs_.front().properties.value_or(fluidConfig_->defaultProperties);
+        const auto fluidProperties = fluidInputs_.empty() ? fluidConfig_->defaultProperties :
+            fluidInputs_.front().properties.value_or(fluidConfig_->defaultProperties);
         const Vec3 sphinxsysLatticeOrigin = fluidConfig_->domainMinimum - Vec3{4 * fluidProperties.spacing};
         std::vector<WallSample> samples;
         for (std::size_t owner = 0; owner < wallBindings_.size(); ++owner)
@@ -396,88 +435,110 @@ namespace fundem
                             currentWallMotions_,
                             gravity(),
                             timeOrigin,
-                            cpuThreadCount_);
+                            cpuThreadCount_,
+                            jets_);
         std::vector<FluidParticleInput>{}.swap(fluidInputs_);
+        std::vector<FluidJet>{}.swap(jets_);
     }
 
     void SPHDEMSolver::captureWallInterval(const DEMParticleStatesHost<LevelSetParticle>& states, Real duration)
     {
-        const bool hasPreviousSnapshot = previousDEMTime_.has_value();
-        const bool timeAdvanced = duration > 0;
+        Real previousDuration = 0;
+        if (duration > 0 && !backend_.wallLoads().empty())
+        {
+            const auto& previousLoad = backend_.wallLoads().front();
+            previousDuration = previousLoad.sampleTime - previousLoad.wallMotionTime;
+        }
+        const Real midpointSpacing = 0.5 * (previousDuration + duration);
         currentWallMotions_.resize(wallBindings_.size());
         for (std::size_t owner = 0; owner < wallBindings_.size(); ++owner)
         {
             const auto& binding = wallBindings_[owner];
             const auto row = states[binding.levelSetRow];
             WallMotion motion{row.position, row.orientation, row.velocity, row.angularVelocity};
-
-            if (hasPreviousSnapshot && binding.moving)
+            if (duration > 0 && binding.moving)
             {
+                // DEM velocities at the force callback are staggered. Use the full pose increment instead.
                 const auto& previous = previousWallMotions_[owner];
-                if (timeAdvanced)
+                motion.linearVelocity = (motion.position - previous.position) / duration;
+                Quaternion rotation = motion.orientation * conjugate(previous.orientation);
+                if (rotation.w < 0)
                 {
-                    // timeAdvanced guarantees a positive duration throughout this owner loop.
-                    motion.linearAcceleration = (motion.linearVelocity - previous.linearVelocity) / duration;
-                    motion.angularAcceleration = (motion.angularVelocity - previous.angularVelocity) / duration;
+                    rotation = -rotation;
                 }
-                else
-                {
-                    motion.linearAcceleration = previous.linearAcceleration;
-                    motion.angularAcceleration = previous.angularAcceleration;
-                }
+                const Vec3 axis{rotation.x, rotation.y, rotation.z};
+                const Real sine = norm(axis);
+                motion.angularVelocity = sine > 0
+                                             ? axis * (2 * std::atan2(sine, rotation.w) / (sine * duration))
+                                             : Vec3{};
+
+                // The initial velocity is instantaneous. Later averages are separated by two half intervals.
+                motion.linearAcceleration = (motion.linearVelocity - previous.linearVelocity) / midpointSpacing;
+                motion.angularAcceleration = (motion.angularVelocity - previous.angularVelocity) / midpointSpacing;
             }
             currentWallMotions_[owner] = motion;
         }
     }
 
-    std::vector<WallMotion> SPHDEMSolver::sampleWallMotion(Real sampleTime, Real duration) const
+    std::vector<WallMotion> SPHDEMSolver::sampleWallMotion(Real fraction) const
     {
-        // advanceCoupling only advances the fluid for a positive interval with an existing start time.
-        const Real fraction = std::clamp((sampleTime - *previousDEMTime_) / duration, Real{0}, Real{1});
-        const bool atEnd = fraction == 1;
-        const bool betweenEndpoints = fraction > 0 && !atEnd;
-        const auto& endpointMotions = atEnd ? currentWallMotions_ : previousWallMotions_;
-        std::vector<WallMotion> sampled;
-        sampled.reserve(wallBindings_.size());
+        auto sampled = currentWallMotions_;
         for (std::size_t owner = 0; owner < wallBindings_.size(); ++owner)
         {
-            const auto& first = previousWallMotions_[owner];
-            const auto& second = currentWallMotions_[owner];
-            WallMotion motion = endpointMotions[owner];
-            if (betweenEndpoints && wallBindings_[owner].moving)
+            if (wallBindings_[owner].moving)
             {
-                motion.position = lerp(first.position, second.position, fraction);
-                motion.orientation = interpolateWallOrientation(first.orientation, second.orientation, fraction);
-                motion.linearVelocity = lerp(first.linearVelocity, second.linearVelocity, fraction);
-                motion.angularVelocity = lerp(first.angularVelocity, second.angularVelocity, fraction);
+                const auto& first = previousWallMotions_[owner];
+                const auto& last = currentWallMotions_[owner];
+                sampled[owner].position = lerp(first.position, last.position, fraction);
+                sampled[owner].orientation = interpolateWallOrientation(first.orientation, last.orientation, fraction);
             }
-
-            // The slopes of the endpoint velocities are held over this positive interval.
-            motion.linearAcceleration = second.linearAcceleration;
-            motion.angularAcceleration = second.angularAcceleration;
-            sampled.push_back(motion);
         }
         return sampled;
     }
 
     void SPHDEMSolver::advanceFluidTo(Real DEMTime, Real duration)
     {
-        Real acceptedTime = backend_.acceptedTime();
-        while (acceptedTime < DEMTime)
+        const Real startTime = backend_.acceptedTime();
+        Real substepStart = startTime;
+        Real acousticLimit = acousticLimit_;
+        std::vector<WallLoad> averageLoads;
+        while (substepStart < DEMTime)
         {
-            // A carried step that now fits must end after the preceding DEM callback, so its
-            // successor can sample from the current interval without keeping older endpoints.
-            if (!backend_.preparedAcousticTimeStep())
+            // The coupling window has positive duration and ends at this DEM endpoint.
+            const auto motions = sampleWallMotion((substepStart - startTime) / duration);
+            const Real substepEnd = backend_.advanceCouplingStep(motions, DEMTime, acousticLimit, timeStep());
+            if (substepStart == startTime && substepEnd == DEMTime)
             {
-                backend_.prepareAcousticStepForCoupling(sampleWallMotion(acceptedTime, duration));
+                return;
             }
-            const auto nextTime = backend_.advancePreparedStepIfReady(DEMTime);
-            if (!nextTime)
+
+            const auto& loads = backend_.wallLoads();
+            if (substepStart == startTime)
             {
-                break;
+                averageLoads.resize(loads.size());
+                for (std::size_t owner = 0; owner < loads.size(); ++owner)
+                {
+                    averageLoads[owner].torqueCenter = loads[owner].torqueCenter;
+                    averageLoads[owner].wallMotionTime = startTime;
+                    averageLoads[owner].sampleTime = DEMTime;
+                }
             }
-            acceptedTime = *nextTime;
+            // Sum each impulse about one reference point before applying it at the DEM center.
+            const Real weight = (substepEnd - substepStart) / duration;
+            for (std::size_t owner = 0; owner < loads.size(); ++owner)
+            {
+                const auto& load = loads[owner];
+                auto& average = averageLoads[owner];
+                average.force += weight * load.force;
+                average.torque += weight * (load.torque + cross(load.torqueCenter - average.torqueCenter, load.force));
+            }
+            substepStart = substepEnd;
+            if (substepStart < DEMTime)
+            {
+                acousticLimit = backend_.acousticTimeStep();
+            }
         }
+        backend_.publishCouplingLoads(averageLoads);
     }
 
     void SPHDEMSolver::requireHealthyCoupling() const

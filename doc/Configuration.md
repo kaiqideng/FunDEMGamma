@@ -519,10 +519,11 @@ before initialization.
 | `setGravity(const Vec3& worldGravity)` | Set shared gravity [m/s²] before the fluid backend is initialized. |
 | `setFluidConfig(const FluidConfig& config)` | Supply the SPH domain, material defaults, reference advection speed, and kernel-gradient correction. The SPH domain is stored separately from the DEM search domain. |
 | `add(const FluidParticleInput& particle)` | Add one initial SPH particle. The returned `std::size_t` is its original particle ID. |
+| `add(const FluidJet& jet)` | Add a fixed circular inlet and return its zero-based source index. A model can have initial particles, jets, or both. |
 | `setWallSampling(const Vec3& latticeOrigin, Real spacing)` | Set the world-space lattice corner and a common positive sampling spacing [m] for the bound walls. |
-| `bindLevelSetWall(std::size_t levelSetRow, bool prescribedMotion = false)` | Bind an existing DEM LevelSet row and return its wall-owner index. Finite-mass owners use moving-wall interactions. Pass `true` for prescribed motion on an infinite-mass owner. |
+| `bindLevelSetWall(std::size_t levelSetRow, bool prescribedMotion = false)` | Bind an existing DEM LevelSet row and return its wall-owner index. Finite-mass owners and walls with nonzero initial linear or angular velocity use moving-wall interactions. Pass `true` for an infinite-mass wall that starts moving later. |
 | `setWallLoadOutputEnabled(bool enabled)` | Enable the optional `diagnostics/wall_loads.csv`. It is off by default. |
-| `result() const` | Read the last published fluid state and reactions once the backend is initialized. The result is borrowed until the next successful publication. |
+| `result() const` | Read the last accepted state and wall reactions. Particle fields are collected on demand. The borrowed result is valid until the next successful publication. |
 
 The SPH inputs are aggregate types with public fields. Assign or read the
 fields directly.
@@ -542,6 +543,73 @@ Read `result().fluid` by original particle ID. Each `FluidState` contains
 [N·m] about `torqueCenter` [m], `sampleTime` [s], and `wallMotionTime` [s].
 `SPHCouplingResult` also reports `DEMEndpointTime`, `acceptedTime`, and
 `positionCommitTime` in seconds.
+
+### Add a circular jet
+
+After `setFluidConfig(...)`, add one or more nozzles in `configure()`. With
+a 10 mm spacing, this example injects 12 layers of 21 particles along +X.
+
+```cpp
+fundem::FluidJet jet;
+jet.outletCenter = {0, 0, 0};
+jet.direction = {1, 0, 0};
+jet.radius = 0.026;
+jet.speed = 1;
+jet.startTime = 0;
+jet.duration = 0.12;
+add(jet);
+```
+
+The center is on the outlet plane [m]. The solver normalizes the nonzero
+direction. Radius [m], axial speed [m/s] and duration [s] must be positive.
+Start time [s] is nonnegative and stays on the original fluid clock after
+a restart. If the tank starts empty, the fluid frame has zero rows until
+the first jet starts. All jets use the same fluid properties as the tank.
+
+For spacing `dx` and smoothing length `h`, the solver clips a square lattice
+to the circular section and injects `floor(speed * duration / dx)` complete
+layers. The supply must cover at least one layer. Each particle has mass
+`referenceDensity * dx³`. The discrete mass flow is the number of section
+points times `referenceDensity * dx² * speed`. A small nozzle may require
+finer spacing to approximate the circular area.
+
+Leave room upstream for up to `ceil(2*h/dx) + 1` layers and keep the
+inlet clear of walls and other inlets. The first layer starts half a
+spacing behind the outlet. SPHinXsys applies its native `EmitterInflowConditionCK`
+velocity constraint only to particles still in the inlet. FunDEMGamma releases
+layer `j` (starting at zero) at `startTime + (j + 0.5) * dx / speed` on the
+fluid clock and supplies fresh particles upstream. This keeps the prescribed
+release time independent of the next position update. The buffer counts
+toward the prescribed supply.
+The solver reserves space for the full supply at initialization.
+It does not remove downstream particles. Include the flow path in the SPH domain.
+
+`result().jetCount` includes scheduled sources. Each `FluidState` retains
+its `originalId` and `jetIndex` after sorting. Initial fluid has `jetIndex == -1`.
+Filter out `isJetInlet` rows to count only free particles. Jet frames add
+`jet_index` and `is_jet_inlet` to the VTKHDF point data. The paired
+`.fstart` files preserve the inlet schedule and active layers.
+
+See the [jet validation cases](../validation/sphJet/README.md) for free
+flight, plate impact, restart and staggered multiple jets.
+
+### Coupling time and wall loads
+
+The solver groups whole DEM steps within the estimated acoustic time limit.
+Between exchanges, DEM keeps the last accepted wall reaction. When one DEM
+step needs several acoustic steps, the final substep ends at the DEM endpoint.
+The solver weights each force and torque by its substep duration and expresses
+all torques about the same point before applying the average to the body.
+
+Wall velocities come from the translation and rotation over the exchange
+interval. The solver updates wall geometry and both neighbor lists together
+at the start of an advection window. Wall speed includes the outermost rotating
+sample. With zero reference speed, gravity also limits the initial window.
+
+Read position at `positionCommitTime` and velocity and density at
+`acceptedTime`. The reported pressure uses that same density and the native
+equation of state. Frame time follows the DEM clock and can be ahead of
+either fluid time. Repeated load timestamps in the CSV indicate a held reaction.
 
 ### Configure a coupled model
 
@@ -569,7 +637,7 @@ Include `"sph/solver/SPHDEMSolver.h"`, derive your case class from
    room in the SPH domain for the fluid and walls. The coupled backend uses
    a common set of these five properties for the entire fluid body. The optional
    fifth field of `FluidConfig`, `KernelCorrection::Linear`, enables linear kernel correction.
-3. Add initial fluid particles with
+3. Add a jet as shown above, or supply initial fluid particles with
    `add(FluidParticleInput{position, velocity, mass, density, std::nullopt})`.
    `std::nullopt` uses the fluid defaults. For a uniform cubic lattice, the
    particle mass is the initial density times the cube of the spacing.

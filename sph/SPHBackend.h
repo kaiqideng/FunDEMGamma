@@ -28,7 +28,8 @@ namespace fundem
                         const std::vector<WallMotion>& initialWallMotions,
                         const Vec3& gravity,
                         Real timeOrigin,
-                        int cpuThreadCount = 0);
+                        int cpuThreadCount = 0,
+                        const std::vector<FluidJet>& jets = {});
 
         bool isInitialized() const noexcept;
 
@@ -47,7 +48,8 @@ namespace fundem
         /// Borrows the latest reactions indexed by wall owner.
         const std::vector<WallLoad>& wallLoads() const;
 
-        /// Borrows the last accepted observations.
+        /// Borrows the last accepted observations, collecting particle fields once on first access.
+        /// Use wallLoads() and acceptedTime() to avoid collecting the fluid particles during coupling.
         const SPHCouplingResult& result() const;
 
         /// Captures healthy native state, including any prepared acoustic step.
@@ -62,15 +64,16 @@ namespace fundem
     private:
         friend class SPHDEMSolver;
 
-        /// Prepares an acoustic step for the healthy coupled solver with no pending step.
-        /// @param walls World kinematics at the acoustic start, one row per configured wall owner.
-        void prepareAcousticStepForCoupling(const std::vector<WallMotion>& walls);
+        /// Evaluates the native acoustic stability limit without changing the accepted fluid state.
+        Real acousticTimeStep() const;
 
-        /// Tests a prepared acoustic step against an already validated DEM endpoint and accepts it if it fits.
-        /// The coupled solver must supply an initialized, healthy backend with a prepared step.
-        /// @param DEMEndpointTime Finite nondecreasing DEM endpoint [s].
-        /// @return The accepted acoustic time [s], or no value if the full step is still pending.
-        std::optional<Real> advancePreparedStepIfReady(Real DEMEndpointTime);
+        /// Advances at most one acoustic step, stopping at the indicated DEM endpoint.
+        /// A prepared step from a legacy checkpoint is completed without repeating its setup.
+        Real advanceCouplingStep(const std::vector<WallMotion>& walls, Real DEMEndpointTime,
+                                 Real acousticLimit, Real demTimeStep);
+
+        /// Replaces the last substep reaction with the equivalent load of the whole DEM interval.
+        void publishCouplingLoads(std::vector<WallLoad>& loads);
 
         struct Impl;
         std::unique_ptr<Impl> impl_;

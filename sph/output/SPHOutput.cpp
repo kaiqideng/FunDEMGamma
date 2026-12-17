@@ -144,6 +144,19 @@ namespace fundem
                 return result.fluid[row].pressure;
             });
 
+            // Keep the same array selection even before the first delayed jet starts.
+            if (result.jetCount != 0)
+            {
+                writeColumn(pointData.id(), "jet_index", particleCount, [&](std::size_t row)
+                {
+                    return result.fluid[row].jetIndex;
+                });
+                writeColumn(pointData.id(), "is_jet_inlet", particleCount, [&](std::size_t row)
+                {
+                    return result.fluid[row].isJetInlet;
+                });
+            }
+
             const auto fieldData = createGroup(vtk.id(), "FieldData");
             const auto step = static_cast<std::int64_t>(stepIndex);
             writeArray(fieldData.id(), "dem_step", &step, 1);

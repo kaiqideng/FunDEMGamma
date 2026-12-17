@@ -40,6 +40,14 @@ namespace fundem
             column("sound_speed", &FluidProperties::soundSpeed),
             column("dynamic_viscosity", &FluidProperties::dynamicViscosity));
 
+        constexpr auto k_jetColumns = std::make_tuple(
+            column("outlet_center", &FluidJet::outletCenter),
+            column("direction", &FluidJet::direction),
+            column("radius", &FluidJet::radius),
+            column("speed", &FluidJet::speed),
+            column("start_time", &FluidJet::startTime),
+            column("duration", &FluidJet::duration));
+
         constexpr auto k_wallSampleColumns = std::make_tuple(
             column("owner_index", &WallSample::ownerIndex),
             column("local_position", &WallSample::localPosition),
@@ -98,6 +106,10 @@ namespace fundem
             column("velocity", &FluidState::velocity),
             column("density", &FluidState::density),
             column("pressure", &FluidState::pressure));
+
+        constexpr auto k_jetFluidStateColumns = std::tuple_cat(k_fluidStateColumns, std::make_tuple(
+            column("jet_index", &FluidState::jetIndex),
+            column("is_jet_inlet", &FluidState::isJetInlet)));
 
         constexpr auto k_wallLoadColumns = std::make_tuple(
             column("force", &WallLoad::force),
@@ -357,6 +369,11 @@ namespace fundem
             writeProperties(config.id(), "material_properties", data.properties);
             writeValue(config.id(), "gravity", data.gravity);
 
+            if (!data.jets.empty())
+            {
+                writeTable(config.id(), "jets", data.jets, k_jetColumns);
+            }
+
             writeTable(group, "wall_samples", data.wallSamples, k_wallSampleColumns);
             writeTable(group, "initial_wall_motions", data.initialWallMotions, k_wallMotionColumns);
             writeTable(group, "native_fluid", data.fluid, k_fluidRowColumns);
@@ -368,7 +385,14 @@ namespace fundem
             writeValue(published.id(), "dem_endpoint_time", data.published.DEMEndpointTime);
             writeValue(published.id(), "accepted_time", data.published.acceptedTime);
             writeValue(published.id(), "position_commit_time", data.published.positionCommitTime);
-            writeTable(published.id(), "fluid", data.published.fluid, k_fluidStateColumns);
+            if (data.jets.empty())
+            {
+                writeTable(published.id(), "fluid", data.published.fluid, k_fluidStateColumns);
+            }
+            else
+            {
+                writeTable(published.id(), "fluid", data.published.fluid, k_jetFluidStateColumns);
+            }
             writeTable(published.id(), "wall_loads", data.published.wallLoads, k_wallLoadColumns);
             writeValue(group, "native_time", data.nativeTime);
             writeValue(group, "advection_time_step", data.advectionTimeStep);
@@ -408,7 +432,29 @@ namespace fundem
             data.published.DEMEndpointTime = readValue<Real>(published.id(), "dem_endpoint_time");
             data.published.acceptedTime = readValue<Real>(published.id(), "accepted_time");
             data.published.positionCommitTime = readValue<Real>(published.id(), "position_commit_time");
-            readTable(data.published.fluid, published.id(), "fluid", k_fluidStateColumns);
+            // Legacy checkpoints have neither nozzle definitions nor source columns.
+            const htri_t hasJets = H5Lexists(config.id(), "jets", H5P_DEFAULT);
+            if (hasJets < 0 || H5Lexists(published.id(), "fluid/jet_index", H5P_DEFAULT) != hasJets ||
+                H5Lexists(published.id(), "fluid/is_jet_inlet", H5P_DEFAULT) != hasJets)
+            {
+                throw std::invalid_argument("Incomplete SPH jet checkpoint.");
+            }
+            data.published.fluid.clear();
+            if (hasJets)
+            {
+                readTable(data.jets, config.id(), "jets", k_jetColumns);
+                if (data.jets.empty())
+                {
+                    throw std::invalid_argument("An SPH jet checkpoint must include at least one nozzle.");
+                }
+                readTable(data.published.fluid, published.id(), "fluid", k_jetFluidStateColumns);
+            }
+            else
+            {
+                data.jets.clear();
+                readTable(data.published.fluid, published.id(), "fluid", k_fluidStateColumns);
+            }
+            data.published.jetCount = data.jets.size();
             readTable(data.published.wallLoads, published.id(), "wall_loads", k_wallLoadColumns);
             data.nativeTime = readValue<Real>(group, "native_time");
             data.advectionTimeStep = readValue<Real>(group, "advection_time_step");
