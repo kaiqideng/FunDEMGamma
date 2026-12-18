@@ -42,12 +42,6 @@ namespace fundem
                    std::max({geometry.gridSpacing(), std::abs(point.x), std::abs(point.y), std::abs(point.z)});
         }
 
-        /// Interpolates finite distances on one axis.
-        Real lerp(Real lower, Real upper, Real fraction) noexcept
-        {
-            return lower + (upper - lower) * fraction;
-        }
-
         /// Reads the native signed distance at validated grid coordinates.
         Real wallGridDistance(
             const LevelSetGeometry& geometry, const SignedDistance* distances, int x, int y, int z) noexcept
@@ -74,9 +68,9 @@ namespace fundem
                                bool acceptOuterFace = true) noexcept
         {
             int corners[8];
-            Vec3 fraction;
+            Vec3 nodeOffset;
             if (!findLevelSetCell(corners,
-                                  fraction,
+                                  nodeOffset,
                                   point,
                                   geometry.gridOrigin(),
                                   geometry.gridNodeCountsPerAxis(),
@@ -102,7 +96,7 @@ namespace fundem
                     }
                 }
                 if (!onOuterGridFace || !findLevelSetCell(corners,
-                                                          fraction,
+                                                          nodeOffset,
                                                           interiorPoint,
                                                           geometry.gridOrigin(),
                                                           geometry.gridNodeCountsPerAxis(),
@@ -118,19 +112,20 @@ namespace fundem
             {
                 values[cornerIndex] = distances[corners[cornerIndex]].value();
             }
-            const Real bottomLeft = lerp(values[0], values[1], fraction.x);
-            const Real bottomRight = lerp(values[2], values[3], fraction.x);
-            const Real topLeft = lerp(values[4], values[5], fraction.x);
-            const Real topRight = lerp(values[6], values[7], fraction.x);
-            const Real bottom = lerp(bottomLeft, bottomRight, fraction.y);
-            const Real top = lerp(topLeft, topRight, fraction.y);
-            distance = lerp(bottom, top, fraction.z);
-            gradient = geometry.inverseGridSpacing() *
-                       Vec3{lerp(lerp(values[1] - values[0], values[3] - values[2], fraction.y),
-                                 lerp(values[5] - values[4], values[7] - values[6], fraction.y),
-                                 fraction.z),
-                            lerp(bottomRight - bottomLeft, topRight - topLeft, fraction.z),
-                            top - bottom};
+            using detail::interpolateDistance;
+            const Real bottomLeft = interpolateDistance(values[0], values[1], nodeOffset.x);
+            const Real bottomRight = interpolateDistance(values[2], values[3], nodeOffset.x);
+            const Real topLeft = interpolateDistance(values[4], values[5], nodeOffset.x);
+            const Real topRight = interpolateDistance(values[6], values[7], nodeOffset.x);
+            const Real bottom = interpolateDistance(bottomLeft, bottomRight, nodeOffset.y);
+            const Real top = interpolateDistance(topLeft, topRight, nodeOffset.y);
+            distance = interpolateDistance(bottom, top, nodeOffset.z);
+            const Real dx0 = interpolateDistance(values[1] - values[0], values[3] - values[2], nodeOffset.y);
+            const Real dx1 = interpolateDistance(values[5] - values[4], values[7] - values[6], nodeOffset.y);
+            gradient = geometry.inverseGridSpacing() * Vec3{
+                interpolateDistance(dx0, dx1, nodeOffset.z),
+                interpolateDistance(bottomRight - bottomLeft, topRight - topLeft, nodeOffset.z),
+                top - bottom};
             return true;
         }
 

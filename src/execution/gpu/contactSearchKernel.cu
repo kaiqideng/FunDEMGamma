@@ -211,13 +211,13 @@ namespace fundem
         }
 
         /// Locates a query in the slave field and loads its eight corner samples on the device.
-        /// @param[out] cellFraction Fractional coordinates in the selected cell.
+        /// @param[out] nodeOffset Signed offsets from the nearest nodes in grid spacings.
         /// @param[out] cornerSignedDistances Signed distances in x-fastest corner order [m].
         /// @param queryRadius Broad-phase radius of the sphere or zero for a node query [m].
         /// @param useSphereContactEnvelope True for a sphere query against an infinite-mass slave.
         /// @return True when a cell is found. Both outputs remain unchanged on a miss.
         __device__ bool sampleSlaveLevelSetCell(
-            Vec3& cellFraction,
+            Vec3& nodeOffset,
             Real (&cornerSignedDistances)[8],
             const Vec3& queryWorldPosition,
             const Vec3& slavePosition,
@@ -234,7 +234,7 @@ namespace fundem
                 ? &slaveGeometry.get<LevelSetGeometry::SphereContactEnvelopeBoundsField>() : nullptr;
             int cornerNodeIndices[8];
             if (!findLevelSetContactCell(
-                cornerNodeIndices, cellFraction,
+                cornerNodeIndices, nodeOffset,
                 queryWorldPosition,
                 slavePosition, slaveOrientation,
                 slaveGeometry.get<LevelSetGeometry::GridOriginField>(),
@@ -494,10 +494,10 @@ namespace fundem
                         slaveParticle.template get<LevelSetParticle::GeometryIndexField>();
                     const auto slaveGeometry = geometries.geometries.row(slaveGeometryIndex);
                     const Quaternion slaveOrientation = slaveParticle.template get<RigidBody::OrientationField>();
-                    Vec3 cellFraction;
+                    Vec3 nodeOffset;
                     Real cornerSignedDistances[8];
                     if (!sampleSlaveLevelSetCell(
-                        cellFraction, cornerSignedDistances,
+                        nodeOffset, cornerSignedDistances,
                         masterPosition,
                         slavePosition, slaveOrientation,
                         geometries, slaveGeometryIndex,
@@ -511,7 +511,7 @@ namespace fundem
                     if (detectSphereLevelSetContact(
                         contactPoint, contactNormal, overlap,
                         masterPosition, slaveOrientation,
-                        cellFraction, cornerSignedDistances,
+                        nodeOffset, cornerSignedDistances,
                         inverseGridSpacing, masterRadius))
                     {
                         if (writeContactRows)
@@ -872,10 +872,10 @@ namespace fundem
                         slaveImageIndex, masterPosition, slavePosition, minimumBoundary, domainLength, periodicAxes);
                 }
                 const Quaternion slaveOrientation = slaveParticle.get<RigidBody::OrientationField>();
-                Vec3 cellFraction, contactPoint, contactNormal;
+                Vec3 nodeOffset, contactPoint, contactNormal;
                 Real cornerSignedDistances[8], overlap;
                 if (!sampleSlaveLevelSetCell(
-                    cellFraction, cornerSignedDistances,
+                    nodeOffset, cornerSignedDistances,
                     nodeWorldPosition,
                     slavePosition, slaveOrientation,
                     geometries, slaveGeometryIndex,
@@ -883,7 +883,7 @@ namespace fundem
                     !detectLevelSetNodeContact(
                         contactPoint, contactNormal, overlap,
                         nodeWorldPosition, slaveOrientation,
-                        cellFraction, cornerSignedDistances,
+                        nodeOffset, cornerSignedDistances,
                         slaveGeometry.get<LevelSetGeometry::InverseGridSpacingField>()))
                 {
                     continue;

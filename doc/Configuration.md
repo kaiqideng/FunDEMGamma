@@ -534,7 +534,22 @@ fields directly.
 | `FluidConfig` | `domainMinimum`, `domainMaximum` | Finite increasing bounds for the SPH domain [m]. |
 | `FluidConfig` | `defaultProperties`, `referenceVelocity`, `kernelCorrection` | Common fluid properties, nonnegative reference advection speed [m/s], and `KernelCorrection::None` (default) or `KernelCorrection::Linear`. |
 | `FluidProperties` | `spacing`, `smoothingLength`, `referenceDensity`, `soundSpeed`, `dynamicViscosity` | Positive spacing and smoothing length [m], positive reference density [kg/m³], positive sound speed [m/s], and nonnegative dynamic viscosity [Pa·s]. |
-| `FluidParticleInput` | `position`, `velocity`, `mass`, `density`, `properties` | World position [m] inside the SPH domain, velocity [m/s], positive mass [kg] and density [kg/m³]. An empty optional `properties` uses `defaultProperties`. All fluid particles must resolve to the same five properties in the current backend. |
+| `FluidProperties` | `surfaceTension` | Finite, nonnegative coefficient [N/m], shared by all blocks and jets. Defaults to zero. |
+| `FluidParticleInput` | `position`, `velocity`, `mass`, `density`, `properties` | World position [m] inside the SPH domain, velocity [m/s], positive mass [kg] and density [kg/m³]. An empty optional `properties` uses `defaultProperties`. All fluid particles must resolve to the same six properties in the current backend. |
+
+Set `properties.surfaceTension = 0.072;` for a liquid with a free-surface
+tension of 0.072 N/m. Only the single-liquid CPU backend is involved.
+A positive coefficient enables a continuum surface force and limits the
+advection and acoustic steps to `0.6 * sqrt(rho0 * h^3 / (2 * pi * sigma))`.
+Solid samples supply missing kernel support at walls. No contact angle,
+wetting law or surrounding gas is modeled. The inlet keeps its prescribed
+velocity until each jet layer is released.
+
+Zero skips the capillary operators, their particle arrays and their time-step
+limit. Checkpoints written without the coefficient load with zero tension.
+An active checkpoint includes the previous capillary force so a restart
+inside an advection window preserves the force balance. See the
+[droplet and jet cases](../validation/sphSurfaceTension/README.md).
 
 Read `result().fluid` by original particle ID. Each `FluidState` contains
 `originalId`, `position` [m], `velocity` [m/s], `density` [kg/m³], and
@@ -631,11 +646,11 @@ Include `"sph/solver/SPHDEMSolver.h"`, derive your case class from
    with `setDomain(minimum, maximum)`, `setGravity(gravity)`, and
    `setTimeStep(dt)`. Set the run length in DEM steps with `addSteps(steps)`.
 2. Define `FluidProperties` in the order spacing, smoothing length, reference
-   density, sound speed, and dynamic viscosity. Pass those properties, the
+   density, sound speed, dynamic viscosity, and optional surface tension. Pass those properties, the
    SPH domain bounds, and the reference advection speed to
    `setFluidConfig({minimum, maximum, properties, referenceVelocity})`. Allow
    room in the SPH domain for the fluid and walls. The coupled backend uses
-   a common set of these five properties for the entire fluid body. The optional
+   a common set of these six properties for the entire fluid body. The optional
    fifth field of `FluidConfig`, `KernelCorrection::Linear`, enables linear kernel correction.
 3. Add a jet as shown above, or supply initial fluid particles with
    `add(FluidParticleInput{position, velocity, mass, density, std::nullopt})`.

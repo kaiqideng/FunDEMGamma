@@ -52,7 +52,8 @@ namespace
         material.setNormalStiffness(1000);
         material.setNormalDampingCoefficient(10);
 
-        // With an uncorrected overlap the GPU applies 10 N of dashpot force at this tangency.
+        // Approaching at 1 m/s activates 10 N of normal damping only for positive overlap.
+        const int expectedCount = radialCompression < 0 ? 0 : 1;
         const Vec3 separation{0.237, 0.029, 0.009};
         const Vec3 normal = normalizedOrZero(separation);
         constexpr Real k_radius = 0.11946861512547971;
@@ -77,7 +78,11 @@ namespace
             grid.upload(stream);
             launchUpdateParticleGridCellMapping(grid, spheres, stream);
             const int count = launchSearchSphereSphereContacts(batch, spheres, grid, stream);
-            require(count == 1, "GPU tangency contact count");
+            require(count == expectedCount, "GPU contact count near tangency");
+            if (count == 0)
+            {
+                return;
+            }
             launchAssembleInteractionForces(spheres, batch, particleMaterials, contactMaterials, bondMaterials, count, 0.01, stream);
             spheres.download<PointMass::ForceField>(stream);
             batch.contacts().download(stream);
@@ -86,7 +91,12 @@ namespace
         {
             batch.build(spheres);
             launchUpdateParticleGridCellMapping(grid, spheres);
-            require(launchSearchSphereSphereContacts(batch, spheres, grid) == 1, "CPU tangency contact count");
+            const int count = launchSearchSphereSphereContacts(batch, spheres, grid);
+            require(count == expectedCount, "CPU contact count near tangency");
+            if (count == 0)
+            {
+                return;
+            }
             launchAssembleInteractionForces(spheres, batch, particleMaterials, contactMaterials, bondMaterials, 0.01);
         }
         const auto& contact = batch.contacts().host(0);
@@ -99,7 +109,7 @@ namespace
         else
         {
             const Real expectedForce = 10 + 1000 * radialCompression;
-            require(isNearlyEqual(contact.overlap(), radialCompression) &&
+            require(contact.overlap() > 0 && isNearlyEqual(contact.overlap(), radialCompression) &&
                     isNearlyEqual(contact.normalForceMagnitude(), expectedForce) &&
                     isNearlyEqual(spheres.host(0).force(), expectedForce * normal) &&
                     isNearlyEqual(spheres.host(1).force(), -expectedForce * normal),
@@ -628,7 +638,10 @@ int main()
     checkEmpty(stream);
     for (bool useDevice : {false, true})
     {
+        // Both signed offsets are smaller than the padding used to select candidates.
+        checkObliqueTangencyForces(useDevice, -0x1p-53, stream);
         checkObliqueTangencyForces(useDevice, 0, stream);
+        checkObliqueTangencyForces(useDevice, 0x1p-53, stream);
         checkObliqueTangencyForces(useDevice, 0.0001, stream);
     }
     checkWideGridContacts({2, 2, 2}, 2000, 0, stream);

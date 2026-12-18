@@ -4,10 +4,15 @@
 #include "execution/sharedCore/contactDetection.h"
 #include "geometry/types/LevelSetVerletEnvelope.h"
 
+#include <limits>
+
 namespace fundem
 {
     namespace detail
     {
+        // Only the buffered candidate search expands the interval at grid faces.
+        inline constexpr Real k_gridFaceRoundoff = 4 * std::numeric_limits<Real>::epsilon();
+
         /// Returns the world direction of the selected local axis for a validated orientation.
         FUNDEM_MATH_HD inline Vec3 computeLevelSetVerletAxisDirection(
             const Quaternion& orientation,
@@ -84,8 +89,7 @@ namespace fundem
         const Vec3 referenceAxis = detail::computeLevelSetVerletAxisDirection(referenceOrientation, envelopeAxis);
         const Real axisChord = norm(axis - referenceAxis);
         // A minimum tilt maps the axes. The remaining rotation is a spin, which preserves the envelope.
-        // overlapsLevelSetVerletEnvelope reserves enough margin for a chord within axis roundoff.
-        return translationDistance + (axisChord > detail::k_levelSetVerletAxisRoundoff ? boundingRadius * axisChord : 0);
+        return translationDistance + boundingRadius * axisChord;
     }
 
     /// Tests a spherical query against the closed, expanded radial and axial intervals of an envelope.

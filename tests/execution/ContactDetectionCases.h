@@ -47,13 +47,23 @@ namespace fundem::test
         {
             return __LINE__;
         }
-        // 2^2 + 3^2 + 6^2 = 7^2. These scaled coordinates and both radii are exactly representable.
+        // A one-ulp penetration survives the narrow phase. A one-ulp gap survives only the candidate search.
+        const Vec3 penetrating{::nextafter(2.0, 0.0), 0, 0};
+        const Vec3 separated{::nextafter(2.0, 3.0), 0, 0};
+        if (!detectSphereSphereContact(point, normal, overlap, effectiveRadius, {}, penetrating, 1, 1) ||
+            overlap != 2 - penetrating.x ||
+            !hasBoundingSphereOverlap({}, separated, 1, 1) ||
+            detectSphereSphereContact(point, normal, overlap, effectiveRadius, {}, separated, 1, 1))
+        {
+            return __LINE__;
+        }
+        // The 2:3:6 direction is tangent in exact arithmetic, but the squared distance rounds above (2r)^2.
         constexpr Real k_scale = 0x1.f7d6ee5e2d6p-4;
         constexpr Real k_step = 0x1p-42;
         const Vec3 oblique{2 * k_scale, 3 * k_scale, 6 * k_scale};
         const Real radius = 3.5 * k_scale;
-        if (!detectSphereSphereContact(point, normal, overlap, effectiveRadius, {}, oblique, radius, radius) ||
-            overlap != 0 ||
+        if (!hasBoundingSphereOverlap({}, oblique, radius, radius) ||
+            detectSphereSphereContact(point, normal, overlap, effectiveRadius, {}, oblique, radius, radius) ||
             detectSphereSphereContact(point, normal, overlap, effectiveRadius, {}, oblique, radius, radius - k_step) ||
             !detectSphereSphereContact(point, normal, overlap, effectiveRadius, {}, oblique, radius, radius + k_step) ||
             detail::abs(overlap - k_step) > k_distanceEpsilon)
@@ -83,19 +93,19 @@ namespace fundem::test
     FUNDEM_MATH_HD inline int checkPhysicalGridFaces()
     {
         const FixedArray<int, 3> counts{3, 2, 2};
-        const Real spacings[]{0.013, 0.055};
+        const Real spacings[]{0.013, 0.055, 3, 5};
         for (Real spacing : spacings)
         {
             const Real inverseSpacing = 1 / spacing; // Both test spacings are positive.
             const Real upperFace = 2 * spacing;
             const Real positions[]{::nextafter(spacing, 0.0), spacing, ::nextafter(spacing, upperFace),
-                                   ::nextafter(upperFace, spacing), upperFace, ::nextafter(upperFace, 1.0)};
+                                   ::nextafter(upperFace, spacing), upperFace, ::nextafter(upperFace, 2 * upperFace)};
             for (int query = 0; query < 6; ++query)
             {
                 const Vec3 center{positions[query], 0, 0};
                 int corners[8];
-                Vec3 fraction;
-                const bool found = findLevelSetCell(corners, fraction, center, {}, counts, spacing, inverseSpacing);
+                Vec3 nodeOffset;
+                const bool found = findLevelSetCell(corners, nodeOffset, center, {}, counts, spacing, inverseSpacing);
                 if (found != (query < 4))
                 {
                     return __LINE__;
@@ -104,8 +114,9 @@ namespace fundem::test
                 {
                     continue;
                 }
-                if (corners[0] != (query == 0 ? 0 : 1) || (query == 1 && fraction.x != 0) ||
-                    (query != 1 && !(fraction.x > 0 && fraction.x < 1)))
+                const Real nearestFace = query == 3 ? upperFace : spacing;
+                if (corners[0] != (query == 0 ? 0 : 1) ||
+                    nodeOffset.x != (center.x - nearestFace) * inverseSpacing)
                 {
                     return __LINE__;
                 }
@@ -119,7 +130,7 @@ namespace fundem::test
                 Real overlap;
                 const Real expectedOverlap = 1.5 * spacing - detail::abs(center.x - spacing);
                 if (!detectSphereLevelSetContact(point, normal, overlap, center, Quaternion::identity(),
-                                                 fraction, distances, inverseSpacing, spacing) ||
+                                                 nodeOffset, distances, inverseSpacing, spacing) ||
                     normal != (query == 0 ? -Vec3::unitX() : Vec3::unitX()) ||
                     !isNearlyEqual(overlap, expectedOverlap))
                 {
@@ -134,10 +145,10 @@ namespace fundem::test
         const FixedArray<int, 3> internalFaceGrid{5, 2, 2};
         const FixedArray<int, 3> upperFaceGrid{4, 2, 2};
         int corners[8];
-        Vec3 fraction;
-        if (!findLevelSetCell(corners, fraction, face, origin, internalFaceGrid, k_spacing, 10) ||
-            corners[0] != 3 || fraction.x != 0 ||
-            findLevelSetCell(corners, fraction, face, origin, upperFaceGrid, k_spacing, 10))
+        Vec3 nodeOffset;
+        if (!findLevelSetCell(corners, nodeOffset, face, origin, internalFaceGrid, k_spacing, 10) ||
+            corners[0] != 3 || nodeOffset.x != 0 ||
+            findLevelSetCell(corners, nodeOffset, face, origin, upperFaceGrid, k_spacing, 10))
         {
             return __LINE__;
         }
@@ -161,6 +172,14 @@ namespace fundem::test
             return __LINE__;
         }
 
+        // Even a tiny tilt of the envelope axis contributes its full chord to the motion bound.
+        const Quaternion tilted{1, 0, 0, k_distanceEpsilon};
+        if (computeLevelSetParticleVerletEnvelopeDisplacement(
+                {}, {}, tilted, Quaternion::identity(), LevelSetVerletEnvelopeAxis::X, 2) != 4 * k_distanceEpsilon)
+        {
+            return __LINE__;
+        }
+
         const Real contactCorners[8]{0, 1, 1, 1, 1, 1, 1, 1};
         const Real separatedCorners[8]{0.25, 1, 1, 1, 1, 1, 1, 1};
         if (!canLevelSetParticleContactCellContainContact(contactCorners) ||
@@ -178,21 +197,21 @@ namespace fundem::test
         const FixedArray<int, 3> counts{3, 2, 2};
         const Vec3 origin{2, -3, 5};
         int corners[8]{};
-        Vec3 fraction;
-        if (!findLevelSetCell(corners, fraction, origin, origin, counts, 0.5, 2) || fraction != Vec3::zero())
+        Vec3 nodeOffset;
+        if (!findLevelSetCell(corners, nodeOffset, origin, origin, counts, 0.5, 2) || nodeOffset != Vec3::zero())
         {
             return __LINE__;
         }
         const int expected[8]{0, 1, 3, 4, 6, 7, 9, 10};
-        const Vec3 savedFraction{0.25, 0.5, 0.75};
-        fraction = savedFraction;
+        const Vec3 savedOffset{0.25, 0.5, -0.25};
+        nodeOffset = savedOffset;
         for (int axis = 0; axis < 3; ++axis)
         {
             for (int side = 0; side < 2; ++side)
             {
                 Vec3 outside = origin;
                 outside[axis] += side == 0 ? -0.125 : 0.5 * (counts[axis] - 1);
-                if (findLevelSetCell(corners, fraction, outside, origin, counts, 0.5, 2) || fraction != savedFraction)
+                if (findLevelSetCell(corners, nodeOffset, outside, origin, counts, 0.5, 2) || nodeOffset != savedOffset)
                 {
                     return __LINE__;
                 }
@@ -210,19 +229,19 @@ namespace fundem::test
         // At the upper x boundary all three queries round to the same uncorrected grid coordinate, 257.
         constexpr Real k_belowOne = 0x1.fffffffffffffp-1;
         constexpr Real k_aboveOne = 0x1.0000000000001p0;
-        if (!findLevelSetCell(corners, fraction, {k_belowOne, 0, 0}, remoteOrigin, longGrid, 1, 1) ||
-            corners[0] != 256 || fraction.x != k_belowOne ||
-            findLevelSetCell(corners, fraction, {1, 0, 0}, remoteOrigin, longGrid, 1, 1) ||
-            findLevelSetCell(corners, fraction, {k_aboveOne, 0, 0}, remoteOrigin, longGrid, 1, 1))
+        if (!findLevelSetCell(corners, nodeOffset, {k_belowOne, 0, 0}, remoteOrigin, longGrid, 1, 1) ||
+            corners[0] != 256 || nodeOffset.x != k_belowOne - 1 ||
+            findLevelSetCell(corners, nodeOffset, {1, 0, 0}, remoteOrigin, longGrid, 1, 1) ||
+            findLevelSetCell(corners, nodeOffset, {k_aboveOne, 0, 0}, remoteOrigin, longGrid, 1, 1))
         {
             return __LINE__;
         }
         // On either side of the internal face at x = 0 the containing cells have distinct sample indices.
         constexpr Real k_tiny = 0x1p-55;
-        if (!findLevelSetCell(corners, fraction, {-k_tiny, 0, 0}, remoteOrigin, longGrid, 1, 1) ||
-            corners[0] != 255 || !(fraction.x < 1) ||
-            !findLevelSetCell(corners, fraction, {k_tiny, 0, 0}, remoteOrigin, longGrid, 1, 1) ||
-            corners[0] != 256 || fraction.x != k_tiny)
+        if (!findLevelSetCell(corners, nodeOffset, {-k_tiny, 0, 0}, remoteOrigin, longGrid, 1, 1) ||
+            corners[0] != 255 || nodeOffset.x != -k_tiny ||
+            !findLevelSetCell(corners, nodeOffset, {k_tiny, 0, 0}, remoteOrigin, longGrid, 1, 1) ||
+            corners[0] != 256 || nodeOffset.x != k_tiny)
         {
             return __LINE__;
         }
@@ -230,23 +249,23 @@ namespace fundem::test
         const FixedArray<int, 3> twoCells{3, 2, 2};
         for (int spacing = 3; spacing <= 5; spacing += 2)
         {
-            if (!findLevelSetCell(corners, fraction, {static_cast<Real>(spacing), 0, 0}, {}, twoCells, spacing, 1.0 / spacing) ||
-                corners[0] != 1 || fraction.x != 0)
+            if (!findLevelSetCell(corners, nodeOffset, {static_cast<Real>(spacing), 0, 0}, {}, twoCells, spacing, 1.0 / spacing) ||
+                corners[0] != 1 || nodeOffset.x != 0)
             {
                 return __LINE__;
             }
         }
         const FixedArray<int, 3> translatedGrid{52, 2, 2};
-        if (!findLevelSetCell(corners, fraction, {-k_tiny, 0, 0}, {-255, 0, 0}, translatedGrid, 5, 0.2) ||
-            corners[0] != 50 || !(fraction.x < 1) ||
-            findLevelSetCell(corners, fraction, {}, {-255, 0, 0}, translatedGrid, 5, 0.2) ||
-            findLevelSetCell(corners, fraction, {k_tiny, 0, 0}, {-255, 0, 0}, translatedGrid, 5, 0.2))
+        if (!findLevelSetCell(corners, nodeOffset, {-k_tiny, 0, 0}, {-255, 0, 0}, translatedGrid, 5, 0.2) ||
+            corners[0] != 50 || nodeOffset.x != -k_tiny * 0.2 ||
+            findLevelSetCell(corners, nodeOffset, {}, {-255, 0, 0}, translatedGrid, 5, 0.2) ||
+            findLevelSetCell(corners, nodeOffset, {k_tiny, 0, 0}, {-255, 0, 0}, translatedGrid, 5, 0.2))
         {
             return __LINE__;
         }
         const FixedArray<int, 3> singleCell{2, 2, 2};
         // Spacing 3 has an inexact reciprocal. The exactly represented end node still lies outside.
-        if (findLevelSetCell(corners, fraction, {3, 0, 0}, {}, singleCell, 3, 1.0 / 3.0))
+        if (findLevelSetCell(corners, nodeOffset, {3, 0, 0}, {}, singleCell, 3, 1.0 / 3.0))
         {
             return __LINE__;
         }
@@ -262,7 +281,7 @@ namespace fundem::test
         Vec3 point, normal;
         Real overlap;
         if (!detectSphereLevelSetContact(point, normal, overlap, {4.5, -1.25, 3.25}, rotation,
-                                         {0.75, 0.25, 0.5}, plane, 1, 0.5) ||
+                                         {-0.25, 0.25, 0.5}, plane, 1, 0.5) ||
             overlap != 0.25 || normal != Vec3::unitY() || point != Vec3{4.5, -1.625, 3.25})
         {
             return __LINE__;
@@ -280,26 +299,25 @@ namespace fundem::test
             return __LINE__;
         }
         if (detectLevelSetNodeContact(point, normal, overlap, {4.5, -1.25, 3.25}, rotation,
-                                      {0.75, 0.25, 0.5}, plane, 1) ||
+                                      {-0.25, 0.25, 0.5}, plane, 1) ||
             point != Vec3::zero() || normal != Vec3::zero() || overlap != 0)
         {
             return __LINE__;
         }
-        // Exactly on an oblique plane. Opposite corners cancel in the exact trilinear average.
+        // The exact oblique average is zero, but interpolation rounds to a positive distance of 2^-54 m.
         const Real a = 3 / detail::sqrt(20.0);
         const Real b = 1 / detail::sqrt(20.0);
         const Real oblique[8]{-a, -b, b, a, -a, -b, b, a};
         constexpr Real k_step = 0x1p-42;
-        if (!detectLevelSetNodeContact(point, normal, overlap, {}, rotation, {0.5, 0.5, 0.5}, oblique, 1) ||
+        if (detectLevelSetNodeContact(point, normal, overlap, {}, rotation, {0.5, 0.5, 0.5}, oblique, 1) ||
             overlap != 0 ||
-            detectLevelSetNodeContact(point, normal, overlap, {}, rotation, {0.5, 0.5 + k_step, 0.5}, oblique, 1) ||
+            detectLevelSetNodeContact(point, normal, overlap, {}, rotation, {0.5, -0.5 + k_step, 0.5}, oblique, 1) ||
             !detectLevelSetNodeContact(point, normal, overlap, {}, rotation, {0.5, 0.5 - k_step, 0.5}, oblique, 1) ||
             !(overlap > 0))
         {
             return __LINE__;
         }
-        // One ulp on either side of a sampled plane is within interpolation roundoff.
-        // Both query types must still resolve the larger physical compression and gap.
+        // Both query types must preserve even the smallest sampled compressions and reject gaps.
         const Real queryRadii[]{0, 0.25};
         const Real displacements[]{-k_step, -0x1p-53, 0, 0x1p-53, k_step};
         for (Real radius : queryRadii)
@@ -308,27 +326,45 @@ namespace fundem::test
             for (Real displacement : displacements)
             {
                 const Vec3 query{tangentX + displacement, 0.25, 0.5};
+                const Vec3 nodeOffset{query.x > 0.5 ? query.x - 1 : query.x, query.y, query.z};
                 const bool detected = radius == 0
-                    ? detectLevelSetNodeContact(point, normal, overlap, query, rotation, query, plane, 1)
-                    : detectSphereLevelSetContact(point, normal, overlap, query, rotation, query, plane, 1, radius);
-                if (detected != (displacement != k_step) || overlap != (displacement == -k_step ? k_step : 0))
+                    ? detectLevelSetNodeContact(point, normal, overlap, query, rotation, nodeOffset, plane, 1)
+                    : detectSphereLevelSetContact(point, normal, overlap, query, rotation, nodeOffset, plane, 1, radius);
+                if (detected != (displacement <= 0) || overlap != (displacement < 0 ? -displacement : 0))
                 {
                     return __LINE__;
                 }
             }
         }
-        // A grid many cells from its local zero must preserve the sphere's subcell displacement.
-        const Real axial[8]{0, 1, 0, 1, 0, 1, 0, 1};
+        // Use a translated grid whose internal face is at x = 0.
         const Vec3 origin{-256, 0, 0};
         const FixedArray<int, 3> counts{258, 2, 2};
         int corners[8];
-        Vec3 fraction;
+        Vec3 nodeOffset;
+        // This displacement is lost if the upper-node offset is converted to 1 - 2^-55.
+        constexpr Real k_tiny = 0x1p-55;
+        const Vec3 inside{-k_tiny, 0, 0};
+        const Real leftCell[8]{-1, 0, -1, 0, -1, 0, -1, 0};
+        const Real reversed[8]{1, 0, 1, 0, 1, 0, 1, 0};
+        const Real sphereField[8]{-0.875, 0.125, -0.875, 0.125, -0.875, 0.125, -0.875, 0.125};
+        if (!findLevelSetCell(corners, nodeOffset, inside, origin, counts, 1, 1) ||
+            !detectLevelSetNodeContact(point, normal, overlap, inside, Quaternion::identity(), nodeOffset, leftCell, 1) ||
+            overlap != k_tiny || normal != Vec3::unitX() ||
+            detectLevelSetNodeContact(point, normal, overlap, inside, Quaternion::identity(), nodeOffset, reversed, 1) ||
+            !detectSphereLevelSetContact(point, normal, overlap, inside, Quaternion::identity(), nodeOffset,
+                                         sphereField, 1, 0.125) ||
+            overlap != k_tiny || normal != Vec3::unitX())
+        {
+            return __LINE__;
+        }
+        // A grid many cells from its local zero must preserve the sphere's subcell displacement.
+        const Real axial[8]{0, 1, 0, 1, 0, 1, 0, 1};
         for (int step = -1; step <= 1; ++step)
         {
             const Vec3 center{0.1 + step * k_step, 0, 0};
-            if (!findLevelSetCell(corners, fraction, center, origin, counts, 1, 1) ||
-                fraction.x != center.x ||
-                detectSphereLevelSetContact(point, normal, overlap, center, Quaternion::identity(), fraction,
+            if (!findLevelSetCell(corners, nodeOffset, center, origin, counts, 1, 1) ||
+                nodeOffset.x != center.x ||
+                detectSphereLevelSetContact(point, normal, overlap, center, Quaternion::identity(), nodeOffset,
                                             axial, 1, 0.1) != (step <= 0) ||
                 overlap != (step < 0 ? k_step : 0))
             {
@@ -341,13 +377,13 @@ namespace fundem::test
         const Vec3 sphereCenter{k_facePosition + 0.2, 0, 0};
         // The field increases by one metre across the cell. Its value follows from the distance to the face.
         const Real sphereRadius = (sphereCenter.x - k_facePosition) / k_spacing;
-        if (!findLevelSetCell(corners, fraction, sphereCenter, {}, counts, k_spacing, 1 / k_spacing) ||
+        if (!findLevelSetCell(corners, nodeOffset, sphereCenter, {}, counts, k_spacing, 1 / k_spacing) ||
             corners[0] != 256 || !detectSphereLevelSetContact(point, normal, overlap, sphereCenter, Quaternion::identity(),
-                fraction, axial, 1 / k_spacing, sphereRadius) || overlap != 0)
+                nodeOffset, axial, 1 / k_spacing, sphereRadius) || overlap != 0)
         {
             return __LINE__;
         }
-        // The far samples have zero interpolation weight at this node and must not widen its contact band.
+        // At the node the distant samples have zero weight and cannot change the gap.
         const Real far[8]{1, 1e16, 1, 1e16, 1, 1e16, 1, 1e16};
         if (detectLevelSetNodeContact(point, normal, overlap, {}, rotation, {}, far, 1))
         {
@@ -388,7 +424,7 @@ namespace fundem::test
     }
 
     FUNDEM_MATH_HD inline int checkTrilinearContact(
-        const Vec3& fraction,
+        const Vec3& nodeOffset,
         const Real (&distances)[8],
         Real inverseSpacing)
     {
@@ -397,11 +433,20 @@ namespace fundem::test
         const Vec3 expectedNormal = normalizedOrZero({2.25, 4.625, 7.25});
         Vec3 point, normal;
         Real overlap;
-        if (fraction != Vec3{0.25, 0.5, 0.25} ||
-            !detectLevelSetNodeContact(point, normal, overlap, query, Quaternion::identity(), fraction, distances,
+        if (nodeOffset != Vec3{0.25, 0.5, 0.25} ||
+            !detectLevelSetNodeContact(point, normal, overlap, query, Quaternion::identity(), nodeOffset, distances,
                                        inverseSpacing) ||
             !isNearlyEqual(overlap, 1.84375) || !isNearlyEqual(normal, expectedNormal) ||
             !isNearlyEqual(point, query + (0.5 * 1.84375) * expectedNormal))
+        {
+            return __LINE__;
+        }
+        // The same polynomial at (1.75, 0.75, 0.75) uses the upper node along every axis.
+        const Vec3 sphereCenter{2.875, -2.625, 5.375};
+        const Vec3 upperNormal = normalizedOrZero({3.125, 6.625, 8.625});
+        if (!detectSphereLevelSetContact(point, normal, overlap, sphereCenter, Quaternion::identity(),
+                                         {-0.25, -0.25, -0.25}, distances, inverseSpacing, 2) ||
+            overlap != 0.515625 || !isNearlyEqual(normal, upperNormal))
         {
             return __LINE__;
         }

@@ -38,6 +38,7 @@ namespace fundem
         Real compression{};
         Real compressionRate{};
         Mat3 linearCorrectionMatrix{};
+        Vec3 previousSurfaceTensionForce{}; ///< Contribution already included in forcePrior.
     };
 
     /// Native wall kinematics and force contributions in one fixed or moving group's row order.

@@ -45,7 +45,7 @@ namespace fundem
             minimumDistance = cornerDistances[corner] < minimumDistance ? cornerDistances[corner] : minimumDistance;
             maximumMagnitude = detail::max(maximumMagnitude, detail::abs(cornerDistances[corner]));
         }
-        // The trilinear minimum is bounded by the corners. Pad for interpolation rounding and contact tolerance.
+        // Pad only the candidate cell bound. Contact detection uses the unadjusted interpolated distance.
         const Real roundoff = (detail::k_trilinearRoundoff + detail::k_levelSetParticleCellInterpolationRoundoff) *
             (contactThreshold + maximumMagnitude);
         return minimumDistance <= contactThreshold + roundoff;

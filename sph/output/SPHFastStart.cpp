@@ -88,6 +88,9 @@ namespace fundem
             column("compression_rate", &SPHFastStartFluidRow::compressionRate),
             column("linear_correction_matrix", &SPHFastStartFluidRow::linearCorrectionMatrix));
 
+        constexpr auto k_capillaryFluidRowColumns = std::tuple_cat(k_fluidRowColumns, std::make_tuple(
+            column("previous_surface_tension_force", &SPHFastStartFluidRow::previousSurfaceTensionForce)));
+
         constexpr auto k_wallRowColumns = std::make_tuple(
             column("position", &SPHFastStartWallRow::position),
             column("normal", &SPHFastStartWallRow::normal),
@@ -303,24 +306,30 @@ namespace fundem
             }, columns);
         }
 
-        /// Stores the five inputs for a homogeneous native fluid material.
-        void writeProperties(hid_t parent, const char* name, const FluidProperties& properties)
+        /// Keep the legacy material layout when both surface tension coefficients are zero.
+        void writeProperties(hid_t parent, const char* name, const FluidProperties& properties,
+                             bool includeSurfaceTension)
         {
             const auto group = createGroup(parent, name);
             std::apply([&](const auto&... field)
             {
                 (writeValue(group.id(), field.name, properties.*(field.member)), ...);
             }, k_propertiesColumns);
+            if (includeSurfaceTension)
+            {
+                writeValue(group.id(), "surface_tension", properties.surfaceTension);
+            }
         }
 
-        /// Reads the five inputs for a homogeneous native fluid material.
-        void readProperties(FluidProperties& properties, hid_t parent, const char* name)
+        /// Older files omit the coefficient in both material groups.
+        void readProperties(FluidProperties& properties, hid_t parent, const char* name, bool hasSurfaceTension)
         {
             const auto group = openGroup(parent, name);
             std::apply([&](const auto&... field)
             {
                 ((properties.*(field.member) = readValue<Real>(group.id(), field.name)), ...);
             }, k_propertiesColumns);
+            properties.surfaceTension = hasSurfaceTension ? readValue<Real>(group.id(), "surface_tension") : 0;
         }
 
         /// Writes one directional relation in ordered CSR form.
@@ -365,8 +374,10 @@ namespace fundem
             writeValue(config.id(), "domain_maximum", data.config.domainMaximum);
             writeValue(config.id(), "reference_velocity", data.config.referenceVelocity);
             writeValue(config.id(), "kernel_correction", data.config.kernelCorrection);
-            writeProperties(config.id(), "default_properties", data.config.defaultProperties);
-            writeProperties(config.id(), "material_properties", data.properties);
+            const bool includeSurfaceTension = data.config.defaultProperties.surfaceTension != 0 ||
+                                               data.properties.surfaceTension != 0;
+            writeProperties(config.id(), "default_properties", data.config.defaultProperties, includeSurfaceTension);
+            writeProperties(config.id(), "material_properties", data.properties, includeSurfaceTension);
             writeValue(config.id(), "gravity", data.gravity);
 
             if (!data.jets.empty())
@@ -376,7 +387,14 @@ namespace fundem
 
             writeTable(group, "wall_samples", data.wallSamples, k_wallSampleColumns);
             writeTable(group, "initial_wall_motions", data.initialWallMotions, k_wallMotionColumns);
-            writeTable(group, "native_fluid", data.fluid, k_fluidRowColumns);
+            if (data.properties.surfaceTension > 0)
+            {
+                writeTable(group, "native_fluid", data.fluid, k_capillaryFluidRowColumns);
+            }
+            else
+            {
+                writeTable(group, "native_fluid", data.fluid, k_fluidRowColumns);
+            }
             writeWallGroup(group, "fixed_wall", data.fixedWall);
             writeWallGroup(group, "moving_wall", data.movingWall);
             writeRelation(group, "inner_relation", data.innerRelation);
@@ -417,13 +435,32 @@ namespace fundem
             data.config.domainMaximum = readValue<Vec3>(config.id(), "domain_maximum");
             data.config.referenceVelocity = readValue<Real>(config.id(), "reference_velocity");
             data.config.kernelCorrection = readValue<KernelCorrection>(config.id(), "kernel_correction");
-            readProperties(data.config.defaultProperties, config.id(), "default_properties");
-            readProperties(data.properties, config.id(), "material_properties");
+            const htri_t hasCoefficient = H5Lexists(config.id(), "material_properties/surface_tension", H5P_DEFAULT);
+            if (hasCoefficient < 0 ||
+                H5Lexists(config.id(), "default_properties/surface_tension", H5P_DEFAULT) != hasCoefficient)
+            {
+                throw std::invalid_argument("Incomplete SPH surface tension properties.");
+            }
+            readProperties(data.config.defaultProperties, config.id(), "default_properties", hasCoefficient);
+            readProperties(data.properties, config.id(), "material_properties", hasCoefficient);
             data.gravity = readValue<Vec3>(config.id(), "gravity");
 
             readTable(data.wallSamples, group, "wall_samples", k_wallSampleColumns);
             readTable(data.initialWallMotions, group, "initial_wall_motions", k_wallMotionColumns);
-            readTable(data.fluid, group, "native_fluid", k_fluidRowColumns);
+            const htri_t hasHistory = H5Lexists(group, "native_fluid/previous_surface_tension_force", H5P_DEFAULT);
+            if (hasHistory < 0 || (hasHistory > 0) != (data.properties.surfaceTension > 0))
+            {
+                throw std::invalid_argument("SPH surface tension history does not match the fluid material.");
+            }
+            data.fluid.clear();
+            if (hasHistory)
+            {
+                readTable(data.fluid, group, "native_fluid", k_capillaryFluidRowColumns);
+            }
+            else
+            {
+                readTable(data.fluid, group, "native_fluid", k_fluidRowColumns);
+            }
             readWallGroup(data.fixedWall, group, "fixed_wall");
             readWallGroup(data.movingWall, group, "moving_wall");
             readRelation(data.innerRelation, group, "inner_relation");

@@ -2,13 +2,16 @@
 #include "../sph/TemporaryWorkingDirectory.h"
 
 #include "geometry/types/myLevelsetGeometry.h"
+#include "math/Constants.h"
 #include "sph/solver/SPHDEMSolver.h"
 #include "sph/wall/SPHWallNormals.h"
 
 #if defined(FUNDEMGAMMA_TEST_HAS_HDF5)
+#include "data/FastStart.h"
 #include <hdf5.h>
 #endif
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -114,7 +117,8 @@ namespace
         }
 
         /// Selects the plate's initial translation and whether fluid reactions can accelerate it.
-        void configurePlate(const Vec3& initialVelocity, bool infiniteMass, Real fluidOffsetX = 0)
+        void configurePlate(const Vec3& initialVelocity, bool infiniteMass, Real fluidOffsetX = 0,
+                            Real surfaceTension = 0)
         {
             setExecutionCpu(cpuThreadCount_);
             setDomain({-1, -1, -1}, {1, 1, 1});
@@ -123,7 +127,8 @@ namespace
             setOutputDirectory(output_.string());
             setWallLoadOutputEnabled(true);
             setFluidConfig({{-1, -1, -1}, {1, 1, 1},
-                            {k_spacing, k_smoothingLength, k_referenceDensity, k_soundSpeed, 0.001}, 1, correction_});
+                            {k_spacing, k_smoothingLength, k_referenceDensity, k_soundSpeed, 0.001, surfaceTension},
+                            1, correction_});
             setWallSampling({0, 0, 0}, k_spacing);
 
             ParticleMaterial material;
@@ -285,13 +290,13 @@ namespace
         using SPHDEMSolver::setGravity;
 
         /// Sets the shared fluid parameters for a column or an initially empty jet domain.
-        void configureDomain()
+        void configureDomain(Real surfaceTension = 0)
         {
             setDomain({-0.08, -0.08, -0.08}, {0.08, 0.08, 0.08});
             setTimeStep(k_demTimeStep);
             setGravity({});
             setFluidConfig({{-0.08, -0.08, -0.08}, {0.08, 0.08, 0.08},
-                            {k_columnSpacing, 0.01, k_referenceDensity, 20, 0.001}, referenceVelocity_});
+                            {k_columnSpacing, 0.01, k_referenceDensity, 20, 0.001, surfaceTension}, referenceVelocity_});
         }
 
         void configure() override
@@ -314,6 +319,22 @@ namespace
     private:
         Real referenceVelocity_;
     };
+
+    /// The last fraction of a capillary window must reach the next DEM exchange.
+    void checkCapillaryExchange(const fs::path& output)
+    {
+        FluidColumn solver(output);
+        constexpr Real k_limit = 2.5 * k_demTimeStep;
+        constexpr Real k_h = 0.01;
+        solver.configureDomain(0.36 * k_referenceDensity * k_h * k_h * k_h / (k_twoPi * k_limit * k_limit));
+        solver.add(FluidParticleInput{{}, {}, k_referenceDensity * k_columnSpacing * k_columnSpacing * k_columnSpacing,
+                                      k_referenceDensity, {}});
+        solver.addSteps(3);
+        solver.run();
+        require(std::abs(solver.result().positionCommitTime - k_limit) < 1.e-12 &&
+                    std::abs(solver.result().acceptedTime - 3 * k_demTimeStep) < 1.e-12,
+                "The coupling clock skipped the remainder of the capillary window.");
+    }
 
     /// A zero initial speed must not prevent gravity-driven motion from reaching committed positions.
     void checkGravityStartup(const fs::path& output)
@@ -419,10 +440,10 @@ namespace
     }
 
     /// Two signed directions share one fluid body, but only their own unreleased layers are constrained.
-    void checkJetVelocityConditions(const fs::path& output)
+    void checkJetVelocityConditions(const fs::path& output, Real surfaceTension = 0)
     {
         FluidColumn solver(output, 2);
-        solver.configureDomain();
+        solver.configureDomain(surfaceTension);
         solver.setGravity({0, 0, -9.81});
         solver.add(FluidJet{{0, 0.04, 0}, {-4, 3, 0}, k_columnSpacing, 2, 0, 0.024});
         solver.add(FluidJet{{0, -0.04, 0}, {0, 0, -1}, k_columnSpacing, 1, 0, 0.032});
@@ -474,10 +495,10 @@ namespace
 
 #if defined(FUNDEMGAMMA_TEST_HAS_HDF5)
     /// A checkpoint before the first jet starts has no particle rows but retains the inlet clock.
-    void checkEmptyJetCheckpoint(const fs::path& output)
+    void checkEmptyJetCheckpoint(const fs::path& output, Real surfaceTension = 0)
     {
         FluidColumn first(output / "first");
-        first.configureDomain();
+        first.configureDomain(surfaceTension);
         first.add(k_delayedJet);
         first.addSteps(17);
         first.run();
@@ -490,7 +511,7 @@ namespace
         resumed.run();
 
         FluidColumn continuous(output / "continuous");
-        continuous.configureDomain();
+        continuous.configureDomain(surfaceTension);
         continuous.add(k_delayedJet);
         continuous.addSteps(60);
         continuous.run();
@@ -780,19 +801,19 @@ namespace
     }
 
     /// Compares a restored solver with uninterrupted execution across an open coupling interval.
-    void checkFastStart(const fs::path& output, bool prescribedMotion, std::size_t splitStep)
+    void checkFastStart(const fs::path& output, bool prescribedMotion, std::size_t splitStep, Real surfaceTension = 0)
     {
         constexpr std::size_t totalSteps = 240;
         const auto correction = prescribedMotion ? KernelCorrection::Linear : KernelCorrection::None;
         CouplingProbe continuous(output / "continuous", prescribedMotion, 1, correction);
-        continuous.configure();
+        continuous.configurePlate({}, true, 0, surfaceTension);
         continuous.addSteps(totalSteps);
         continuous.run();
         require(fs::is_regular_file(output / "continuous/animation/fluid/frame_step_000000000000.vtkhdf"),
                 "The first coupled step did not record the initial fluid frame.");
 
         CouplingProbe first(output / "first", prescribedMotion, 1, correction);
-        first.configure();
+        first.configurePlate({}, true, 0, surfaceTension);
         first.addSteps(splitStep);
         first.run();
         const auto checkpoint = output / "first" / "restart.fstart";
@@ -802,6 +823,18 @@ namespace
         require(first.result().acceptedTime < first.time(),
                 "The split endpoint did not exercise a carried acoustic phase.");
         const auto pair = readCheckpointPair(checkpoint, splitStep);
+        if (surfaceTension > 0)
+        {
+            const outputDetail::File file{H5Fopen(pair.sidecar.string().c_str(), H5F_ACC_RDONLY, H5P_DEFAULT)};
+            SPHFastStartData saved;
+            readSPHFastStart(saved, FastStartFile{file.id()});
+            const auto& native = saved.backend;
+            require(native.config.defaultProperties.surfaceTension == surfaceTension &&
+                        native.properties.surfaceTension == surfaceTension && native.advectionElapsed > 0 &&
+                        std::any_of(native.fluid.begin(), native.fluid.end(),
+                                    [](const auto& row) { return normSquared(row.previousSurfaceTensionForce) > 0; }),
+                    "The checkpoint must preserve the active surface tension and its nonzero force history.");
+        }
 
         class DEMLoadProbe final : public DEMSolver
         {
@@ -884,8 +917,10 @@ int main()
         checkBoxWallNormals();
         checkGravityStartup("gravity-startup");
         checkAcousticEndpoint("acoustic-endpoint");
+        checkCapillaryExchange("capillary-window");
         checkInvalidJets("invalid-jets");
         checkJetVelocityConditions("jet-velocity");
+        checkJetVelocityConditions("jet-velocity-capillary", 0.072);
         checkColumnWithJet("column-with-jet");
         checkInitialWallVelocity("initial-wall-velocity");
         // Stop before and exactly at the first 19-step exchange, then inside a run with multiple SPH substeps.
@@ -898,8 +933,10 @@ int main()
         checkCoupling("DEM-moving", true);
 #if defined(FUNDEMGAMMA_TEST_HAS_HDF5)
         checkEmptyJetCheckpoint("checkpoint-empty-jet");
+        checkEmptyJetCheckpoint("checkpoint-empty-jet-capillary", 0.072);
         checkFastStart("checkpoint-fixed", false, 1);
         checkFastStart("checkpoint-moving", true, 23);
+        checkFastStart("checkpoint-surface-tension", true, 23, 0.072);
 #endif
     }
     catch (const std::exception& error)

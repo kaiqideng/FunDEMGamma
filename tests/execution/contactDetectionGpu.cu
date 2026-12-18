@@ -17,9 +17,9 @@ namespace
         results[2] = test::checkLevelSetDetection();
         const auto grid = storage.geometries.row(1);
         int corners[8]{};
-        Vec3 fraction;
+        Vec3 nodeOffset;
         const Real inverseSpacing = grid.get<LevelSetGeometry::InverseGridSpacingField>();
-        if (!findLevelSetCell(corners, fraction, {2.625, -2.75, 5.125}, grid.get<LevelSetGeometry::GridOriginField>(),
+        if (!findLevelSetCell(corners, nodeOffset, {2.625, -2.75, 5.125}, grid.get<LevelSetGeometry::GridOriginField>(),
                               grid.get<LevelSetGeometry::GridNodeCountsPerAxisField>(),
                               grid.get<LevelSetGeometry::GridSpacingField>(), inverseSpacing))
         {
@@ -32,7 +32,7 @@ namespace
         {
             distances[cornerIndex] = storage.signedDistances.get<SignedDistance::ValueField>(offset + corners[cornerIndex]);
         }
-        results[3] = test::checkTrilinearContact(fraction, distances, inverseSpacing);
+        results[3] = test::checkTrilinearContact(nodeOffset, distances, inverseSpacing);
     }
 
     void requireCuda(cudaError_t status)

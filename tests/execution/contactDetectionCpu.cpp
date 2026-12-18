@@ -16,8 +16,8 @@ int main()
     test::addDetectionGrids(storage);
     const auto& grid = storage.geometry(1);
     int corners[8]{};
-    Vec3 fraction;
-    if (!findLevelSetCell(corners, fraction, {2.625, -2.75, 5.125}, grid.gridOrigin(), grid.gridNodeCountsPerAxis(),
+    Vec3 nodeOffset;
+    if (!findLevelSetCell(corners, nodeOffset, {2.625, -2.75, 5.125}, grid.gridOrigin(), grid.gridNodeCountsPerAxis(),
                           grid.gridSpacing(), grid.inverseGridSpacing()))
     {
         return test::reportDetectionResult(__LINE__);
@@ -27,5 +27,5 @@ int main()
     {
         distances[cornerIndex] = storage.signedDistance(1, corners[cornerIndex]).value();
     }
-    return test::reportDetectionResult(test::checkTrilinearContact(fraction, distances, grid.inverseGridSpacing()));
+    return test::reportDetectionResult(test::checkTrilinearContact(nodeOffset, distances, grid.inverseGridSpacing()));
 }

@@ -1,11 +1,13 @@
 /// @file nativeFluid.cpp
 #include "TemporaryWorkingDirectory.h"
 
+#include "math/Constants.h"
 #include "sph/SPHBackend.h"
 
 #include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 
 namespace
@@ -303,23 +305,117 @@ namespace
         }
     }
 
-    void checkInconsistentFluidProperties(std::vector<FluidParticleInput> mismatchedParticles)
+    void checkInvalidFluidProperties(std::vector<FluidParticleInput> particles)
     {
-        auto properties = k_properties;
-        properties.soundSpeed = 21;
-        mismatchedParticles.back().properties = properties;
-        SPHBackend incompatible;
+        auto config = k_config;
+        const auto requireRejected = [&](const char* message)
+        {
+            SPHBackend backend;
+            bool rejected = false;
+            try
+            {
+                backend.initialize(config, particles, {}, {}, {}, 0, 1);
+            }
+            catch (const std::invalid_argument&)
+            {
+                rejected = true;
+            }
+            require(rejected && !backend.isInitialized(), message);
+        };
+
+        particles.back().properties = k_properties;
+        particles.back().properties->soundSpeed = 21;
+        requireRejected("One native fluid body must reject inconsistent sound speeds.");
+
+        // Give the second half of the fluid block a different, individually valid coefficient.
+        particles.front().properties.reset();
+        config.defaultProperties.surfaceTension = 0.072;
+        for (std::size_t index = particles.size() / 2; index < particles.size(); ++index)
+        {
+            particles[index].properties = k_properties;
+            particles[index].properties->surfaceTension = 0.05;
+        }
+        requireRejected("One native fluid body must reject different surface tensions across fluid blocks.");
+
+        // Only default material rows remain, so a mismatch cannot mask an invalid coefficient.
+        particles.resize(particles.size() / 2);
+        for (Real value : {Real{-1}, std::numeric_limits<Real>::infinity(), std::numeric_limits<Real>::quiet_NaN()})
+        {
+            config.defaultProperties.surfaceTension = value;
+            requireRejected("The surface tension must be finite and nonnegative.");
+        }
+    }
+
+    /// A large coefficient makes capillary stability more restrictive than the sound-speed limit.
+    void checkCapillaryStep(std::vector<FluidParticleInput> particles)
+    {
+        auto config = k_config;
+        particles.front().properties.reset();
+        config.defaultProperties.surfaceTension = 1.e6;
+        SPHBackend backend;
+        backend.initialize(config, particles, {}, {}, {}, 0, 1);
+        const Real h = k_properties.smoothingLength;
+        const Real limit = 0.6 * std::sqrt(k_referenceDensity * h * h * h /
+                                           (k_twoPi * config.defaultProperties.surfaceTension));
+        const Real step = backend.prepareAcousticStep({});
+        SPHBackendFastStartData checkpoint;
+        backend.captureFastStart(checkpoint);
+        require(step == limit && checkpoint.advectionTimeStep == limit,
+                "Capillary stability must bound the acoustic step and advection window.");
+    }
+
+    /// Independently check two separated asymmetric drops so opposite net forces cannot cancel globally.
+    void checkFreeDropMomentum()
+    {
+        auto config = k_config;
+        config.defaultProperties.surfaceTension = 0.072;
+        std::vector<FluidParticleInput> particles;
+        for (const int sign : {-1, 1})
+        {
+            for (int i = 0; i < 10; ++i)
+            {
+                for (int j = 0; i + j < 10; ++j)
+                {
+                    for (int k = 0; i + j + k < 10; ++k)
+                    {
+                        const Vec3 point = (sign * k_spacing) * Vec3{4.0 + i, 0.5 + j, 0.5 + k};
+                        particles.push_back({point, {}, k_mass, k_referenceDensity, {}});
+                    }
+                }
+            }
+        }
+        SPHBackend backend;
+        backend.initialize(config, particles, {}, {}, {}, 0, 1);
+        backend.prepareAcousticStep({});
+        SPHBackendFastStartData saved;
+        backend.captureFastStart(saved);
+        for (const int sign : {-1, 1})
+        {
+            Vec3 total{};
+            Real magnitude = 0;
+            for (const auto& row : saved.fluid)
+            {
+                if (sign * row.position.x > 0)
+                {
+                    total += row.previousSurfaceTensionForce;
+                    magnitude += norm(row.previousSurfaceTensionForce);
+                }
+            }
+            require(magnitude > 0 && norm(total) < 1.e-12 * magnitude,
+                    "An isolated asymmetric drop acquired a net capillary force.");
+        }
+        saved.config.defaultProperties.surfaceTension = 0;
+        saved.properties.surfaceTension = 0;
         bool rejected = false;
         try
         {
-            incompatible.initialize(k_config, mismatchedParticles, {}, {}, {}, 0, 1);
+            SPHBackend::validateFastStart(saved);
         }
         catch (const std::invalid_argument&)
         {
             rejected = true;
         }
-        require(rejected && !incompatible.isInitialized(),
-                "One native fluid body must reject inconsistent particle properties before initialization.");
+        require(rejected, "A disabled checkpoint retained a nonzero capillary force.");
     }
 
     void checkThreadCounts(const SPHCouplingResult& singleThread, const SPHCouplingResult& fourThreads)
@@ -353,7 +449,9 @@ int main()
         checkMovingWallWindow();
         checkDeferredFluidRead(particles);
         checkParticleSorting(particles);
-        checkInconsistentFluidProperties(particles);
+        checkInvalidFluidProperties(particles);
+        checkCapillaryStep(particles);
+        checkFreeDropMomentum();
     }
     catch (const std::exception& error)
     {

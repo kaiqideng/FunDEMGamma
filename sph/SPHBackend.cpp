@@ -1,6 +1,7 @@
 /// @file SPHBackend.cpp
 #include "sph/SPHBackend.h"
 
+#include "sph/SPHSurfaceTension.h"
 #include "sph/wall/sphWallSampling.h"
 #include "sphinxsys.h"
 
@@ -143,7 +144,7 @@ namespace fundem
         }
 
         template <class t_visit>
-        void visitFluidCheckpointColumns(t_visit visit, KernelCorrection correction)
+        void visitFluidCheckpointColumns(t_visit visit, KernelCorrection correction, bool hasSurfaceTension)
         {
             using Row = SPHFastStartFluidRow;
             visit("OriginalID", &Row::originalId);
@@ -156,6 +157,10 @@ namespace fundem
             visit("PreviousGravityForceCK", &Row::previousGravityForce);
             visit("ViscousForce", &Row::viscousForce);
             visit("PreviousViscousForce", &Row::previousViscousForce);
+            if (hasSurfaceTension)
+            {
+                visit("PreviousSurfaceTensionForce", &Row::previousSurfaceTensionForce);
+            }
             visit("Mass", &Row::mass);
             visit("Density", &Row::density);
             visit("Pressure", &Row::pressure);
@@ -248,12 +253,13 @@ namespace fundem
         void requireMatchingProperties(const FluidProperties& actual, const FluidProperties& expected,
                                        std::size_t particleIndex)
         {
-            const std::array<std::pair<Real FluidProperties::*, const char*>, 5> fields{{
+            const std::array<std::pair<Real FluidProperties::*, const char*>, 6> fields{{
                 {&FluidProperties::spacing, "spacing"},
                 {&FluidProperties::smoothingLength, "smoothing length"},
                 {&FluidProperties::referenceDensity, "reference density"},
                 {&FluidProperties::soundSpeed, "sound speed"},
                 {&FluidProperties::dynamicViscosity, "dynamic viscosity"},
+                {&FluidProperties::surfaceTension, "surface tension"},
             }};
             for (const auto& [member, name] : fields)
             {
@@ -290,7 +296,9 @@ namespace fundem
                 fluid.front().properties.value_or(config.defaultProperties);
             if (!isPositiveFinite(properties.spacing) || !isPositiveFinite(properties.smoothingLength) ||
                 !isPositiveFinite(properties.referenceDensity) || !isPositiveFinite(properties.soundSpeed) ||
-                !isFinite(properties.dynamicViscosity) || properties.dynamicViscosity < 0)
+                !isFinite(properties.dynamicViscosity) || properties.dynamicViscosity < 0 ||
+                !isFinite(properties.surfaceTension) || properties.surfaceTension < 0 ||
+                !isFinite(config.defaultProperties.surfaceTension) || config.defaultProperties.surfaceTension < 0)
             {
                 throw std::invalid_argument("Invalid material or adaptation parameters for the SPHinXsys fluid body.");
             }
@@ -409,6 +417,11 @@ namespace fundem
             const auto& published = data.published;
             validateInputs(data.config, fluid, data.wallSamples, data.initialWallMotions, data.gravity,
                            published.acceptedTime, true, !data.jets.empty());
+            if (fluid.empty())
+            {
+                // An idle inlet has no active row against which to validate the saved material.
+                requireMatchingProperties(data.properties, data.config.defaultProperties, 0);
+            }
             const auto correction = data.config.kernelCorrection;
             if (correction != KernelCorrection::None && correction != KernelCorrection::Linear)
             {
@@ -454,7 +467,10 @@ namespace fundem
                     row.originalId >= fluid.size() || seen[row.originalId] || visible.originalId != index ||
                     !isFinite(row.displacement) || !isFinite(row.force) || !isFinite(row.forcePrior) ||
                     !isFinite(row.gravityForce) || !isFinite(row.previousGravityForce) ||
-                    !isFinite(row.viscousForce) || !isFinite(row.previousViscousForce) || !isFinite(row.pressure) ||
+                    !isFinite(row.viscousForce) || !isFinite(row.previousViscousForce) ||
+                    !isFinite(row.previousSurfaceTensionForce) ||
+                    (data.properties.surfaceTension == 0 && row.previousSurfaceTensionForce != Vec3{}) ||
+                    !isFinite(row.pressure) ||
                     !isPositiveFinite(row.volume) || !isPositiveFinite(row.referenceVolume) ||
                     !isPositiveFinite(row.compression) || !isFinite(row.compressionRate) ||
                     !isFinite(row.linearCorrectionMatrix) || !isFinite(visible.position) || !isFinite(visible.velocity) ||
@@ -646,6 +662,8 @@ namespace fundem
             }
 
             SPH::Contact<>& fluidToWall() { return *fluidToWall_; }
+            /// Native wall positions and volumes used for liquid support.
+            SPH::BaseParticles& particles() { return *particles_; }
             SPH::Contact<>& wallToFluid() { return *wallToFluid_; }
 
             void bindForceFields()
@@ -1180,6 +1198,11 @@ namespace fundem
             }
             dynamics_ = std::make_unique<FluidDynamics>(
                 fluid_, gravity, config.referenceVelocity, config.kernelCorrection);
+            if (properties.surfaceTension > 0)
+            {
+                surfaceTension_ = std::make_unique<detail::SPHSurfaceTension>(
+                    fluid_, dynamics_->inner, properties, !inlets_.empty());
+            }
             for (auto* wall : {fixedWall_.get(), movingWall_.get()})
             {
                 if (wall)
@@ -1303,7 +1326,7 @@ namespace fundem
                 visitFluidCheckpointColumns([&](const char* name, auto member)
                 {
                     restoreCheckpointColumn(*fluidRows_, newRows, name, member, oldCount);
-                }, config_.kernelCorrection);
+                }, config_.kernelCorrection, properties_.surfaceTension > 0);
                 fluidRows_->svTotalRealParticles()->setValue(static_cast<SPH::UnsignedInt>(oldCount + newCount));
             }
         }
@@ -1397,6 +1420,29 @@ namespace fundem
                             throw std::runtime_error("The SPHinXsys advection window must be positive.");
                         }
                         dynamics_->updateViscosity();
+                        if (surfaceTension_)
+                        {
+                            surfaceTension_->computeSurfaceGradient();
+                            for (auto* wall : {fixedWall_.get(), movingWall_.get()})
+                            {
+                                if (wall)
+                                {
+                                    surfaceTension_->addWallSupport(wall->fluidToWall(), wall->particles());
+                                }
+                            }
+                            for (const auto& inlet : inlets_)
+                            {
+                                // Jet validation guarantees a positive speed.
+                                const auto axis = toSphinxsysVector(inlet.velocity / inlet.source.speed);
+                                for (auto layer = inlet.releasedLayers; layer < inlet.layerStarts.size(); ++layer)
+                                {
+                                    surfaceTension_->constrainInlet(inlet.layerStarts[layer], inlet.section.size(), axis);
+                                }
+                            }
+                            surfaceTension_->computeSurfaceNormal();
+                            surfaceTension_->computeSurfaceTensionForce();
+                            advectionDt_ = std::min(advectionDt_, surfaceTension_->timeStepLimit());
+                        }
                     }
 
                     // Viscosity can change the acceleration limit when opening a window.
@@ -1434,6 +1480,11 @@ namespace fundem
                     else if (newWindow && config_.referenceVelocity == 0 && advectionStepIndex_ == 0)
                     {
                         advectionDt_ = std::min(advectionDt_, step.dt);
+                    }
+                    if (surfaceTension_)
+                    {
+                        // Only clip to the capillary deadline. A wall can shorten a native window mid-step.
+                        step.dt = std::min(step.dt, surfaceTension_->timeStepLimit() - advectionElapsed_);
                     }
                     step.dt = std::min(step.dt, untilInjection);
                     step.endTime = step.startTime + step.dt;
@@ -1503,7 +1554,8 @@ namespace fundem
                     const bool injectionDue = event <= end + roundoff;
                     nativeTime.setValue(injectionDue ? event : end);
                     advectionElapsed_ += step.dt;
-                    const bool positionCommitted = injectionDue || advectionElapsed_ >= advectionDt_;
+                    const bool positionCommitted = injectionDue || advectionElapsed_ >= advectionDt_ ||
+                        (surfaceTension_ && advectionElapsed_ + roundoff >= surfaceTension_->timeStepLimit());
                     if (positionCommitted)
                     {
                         if (hasFluid)
@@ -1595,7 +1647,7 @@ namespace fundem
             visitFluidCheckpointColumns([&](const char* name, auto member)
             {
                 captureCheckpointColumn(saved.fluid, *fluidRows_, name, member);
-            }, config_.kernelCorrection);
+            }, config_.kernelCorrection, properties_.surfaceTension > 0);
             const bool current = inlets_.empty() || advectionElapsed_ > 0 || (pending_ && fluidCount > 0);
             captureCheckpointRelation(saved.innerRelation, dynamics_->inner, fluidCount, current);
             if (fixedWall_)
@@ -1617,7 +1669,7 @@ namespace fundem
             visitFluidCheckpointColumns([&](const char* name, auto member)
             {
                 restoreCheckpointColumn(*fluidRows_, saved.fluid, name, member);
-            }, config_.kernelCorrection);
+            }, config_.kernelCorrection, properties_.surfaceTension > 0);
             restoreCheckpointRelation(dynamics_->inner, saved.innerRelation);
             if (fixedWall_)
             {
@@ -1733,6 +1785,7 @@ namespace fundem
         std::unique_ptr<WallParticleGroup> fixedWall_;
         std::unique_ptr<WallParticleGroup> movingWall_;
         std::unique_ptr<FluidDynamics> dynamics_;
+        std::unique_ptr<detail::SPHSurfaceTension> surfaceTension_;
         SPH::BaseParticles* fluidRows_{};
         const SPH::UnsignedInt* originalId_{};
         const SPH::Vecd* position_{};
@@ -1801,6 +1854,11 @@ namespace fundem
             return untilInjection;
         }
         const Real limit = impl_->cpuArena.execute([&] { return impl_->dynamics_->acousticTimeStep.exec(); });
+        if (impl_->surfaceTension_)
+        {
+            const Real remaining = impl_->surfaceTension_->timeStepLimit() - impl_->advectionElapsed_;
+            return std::min({limit, untilInjection, remaining});
+        }
         return std::min(limit, untilInjection);
     }
 

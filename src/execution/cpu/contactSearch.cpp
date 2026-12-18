@@ -238,7 +238,7 @@ namespace fundem
 
         /// Locates a world query in the slave field and reads its eight corner samples on the host.
         /// @tparam t_getSignedDistanceSamples Callable returning the slave's contiguous samples on a hit.
-        /// @param[out] cellFraction Fractional coordinates in the selected cell.
+        /// @param[out] nodeOffset Signed offsets from the nearest nodes in grid spacings.
         /// @param[out] cornerSignedDistances Signed distances in x-fastest corner order [m].
         /// @param queryWorldPosition Center of the sphere or the master node [m].
         /// @param slavePosition Slave center at its selected world-space image [m].
@@ -250,7 +250,7 @@ namespace fundem
         /// @return True when a cell is found. Both outputs remain unchanged on a miss.
         template <class t_getSignedDistanceSamples>
         bool sampleSlaveLevelSetCell(
-            Vec3& cellFraction,
+            Vec3& nodeOffset,
             Real (&cornerSignedDistances)[8],
             const Vec3& queryWorldPosition,
             const Vec3& slavePosition,
@@ -266,7 +266,7 @@ namespace fundem
                 ? &slaveGeometry.sphereContactEnvelopeBounds() : nullptr;
             int cornerNodeIndices[8];
             if (!findLevelSetContactCell(
-                cornerNodeIndices, cellFraction,
+                cornerNodeIndices, nodeOffset,
                 queryWorldPosition,
                 slavePosition, slaveOrientation,
                 slaveGeometry.gridOrigin(), slaveGeometry.gridNodeCountsPerAxis(),
@@ -600,10 +600,10 @@ namespace fundem
                         return;
                     }
                     const auto& slaveGeometry = geometries.geometry(slaveParticle.geometryIndex());
-                    Vec3 cellFraction, contactPoint, contactNormal;
+                    Vec3 nodeOffset, contactPoint, contactNormal;
                     Real cornerSignedDistances[8], overlap;
                     if (sampleSlaveLevelSetCell(
-                        cellFraction, cornerSignedDistances,
+                        nodeOffset, cornerSignedDistances,
                         masterSphere.position(), slavePosition,
                         slaveParticle.orientation(), slaveGeometry,
                         [&]
@@ -614,7 +614,7 @@ namespace fundem
                         detectSphereLevelSetContact(
                             contactPoint, contactNormal, overlap,
                             masterSphere.position(), slaveParticle.orientation(),
-                            cellFraction, cornerSignedDistances,
+                            nodeOffset, cornerSignedDistances,
                             slaveGeometry.inverseGridSpacing(), masterSphere.radius()))
                     {
                         appendSphereRelatedContact(
@@ -890,10 +890,10 @@ namespace fundem
         {
             const auto& slaveGeometry = *candidate.slaveGeometry;
             const auto& slaveOrientation = *candidate.slaveOrientation;
-            Vec3 cellFraction, contactPoint, contactNormal;
+            Vec3 nodeOffset, contactPoint, contactNormal;
             Real cornerSignedDistances[8], overlap;
             if (!sampleSlaveLevelSetCell(
-                cellFraction, cornerSignedDistances,
+                nodeOffset, cornerSignedDistances,
                 nodeWorldPosition, candidate.slavePosition,
                 slaveOrientation, slaveGeometry,
                 [&]
@@ -904,7 +904,7 @@ namespace fundem
                 !detectLevelSetNodeContact(
                     contactPoint, contactNormal, overlap,
                     nodeWorldPosition, slaveOrientation,
-                    cellFraction, cornerSignedDistances,
+                    nodeOffset, cornerSignedDistances,
                     slaveGeometry.inverseGridSpacing()))
             {
                 return false;

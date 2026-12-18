@@ -13,11 +13,8 @@ namespace fundem
 {
     namespace detail
     {
-        inline constexpr Real k_largestCellFraction = 1 - 0.5 * std::numeric_limits<Real>::epsilon();
-        inline constexpr Real k_gridFaceRoundoff = 4 * std::numeric_limits<Real>::epsilon();
         inline constexpr Real k_squaredRadiusRoundoff = 8 * std::numeric_limits<Real>::epsilon();
         inline constexpr Real k_gridBoundsTransformRoundoff = 32 * std::numeric_limits<Real>::epsilon();
-        inline constexpr Real k_levelSetVerletAxisRoundoff = 32 * std::numeric_limits<Real>::epsilon();
 
         /// Tests the closed radial and axial intervals of an envelope for an already transformed query.
         /// @param localPosition Query center in the slave's local frame [m].
@@ -46,9 +43,8 @@ namespace fundem
                 abs(queryPosition.x) + abs(queryPosition.y) + abs(queryPosition.z) +
                 abs(slavePosition.x) + abs(slavePosition.y) + abs(slavePosition.z));
             const Real localScale = max(boundingRadius, max(abs(axialPosition), radialPosition));
-            // Reserve for near-unit transforms, radial arithmetic, and the cached axis comparison's ignored roundoff.
-            const Real orientationRoundoff = (32 * k_defaultTolerance + 2 * k_levelSetVerletAxisRoundoff) *
-                (localScale + queryRadius);
+            // Reserve for near-unit transforms and radial arithmetic.
+            const Real orientationRoundoff = 32 * k_defaultTolerance * (localScale + queryRadius);
             const Real reach = queryRadius + transformRoundoff + orientationRoundoff;
             return radialPosition + reach >= bounds[0] && radialPosition - reach <= bounds[1] &&
                    axialPosition + reach >= bounds[2] && axialPosition - reach <= bounds[3];
@@ -152,13 +148,12 @@ namespace fundem
         return totalPenetratingNodeArea > 0 ? pairEffectiveMass * (penetratingNodeArea / totalPenetratingNodeArea) : 0;
     }
 
-    /// Tests the squared center distance against the closed, padded sphere contact threshold.
+    /// Counts touching and overlapping spheres using the physical radii, without candidate padding.
     /// Coincident centers have no unique contact normal.
     FUNDEM_MATH_HD constexpr bool hasSphereSphereContact(
         Real centerDistanceSquared, Real radiusSumSquared) noexcept
     {
-        return centerDistanceSquared != 0 &&
-               centerDistanceSquared <= radiusSumSquared * (1 + detail::k_squaredRadiusRoundoff);
+        return centerDistanceSquared != 0 && centerDistanceSquared <= radiusSumSquared;
     }
 
     /// Detects touching or penetrating spheres. Coincident centers have no unique normal.
@@ -192,64 +187,30 @@ namespace fundem
         const Real centerDistance = detail::sqrt(distanceSquaredBetweenCenters);
         // The coincident-center branch above excludes a zero center distance.
         normal = centerSeparation / centerDistance;
-        // Distances on either side of tangency can round into this band.
-        const Real squaredTangencyLimit = squaredRadiusSum * (1 - detail::k_squaredRadiusRoundoff);
-        overlap = distanceSquaredBetweenCenters >= squaredTangencyLimit ? 0 : radiusSum - centerDistance;
+        overlap = detail::max(Real{0}, radiusSum - centerDistance);
         point = slavePosition + (slaveRadius - 0.5 * overlap) * normal;
         // Sphere::isValid() requires both radii to be positive.
         effectiveRadius = masterRadius * slaveRadius / radiusSum;
         return true;
     }
 
-    namespace detail
-    {
-        /// Signed displacement from a nearby grid node, in units of the grid spacing.
-        FUNDEM_MATH_HD inline Real computeOffsetFromLevelSetNode(
-            Real position,
-            Real origin,
-            Real offset,
-            Real gridSpacing,
-            Real inverseGridSpacing,
-            int nodeIndex) noexcept
-        {
-            if (nodeIndex == 0)
-            {
-                return offset * inverseGridSpacing;
-            }
-            // Recover the part of position - origin lost to rounding, by subtracting the larger operand first.
-            const Real offsetRoundoff = abs(position) < abs(origin)
-                ? position - (offset + origin) : (position - offset) - origin;
-            // Subtract the node before rounding the product to retain the subcell displacement.
-            const Real offsetFromNode = fma(offset, inverseGridSpacing, -static_cast<Real>(nodeIndex))
-                                     + offsetRoundoff * inverseGridSpacing;
-            // A translated physical face can round by half an ulp of its absolute position.
-            if (abs(offsetFromNode) > k_gridFaceRoundoff * (nodeIndex + abs(position) * inverseGridSpacing))
-            {
-                return offsetFromNode;
-            }
-            // Compare against the physical face rounded once from the original spacing.
-            const Real nodePosition = fma(static_cast<Real>(nodeIndex), gridSpacing, origin);
-            return (position - nodePosition) * inverseGridSpacing;
-        }
-    } // namespace detail
-
     /// Finds the interpolation cell for a point in the level set's local frame.
     /// @param[out] cornerIndices Geometry-local sample indices in x-fastest order (000, 100, 010, ..., 111).
-    /// @param[out] cellFraction Fractional coordinates within the cell.
+    /// @param[out] nodeOffset Signed offsets from the nearest nodes in grid spacings.
+    /// A negative offset starts at the upper node. Zero belongs to the cell starting at the node.
     /// Returns false outside the half-open cell domain and leaves both outputs unchanged.
     FUNDEM_MATH_HD inline bool findLevelSetCell(
         int (&cornerIndices)[8],
-        Vec3& cellFraction,
+        Vec3& nodeOffset,
         const Vec3& queryLocalPosition,
         const Vec3& gridOrigin,
         const FixedArray<int, 3>& gridNodeCountsPerAxis,
         Real gridSpacing,
         Real inverseGridSpacing) noexcept
     {
-        const Vec3 offset = queryLocalPosition - gridOrigin;
-        const Vec3 gridPosition = offset * inverseGridSpacing;
+        const Vec3 gridPosition = (queryLocalPosition - gridOrigin) * inverseGridSpacing;
         int cell[3];
-        Vec3 fraction;
+        Vec3 offset;
         for (int axis = 0; axis < 3; ++axis)
         {
             // Reject remote points before int conversion. An interior point can round to the last node.
@@ -258,33 +219,23 @@ namespace fundem
             {
                 return false;
             }
-            const int nearestNode = static_cast<int>(gridPosition[axis] + 0.5);
-            Real fractionAlongAxis = detail::computeOffsetFromLevelSetNode(
-                queryLocalPosition[axis], gridOrigin[axis], offset[axis],
-                gridSpacing, inverseGridSpacing, nearestNode);
-            int cellIndex = nearestNode;
-            if (fractionAlongAxis < 0)
-            {
-                --cellIndex;
-                fractionAlongAxis += 1;
-                if (fractionAlongAxis == 1)
-                {
-                    // The query is inside this cell, closer to its upper face than a fraction can represent.
-                    fractionAlongAxis = detail::k_largestCellFraction;
-                }
-            }
+            // Anchor midpoint ties at the lower node. Use the physical face even for inexact reciprocals.
+            const int lowerNode = static_cast<int>(gridPosition[axis]);
+            const int nearestNode = lowerNode + (gridPosition[axis] - lowerNode > 0.5 ? 1 : 0);
+            const Real nodePosition = detail::fma(static_cast<Real>(nearestNode), gridSpacing, gridOrigin[axis]);
+            offset[axis] = (queryLocalPosition[axis] - nodePosition) * inverseGridSpacing;
+            const int cellIndex = offset[axis] < 0 ? nearestNode - 1 : nearestNode;
             if (cellIndex < 0 || cellIndex >= lastNode)
             {
                 return false;
             }
             cell[axis] = cellIndex;
-            fraction[axis] = fractionAlongAxis;
         }
 
         const int x = cell[0];
         const int y = cell[1];
         const int z = cell[2];
-        cellFraction = fraction;
+        nodeOffset = offset;
         // GeometryStorage::add checks that all samples for this shape fit in the int index range.
         const int rowStride = gridNodeCountsPerAxis[0];
         const int planeStride = rowStride * gridNodeCountsPerAxis[1];
@@ -303,12 +254,12 @@ namespace fundem
     /// Locates the slave interpolation cell for a sphere center or surface node in world coordinates.
     /// Use a query radius of zero for a surface node.
     /// @param[out] cornerIndices Geometry-local sample indices in x-fastest order, unchanged on a miss.
-    /// @param[out] cellFraction Fractional coordinates within the cell, unchanged on a miss.
+    /// @param[out] nodeOffset Signed offsets from the nearest nodes in grid spacings, unchanged on a miss.
     /// @param sphereContactEnvelopeBounds Optional local intervals enclosing all eligible sphere-center cells [m].
     /// @param envelopeAxis Validated local envelope axis when bounds are supplied.
     FUNDEM_MATH_HD inline bool findLevelSetContactCell(
         int (&cornerIndices)[8],
-        Vec3& cellFraction,
+        Vec3& nodeOffset,
         const Vec3& queryPosition,
         const Vec3& slavePosition,
         const Quaternion& slaveOrientation,
@@ -335,19 +286,19 @@ namespace fundem
             return false;
         }
         return findLevelSetCell(
-            cornerIndices, cellFraction,
+            cornerIndices, nodeOffset,
             localPosition, gridOrigin, gridNodeCountsPerAxis,
             gridSpacing, inverseGridSpacing);
     }
 
     namespace detail
     {
-        /// Interpolates signed distance between two cell nodes using the fractional grid coordinate.
-        FUNDEM_MATH_HD constexpr Real interpolateDistance(Real first, Real second, Real fraction) noexcept
+        /// Interpolates from the nearest endpoint using its signed offset in grid spacings.
+        FUNDEM_MATH_HD constexpr Real interpolateDistance(Real lower, Real upper, Real nodeOffset) noexcept
         {
-            // Start from the nearer endpoint so the unused endpoint drops out at a cell face.
-            return fraction <= 0.5 ? first + fraction * (second - first)
-                                   : second + (1 - fraction) * (first - second);
+            // A tiny negative offset would disappear if converted to a fraction by adding one.
+            const Real nearestValue = nodeOffset < 0 ? upper : lower;
+            return nearestValue + nodeOffset * (upper - lower);
         }
 
         /// Samples the trilinear distance and differentiates the same interpolant for the outward world normal.
@@ -357,14 +308,14 @@ namespace fundem
             Vec3& normal,
             Real& overlap,
             const Quaternion& levelSetOrientation,
-            const Vec3& cellFraction,
+            const Vec3& nodeOffset,
             const Real (&cornerDistances)[8],
             Real inverseGridSpacing,
             Real queryRadius) noexcept
         {
-            const Real x = cellFraction.x;
-            const Real y = cellFraction.y;
-            const Real z = cellFraction.z;
+            const Real x = nodeOffset.x;
+            const Real y = nodeOffset.y;
+            const Real z = nodeOffset.z;
             // Interpolate along x on each of the four edges, then along y on the two z faces.
             const Real edge00 = interpolateDistance(cornerDistances[0], cornerDistances[1], x);
             const Real edge10 = interpolateDistance(cornerDistances[2], cornerDistances[3], x);
@@ -373,24 +324,11 @@ namespace fundem
             const Real face0 = interpolateDistance(edge00, edge10, y);
             const Real face1 = interpolateDistance(edge01, edge11, y);
             overlap = queryRadius - interpolateDistance(face0, face1, z);
-            // Weight both signs of interpolation roundoff by the contributing sample magnitudes.
-            Real distanceScale = queryRadius;
-            for (int corner = 0; corner < 8; ++corner)
-            {
-                const Real weight = ((corner & 1) ? x : 1 - x) * ((corner & 2) ? y : 1 - y) *
-                                    ((corner & 4) ? z : 1 - z);
-                distanceScale += weight * abs(cornerDistances[corner]);
-            }
-            const Real tangencyTolerance = k_trilinearRoundoff * distanceScale;
-            if (overlap < -tangencyTolerance)
+            if (overlap < 0)
             {
                 normal = Vec3::zero();
                 overlap = 0;
                 return false;
-            }
-            if (overlap <= tangencyTolerance)
-            {
-                overlap = 0;
             }
 
             const Real dx0 = interpolateDistance(
@@ -413,7 +351,7 @@ namespace fundem
     } // namespace detail
 
     /// Detects a sphere against the sampled slave level set and bisects the penetration segment.
-    /// Supply the cell and eight distances [m] for the sphere center. A miss clears all outputs.
+    /// Supply the signed node offsets and eight distances [m] for the sphere center. A miss clears all outputs.
     /// @param[out] point World midpoint of the sphere–surface penetration segment [m].
     /// @param[out] normal Unit outward normal of the slave field in world coordinates.
     /// @param[out] overlap Sphere penetration depth [m].
@@ -423,14 +361,14 @@ namespace fundem
         Real& overlap,
         const Vec3& spherePosition,
         const Quaternion& levelSetOrientation,
-        const Vec3& cellFraction,
+        const Vec3& nodeOffset,
         const Real (&cornerDistances)[8],
         Real inverseGridSpacing,
         Real sphereRadius) noexcept
     {
         if (!detail::sampleLevelSetContact(
             normal, overlap,
-            levelSetOrientation, cellFraction, cornerDistances,
+            levelSetOrientation, nodeOffset, cornerDistances,
             inverseGridSpacing, sphereRadius))
         {
             point = Vec3::zero();
@@ -441,7 +379,7 @@ namespace fundem
     }
 
     /// Detects a master surface node against the sampled slave level set. The point bisects the penetration segment.
-    /// Supply the cell and eight distances [m] for the node's world position. A miss clears all outputs.
+    /// Supply the signed node offsets and eight distances [m] for the surface node. A miss clears all outputs.
     /// @param[out] point World midpoint of the node penetration segment [m].
     /// @param[out] normal Unit outward normal of the slave field in world coordinates.
     /// @param[out] overlap Node penetration depth [m].
@@ -451,13 +389,13 @@ namespace fundem
         Real& overlap,
         const Vec3& nodePosition,
         const Quaternion& levelSetOrientation,
-        const Vec3& cellFraction,
+        const Vec3& nodeOffset,
         const Real (&cornerDistances)[8],
         Real inverseGridSpacing) noexcept
     {
         if (!detail::sampleLevelSetContact(
             normal, overlap,
-            levelSetOrientation, cellFraction, cornerDistances,
+            levelSetOrientation, nodeOffset, cornerDistances,
             inverseGridSpacing, 0))
         {
             point = Vec3::zero();

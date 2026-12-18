@@ -1,0 +1,6 @@
+if(TARGET FunDEMGamma::sphCoupling AND TARGET FunDEMGamma::output)
+    foreach(case_name IN ITEMS capillaryDroplet capillaryJet)
+        add_executable(${case_name} EXCLUDE_FROM_ALL ${case_name}.cpp)
+        target_link_libraries(${case_name} PRIVATE FunDEMGamma::sphCoupling)
+    endforeach()
+endif()

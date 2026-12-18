@@ -91,7 +91,9 @@ namespace
 
         using DEMSolver::add;
         using DEMSolver::addSteps;
+        using DEMSolver::geometries;
         using DEMSolver::levelSetParticles;
+        using DEMSolver::particleMaterials;
         using DEMSolver::setAnimationOutputFields;
         using DEMSolver::setAnimationOutputIntervalSteps;
         using DEMSolver::setTimeStep;
@@ -576,6 +578,44 @@ namespace
                         "An invalid boundary distance must fail before initializing output.");
                 solver.setAnimationOutputIntervalSteps(3);
             }
+        }
+    }
+
+    /// Checks that small geometric overlaps reach the normal springs on both level-set contact paths.
+    void checkLevelSetOverlapForces(const fs::path& root, DEMExecutionMode mode)
+    {
+        levelset::BoxWall wall({1.5, 2, 2});
+        wall.buildLevelsetGrid(0.5, 3);
+        for (int direction : {-1, 0, 1})
+        {
+            DEMSolverProbe solver(root / std::to_string(direction), mode);
+            solver.configure();
+            solver.addMovingLevelSet();
+
+            LevelSetContactMaterial nodeLaw;
+            nodeLaw.setParticleMaterialIndices(solver.particleMaterials(), 0, 0);
+            nodeLaw.setNormalStiffnessPerUnitArea(1000);
+            solver.add(nodeLaw);
+
+            // Each wall moves one representable step either side of tangency. Its face lies between SDF samples.
+            const Real displacement = direction * 0x1p-52;
+            const int wallIndex = solver.add(wall);
+            LevelSetParticle boundary;
+            boundary.setGeometryAndParticleMaterialIndices(solver.geometries(), solver.particleMaterials(), wallIndex, 0);
+            boundary.setInfiniteMass();
+            boundary.setPosition({-1.5 + displacement, 0, 0});
+            solver.add(boundary);
+            boundary.setPosition({-1.25 + displacement, 3, 0});
+            solver.add(boundary);
+
+            solver.initialize();
+            solver.finalize();
+            const Real penetration = displacement > 0 ? displacement : 0;
+            require(solver.spheres().host(0).force().x == k_normalStiffness * penetration,
+                    "Sphere contact force does not match the geometric overlap.");
+            // Only the leftmost node reaches the second wall. Its tributary area is 0.2.
+            require(solver.levelSetParticles().host(0).force().x == 1000 * 0.2 * penetration,
+                    "Level-set node force does not match the geometric overlap.");
         }
     }
 
@@ -1451,6 +1491,7 @@ int main(int argc, char** argv)
         }
 #endif
         checkLevelSetGridBoundaryClearance(temporary.path / "boundary_clearance");
+        checkLevelSetOverlapForces(temporary.path / "level_set_overlap", DEMExecutionMode::Cpu);
         checkNewModelForces(temporary.path / "new_model", DEMExecutionMode::Cpu);
         checkCouplingLoads(temporary.path / "coupling_loads", DEMExecutionMode::Cpu);
         checkBondMaterial(temporary.path / "bond_material");
@@ -1468,6 +1509,7 @@ int main(int argc, char** argv)
     if (argc == 3)
     {
         require(std::string_view(argv[2]) == "coupling", "Unknown DEMSolver test group.");
+        checkLevelSetOverlapForces(temporary.path / "level_set_overlap", mode);
         checkCouplingLoads(temporary.path / "coupling_loads", mode);
         return 0;
     }

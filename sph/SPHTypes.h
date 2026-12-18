@@ -18,6 +18,7 @@ namespace fundem
         Real referenceDensity{};  ///< Reference density [kg/m³].
         Real soundSpeed{};        ///< Reference sound speed [m/s].
         Real dynamicViscosity{};  ///< Dynamic viscosity [Pa·s].
+        Real surfaceTension{0};   ///< Liquid free-surface tension [N/m]. Zero disables the capillary model.
     };
 
     /// Selects the kernel gradient used by the fluid and wall interactions.
