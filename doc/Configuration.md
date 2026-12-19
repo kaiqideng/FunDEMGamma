@@ -1,23 +1,29 @@
-# Configuration API
+# DEM configuration reference
 
-Use this reference to configure a FunDEMGamma simulation. Implement `configure()`
-in a class derived from
-[`fundem::DEMSolver`](../src/solver/DEMSolver.h) or
-[`fundem::SPHDEMSolver`](../sph/solver/SPHDEMSolver.h). From `main()`,
-construct the case, call `solver.configure()`, then call `solver.run()`.
+<a id="configuration-api"></a>
+
+Implement `configure()` in a class derived from
+[`fundem::DEMSolver`](../src/solver/DEMSolver.h). From `main()`, construct the
+case, call `configure()`, then call `run()`. Follow the
+[C++ case setup guide](Model-Setup.md) for a complete minimal program.
+
 Use SI units. Positions, linear and angular velocities, and applied loads
-are in world coordinates unless a row explicitly says otherwise.
+are in world coordinates unless a row specifies another frame.
+[Documentation index](README.md) · [SPH–DEM configuration](SPHDEM-Configuration.md)
 
-[Solver](#solver) · [Materials](#materials) · [Geometry](#level-set-geometry) ·
-[Particles](#particles) · [Bonds](#bonds) · [Output fields](#animation-output-fields) ·
-[SPH–DEM](#sph-and-dem-coupling)
+- [Solver and contact search caches](#solver)
+- [Materials and contact laws](#materials)
+- [Level-set geometry](#level-set-geometry)
+- [Particles](#particles)
+- [Bonds](#bonds)
+- [Animation output fields](#animation-output-fields)
+- [Common input types](#common-input-types)
 
 ## Solver
 
 Setters and model registration methods are available inside the derived case.
 `loadFastStart()`, `run()` and `state()` are public.
-See the [Ubuntu and WSL quick start](QuickStart-Ubuntu-WSL.md) for a complete minimal case and
-[DEMSolver.h](../src/solver/DEMSolver.h) for full declarations.
+See [DEMSolver.h](../src/solver/DEMSolver.h) for the full declarations.
 
 | Setter or action | Getter | Use |
 | --- | --- | --- |
@@ -69,14 +75,14 @@ Before a run with periodic boundaries, size each periodic domain axis so
 that the maximum contact-search reach is strictly less than half its length.
 For models containing spheres and level-set geometry, build the signed-distance
 grid with enough padding to satisfy the [sphere-query boundary requirement](#level-set-geometry).
-[Contact search](../DESIGN.md#contact-detection)
+[Contact search](design/Solver-Workflow.md#contact-detection)
 
 The animation interval defaults to 1,000,000 steps. The first successful
 initialization fixes execution settings, output settings, all domain bounds
 and the periodic axes. Loading a checkpoint immediately fixes the restored
 periodic axes and their bounds. The bounds on other axes can be changed before
 the first successful initialization.
-[Solver lifecycle](../DESIGN.md#solver-framework) · [Fast-start format](../DESIGN.md#fast-start-archives)
+[Solver lifecycle](design/Solver-Workflow.md#solver-framework) · [Fast-start format](design/Solver-Workflow.md#fast-start-archives)
 
 The model owns a copy of each registered input. Use row IDs returned from
 the same solver. Set properties on a local object and then register it.
@@ -99,7 +105,7 @@ For ongoing prescribed motion, override `applyPrescribedMotionCpu(...)`.
 For persistent force or torque, override `applyExternalLoadsCpu(...)`. The
 solver calls the corresponding GPU or Hybrid callbacks on those backends.
 These hooks are part of run-time load and motion evaluation.
-[Callback declarations](../src/solver/DEMSolver.h) · [Solver workflow](../DESIGN.md#solver-framework)
+[Callback declarations](../src/solver/DEMSolver.h) · [Solver workflow](design/Solver-Workflow.md#solver-framework)
 
 ## Materials
 
@@ -504,215 +510,6 @@ fields.spheres.add<fundem::PointMass::InverseMassField>("inverse_mass");
 setAnimationOutputFields(fields);
 ~~~
 
-## SPH and DEM coupling
-
-`SPHDEMSolver` inherits the DEM setup, registration and output API. It uses
-one 3D fluid body and CPU execution. Set shared gravity, add the fluid
-configuration and initial particles, and register each LevelSet wall owner
-before initialization.
-[Ubuntu and WSL build](DEMSPH-Ubuntu-WSL.md) · [macOS build](DEMSPH-macOS.md) ·
-[SPHDEMSolver.h](../sph/solver/SPHDEMSolver.h)
-
-| Setter or action | Use |
-| --- | --- |
-| `setExecutionCpu(int cpuThreadCount)` | Request the same positive host thread count for DEM and SPHinXsys. |
-| `setGravity(const Vec3& worldGravity)` | Set shared gravity [m/s²] before the fluid backend is initialized. |
-| `setFluidConfig(const FluidConfig& config)` | Supply the SPH domain, material defaults, reference advection speed, and kernel-gradient correction. The SPH domain is stored separately from the DEM search domain. |
-| `add(const FluidParticleInput& particle)` | Add one initial SPH particle. The returned `std::size_t` is its original particle ID. |
-| `add(const FluidJet& jet)` | Add a fixed circular inlet and return its zero-based source index. A model can have initial particles, jets, or both. |
-| `setWallSampling(const Vec3& latticeOrigin, Real spacing)` | Set the world-space lattice corner and a common positive sampling spacing [m] for the bound walls. |
-| `bindLevelSetWall(std::size_t levelSetRow, bool prescribedMotion = false)` | Bind an existing DEM LevelSet row and return its wall-owner index. Finite-mass owners and walls with nonzero initial linear or angular velocity use moving-wall interactions. Pass `true` for an infinite-mass wall that starts moving later. |
-| `setWallLoadOutputEnabled(bool enabled)` | Enable the optional `diagnostics/wall_loads.csv`. It is off by default. |
-| `result() const` | Read the last accepted state and wall reactions. Particle fields are collected on demand. The borrowed result is valid until the next successful publication. |
-
-The SPH inputs are aggregate types with public fields. Assign or read the
-fields directly.
-[SPHTypes.h](../sph/SPHTypes.h)
-
-| Type | Fields | Constraints and units |
-| --- | --- | --- |
-| `FluidConfig` | `domainMinimum`, `domainMaximum` | Finite increasing bounds for the SPH domain [m]. |
-| `FluidConfig` | `defaultProperties`, `referenceVelocity`, `kernelCorrection` | Common fluid properties, nonnegative reference advection speed [m/s], and `KernelCorrection::None` (default) or `KernelCorrection::Linear`. |
-| `FluidProperties` | `spacing`, `smoothingLength`, `referenceDensity`, `soundSpeed`, `dynamicViscosity` | Positive spacing and smoothing length [m], positive reference density [kg/m³], positive sound speed [m/s], and nonnegative dynamic viscosity [Pa·s]. |
-| `FluidProperties` | `surfaceTension` | Finite, nonnegative coefficient [N/m], shared by all blocks and jets. Defaults to zero. |
-| `FluidParticleInput` | `position`, `velocity`, `mass`, `density`, `properties` | World position [m] inside the SPH domain, velocity [m/s], positive mass [kg] and density [kg/m³]. An empty optional `properties` uses `defaultProperties`. All fluid particles must resolve to the same six properties in the current backend. |
-
-Set `properties.surfaceTension = 0.072;` for a liquid with a free-surface
-tension of 0.072 N/m. Only the single-liquid CPU backend is involved.
-A positive coefficient enables a continuum surface force and limits the
-advection and acoustic steps to `0.6 * sqrt(rho0 * h^3 / (2 * pi * sigma))`.
-Solid samples supply missing kernel support at walls. No contact angle,
-wetting law or surrounding gas is modeled. The inlet keeps its prescribed
-velocity until each jet layer is released.
-
-Zero skips the capillary operators, their particle arrays and their time-step
-limit. Checkpoints written without the coefficient load with zero tension.
-An active checkpoint includes the previous capillary force so a restart
-inside an advection window preserves the force balance. See the
-[droplet and jet cases](../validation/sphSurfaceTension/README.md).
-
-Read `result().fluid` by original particle ID. Each `FluidState` contains
-`originalId`, `position` [m], `velocity` [m/s], `density` [kg/m³], and
-`pressure` [Pa]. Read `result().wallLoads` by the owner index from
-`bindLevelSetWall(...)`. Each `WallLoad` contains `force` [N], `torque`
-[N·m] about `torqueCenter` [m], `sampleTime` [s], and `wallMotionTime` [s].
-`SPHCouplingResult` also reports `DEMEndpointTime`, `acceptedTime`, and
-`positionCommitTime` in seconds.
-
-### Add a circular jet
-
-After `setFluidConfig(...)`, add one or more nozzles in `configure()`. With
-a 10 mm spacing, this example injects 12 layers of 21 particles along +X.
-
-```cpp
-fundem::FluidJet jet;
-jet.outletCenter = {0, 0, 0};
-jet.direction = {1, 0, 0};
-jet.radius = 0.026;
-jet.speed = 1;
-jet.startTime = 0;
-jet.duration = 0.12;
-add(jet);
-```
-
-The center is on the outlet plane [m]. The solver normalizes the nonzero
-direction. Radius [m], axial speed [m/s] and duration [s] must be positive.
-Start time [s] is nonnegative and stays on the original fluid clock after
-a restart. If the tank starts empty, the fluid frame has zero rows until
-the first jet starts. All jets use the same fluid properties as the tank.
-
-For spacing `dx` and smoothing length `h`, the solver clips a square lattice
-to the circular section and injects `floor(speed * duration / dx)` complete
-layers. The supply must cover at least one layer. Each particle has mass
-`referenceDensity * dx³`. The discrete mass flow is the number of section
-points times `referenceDensity * dx² * speed`. A small nozzle may require
-finer spacing to approximate the circular area.
-
-Leave room upstream for up to `ceil(2*h/dx) + 1` layers and keep the
-inlet clear of walls and other inlets. The first layer starts half a
-spacing behind the outlet. SPHinXsys applies its native `EmitterInflowConditionCK`
-velocity constraint only to particles still in the inlet. FunDEMGamma releases
-layer `j` (starting at zero) at `startTime + (j + 0.5) * dx / speed` on the
-fluid clock and supplies fresh particles upstream. This keeps the prescribed
-release time independent of the next position update. The buffer counts
-toward the prescribed supply.
-The solver reserves space for the full supply at initialization.
-It does not remove downstream particles. Include the flow path in the SPH domain.
-
-`result().jetCount` includes scheduled sources. Each `FluidState` retains
-its `originalId` and `jetIndex` after sorting. Initial fluid has `jetIndex == -1`.
-Filter out `isJetInlet` rows to count only free particles. Jet frames add
-`jet_index` and `is_jet_inlet` to the VTKHDF point data. The paired
-`.fstart` files preserve the inlet schedule and active layers.
-
-See the [jet validation cases](../validation/sphJet/README.md) for free
-flight, plate impact, restart and staggered multiple jets.
-
-### Coupling time and wall loads
-
-The solver groups whole DEM steps within the estimated acoustic time limit.
-Between exchanges, DEM keeps the last accepted wall reaction. When one DEM
-step needs several acoustic steps, the final substep ends at the DEM endpoint.
-The solver weights each force and torque by its substep duration and expresses
-all torques about the same point before applying the average to the body.
-
-Wall velocities come from the translation and rotation over the exchange
-interval. The solver updates wall geometry and both neighbor lists together
-at the start of an advection window. Wall speed includes the outermost rotating
-sample. With zero reference speed, gravity also limits the initial window.
-
-Read position at `positionCommitTime` and velocity and density at
-`acceptedTime`. The reported pressure uses that same density and the native
-equation of state. Frame time follows the DEM clock and can be ahead of
-either fluid time. Repeated load timestamps in the CSV indicate a held reaction.
-
-### Configure a coupled model
-
-If your case lives in a separate CMake project, add the FunDEMGamma source
-tree and link your executable to the coupling target. Use the CPU and
-SPHinXsys CMake options in the build guide for your platform.
-
-```cmake
-add_subdirectory("/path/to/FunDEMGamma" fundemgamma)
-
-add_executable(myCoupledCase myCoupledCase.cpp)
-target_link_libraries(myCoupledCase PRIVATE FunDEMGamma::sphCoupling)
-```
-
-Include `"sph/solver/SPHDEMSolver.h"`, derive your case class from
-`fundem::SPHDEMSolver`, and override `configure()`.
-
-1. Select `setExecutionCpu(threads)`. Set the DEM domain, gravity, and time step
-   with `setDomain(minimum, maximum)`, `setGravity(gravity)`, and
-   `setTimeStep(dt)`. Set the run length in DEM steps with `addSteps(steps)`.
-2. Define `FluidProperties` in the order spacing, smoothing length, reference
-   density, sound speed, dynamic viscosity, and optional surface tension. Pass those properties, the
-   SPH domain bounds, and the reference advection speed to
-   `setFluidConfig({minimum, maximum, properties, referenceVelocity})`. Allow
-   room in the SPH domain for the fluid and walls. The coupled backend uses
-   a common set of these six properties for the entire fluid body. The optional
-   fifth field of `FluidConfig`, `KernelCorrection::Linear`, enables linear kernel correction.
-3. Add a jet as shown above, or supply initial fluid particles with
-   `add(FluidParticleInput{position, velocity, mass, density, std::nullopt})`.
-   `std::nullopt` uses the fluid defaults. For a uniform cubic lattice, the
-   particle mass is the initial density times the cube of the spacing.
-4. Create each `LevelSetParticle` using the existing DEM geometry and material
-   interfaces. Add it to the solver and pass its **particle row** to
-   `bindLevelSetWall(add(particle))`. Set infinite mass for a stationary wall.
-   Call `setWallSampling(latticeOrigin, wallSpacing)` with the common wall spacing
-   and world-space lattice corner. The solver samples the bound LevelSet
-   geometry to create the SPH wall particles. For an infinite-mass wall
-   with prescribed motion, call
-   `bindLevelSetWall(row, true)`.
-5. Set `setAnimationOutputIntervalSteps(steps)` for both fluid and rigid frames. Enable
-   `setWallLoadOutputEnabled(true)` if you need force and torque histories.
-
-In `main()`, construct your case, call `solver.configure()`, then call
-`solver.run()`. `solver.result()` gives the last published fluid state and wall
-reactions. The return value of `bindLevelSetWall(...)` indexes the reaction in
-`result().wallLoads`. The CSV uses the corresponding DEM `level_set_row`.
-
-### View coupled results
-
-| Path under `output/` | Contents |
-| --- | --- |
-| `animation/coupling.pvsm` | ParaView scene for synchronized fluid and rigid playback |
-| `animation/frame_step_*.vtkhdf`, `animation/fluid/frame_step_*.vtkhdf` | Rigid geometry poses and fluid particle frames, indexed by DEM step |
-| `restart.fstart` | Main fast-start archive with the DEM model and completed step |
-| `restart.sph.<checkpoint_id>.fstart` | Companion with the SPH and wall coupling state for the same checkpoint |
-| `diagnostics/wall_loads.csv` | Optional SPH force and torque on each bound LevelSet body |
-
-In ParaView 6 or later, choose **File → Load State** and select `output/animation/coupling.pvsm`
-after the solver finishes.
-
-The wall-load CSV is off by default. Use `load_sample_time` for the time of
-the accepted SPH reaction. The `level_set_row` column identifies the DEM body.
-
-The default output root is `output/` in the run directory. Set
-`setOutputDirectory(path)` before initialization to use another location. With
-HDF5 enabled, the first initialization clears earlier animation and diagnostics
-from the selected output directory and preserves the latest published checkpoint
-and any selected input checkpoint there. Use a separate directory to keep earlier
-results.
-
-### Continue a coupled run
-
-Construct a fresh case with the application callbacks you want to use.
-Call `loadFastStart(path)` with the main `restart.fstart` before adding any
-model inputs. The solver opens the matching companion in the same directory
-and restores the DEM model, SPH state and wall bindings. In `configure()`,
-select CPU execution and an output directory and schedule the new run with
-`addSteps(n)`. Then call `run()`.
-
-The new DEM run starts at step and time zero. The checkpoint records the
-source DEM step and time, and the SPH backend shifts its internal times to
-keep the same fluid phase relative to the new DEM time origin.
-
-When copying or moving a coupled checkpoint, keep both files together and keep
-the companion's filename. A new successful run publishes a matching pair and
-replaces the previous output checkpoint. For version 2 archives with inline
-SPH state, pass the existing archive path directly, including legacy filenames.
-
 ## Common input types
 
 | Type | Construction and readback |
@@ -720,3 +517,14 @@ SPH state, pass the existing archive path directly, including legacy filenames.
 | [`Vec3`](../src/math/Vec3.h) | Use `{x, y, z}` and access `x`, `y`, `z` directly or use `operator[]`. `zero()` and `unitX()`, `unitY()`, `unitZ()` provide common vectors. |
 | [`Quaternion`](../src/math/Quaternion.h) | Use `{w, x, y, z}` for body-to-world orientation. Use `identity()` or `tryFromAxisAngle(orientation, axis, angle)`, which writes a unit rotation and returns whether construction succeeded. Angles are in radians. |
 | [`Mat3`](../src/math/Mat3.h) | Use `diagonal(Vec3)` for principal inertia and `identity()` or `zero()` for common values. Read elements with `operator()(row, column)`. |
+
+## SPH and DEM coupling
+
+The [SPH–DEM configuration reference](SPHDEM-Configuration.md) covers the
+fluid API in a separate page. Use these links to open the relevant section.
+
+- <a id="add-a-circular-jet"></a>[Add a circular jet](SPHDEM-Configuration.md#add-a-circular-jet)
+- <a id="coupling-time-and-wall-loads"></a>[Coupling time and wall loads](SPHDEM-Configuration.md#coupling-time-and-wall-loads)
+- <a id="configure-a-coupled-model"></a>[Configure a coupled model](SPHDEM-Configuration.md#configure-a-coupled-model)
+- <a id="view-coupled-results"></a>[View coupled results](SPHDEM-Configuration.md#view-coupled-results)
+- <a id="continue-a-coupled-run"></a>[Continue a coupled run](SPHDEM-Configuration.md#continue-a-coupled-run)

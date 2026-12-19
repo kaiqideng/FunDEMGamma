@@ -33,9 +33,9 @@ source content against the pinned revision.
 
 ## Configure and run a coupled model
 
-- [Configure a coupled model](Configuration.md#configure-a-coupled-model)
-- [View coupled results](Configuration.md#view-coupled-results)
-- [Continue a coupled run](Configuration.md#continue-a-coupled-run)
+- [Configure a coupled model](SPHDEM-Configuration.md#configure-a-coupled-model)
+- [View coupled results](SPHDEM-Configuration.md#view-coupled-results)
+- [Continue a coupled run](SPHDEM-Configuration.md#continue-a-coupled-run)
 
 ## Open WSL results in Windows ParaView
 

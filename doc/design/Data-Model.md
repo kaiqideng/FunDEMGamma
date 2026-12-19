@@ -1,0 +1,271 @@
+# Core objects and data organization
+
+[Design overview](../../DESIGN.md)
+
+Discrete element objects share a three-level state hierarchy. Each derived layout appends its fields to the base layout.
+
+| Type | State introduced |
+| --- | --- |
+| `PointMass` | World position, linear velocity, net force and inverse mass. |
+| `RigidBody : PointMass` | Unit orientation from body to world, world angular velocity and torque, and body-frame centroidal inertia and its inverse. |
+| `Sphere : RigidBody` | Radius and particle material index. A homogeneous sphere of radius `r` and density `rho` has mass `m = (4/3) pi rho r³` and equal principal moments of inertia `I = (2/5) m r²`. |
+| `LevelSetParticle : RigidBody` | Indices into the geometry and particle material tables. Particles can share the same `LevelSetGeometry`. |
+
+Particle members have explicit in-class defaults. Position, velocity, force, angular velocity and torque start at zero. The initial orientation is the identity quaternion, both inertia tensors are zero, and inverse mass is zero. A sphere starts with zero radius. Every particle material or geometry index starts at `-1` until bound.
+
+Each particle type exposes a read-only `isValid()` check on its host state. `PointMass` accepts finite position, velocity and force and a finite, nonnegative inverse mass. `RigidBody` also requires a unit orientation, finite angular velocity and torque, and consistent body-frame mass properties. For finite mass the inertia tensor must be symmetric positive definite and its stored inverse must agree within rounding tolerance. For infinite mass both tensors must be zero. `Sphere` additionally requires a finite, positive radius and a nonnegative particle material index. Its host binding function `setRadiusAndParticleMaterialIndex(particleMaterialStorage, radius, particleMaterialIndex)` reads the selected particle material's density and sets radius, particle material index, mass and inertia together.
+
+A `LevelSetParticle` starts with both indices set to `-1`. Its `isValid()` requires valid rigid-body state and two nonnegative indices. Use `setGeometryAndParticleMaterialIndices(geometryStorage, particleMaterialStorage, geometryIndex, particleMaterialIndex)` to bind both rows in one call. Mass is `density * volume` and body-frame inertia is `density * unitDensityInertiaTensor`. A configured shape with zero volume and zero inertia gives the particle infinite mass.
+
+Both binding functions read the selected host rows. The storage accessor throws `std::out_of_range` for a missing row. The model can check particle materials and particles independently with their respective `isValid()` methods. Call the setter again to apply a change to the selected particle material. After table rows are removed or reordered, the model maintains particle references.
+
+`PointMass::setMass()` stores the reciprocal mass. A zero input stores signed infinity, which `isValid()` rejects. `RigidBody::setOrientation()` normalizes a supplied quaternion when possible and retains the supplied components otherwise. `setMassAndInertia()` stores the mass and inertia and computes the inverse tensor. If inversion fails, the stored inverse is zero. The rigid body's `isValid()` checks the resulting state.
+
+## Source directories
+
+The `particle`, `material`, `geometry`, `interaction` and `spatialGrid` directories under `src/` each have two subdirectories.
+
+| Subdirectory | Contents | Examples |
+| --- | --- | --- |
+| `types/` | Individual domain objects, their inputs and domain formulas. | `particle/types/Sphere.h`, `geometry/types/GeometryInput.h`, `material/types/ContactDissipation.h` |
+| `storage/` | Tables of records, composite table owners and their storage operations. | `material/storage/ParticleMaterialStorage.h`, `geometry/storage/GeometryStorage.h`, `interaction/storage/LevelSetInteractionStorage.h` |
+
+Keep each class's header, C++ and CUDA implementations together. For example, `interaction/types/NeighborRange.cu` implements the GPU scan declared by `interaction/types/NeighborRange.h`. Cross-directory includes use paths relative to `src/`. Shared math headers are in `src/math/`, and the generic storage templates are in `src/data/`.
+
+Solver execution code lives under `src/execution/`. The `cpu/` directory holds CPU implementations, `gpu/` holds GPU kernels and their launch code, and `sharedCore/` holds computation shared by both backends. Store numerical operations used by both backends in the corresponding `sharedCore/` header. Each backend owns its data access, parallel traversal and accumulation.
+
+Keep class and struct definitions outside `src/execution/`. Execution files define numerical functions and use types declared by their owning modules. Particle records and their storage follow the `particle/types/` and `particle/storage/` layout.
+
+## Grid and pair indices
+
+`math/Indexing.h` provides zero-based indexing on the host and device. `linearGridIndex(countsPerAxis, x, y, z)` uses the three axis counts from a grid, including `LevelSetGeometry::gridNodeCountsPerAxis()`. The result is `(z * sizeY + y) * sizeX + x`, with x contiguous. For a grid of size `{4, 3, 2}`, coordinate `(1, 2, 1)` gives index 21. The function returns `-1` for an invalid coordinate, a nonpositive dimension or a result above `INT_MAX`. Spatial grids use `spatialGridCellHash(countsPerAxis, x, y, z)` for the same x-first ordering with a signed 64-bit result. Grid configuration supplies the dimensions and callers pass in-bounds coordinates.
+
+`unorderedPairIndex(firstIndex, secondIndex)` numbers the pairs `(0,0), (0,1), (1,1), (0,2), (1,2), (2,2)` as 0 through 5. For valid indices the formula is `higher * (higher + 1) / 2 + lower`. Swapping the inputs or introducing a new higher-numbered object preserves existing pair indices. The signed 64-bit result covers every pair of nonnegative 32-bit indices. A negative input returns `-1`. A table using these pair indices as physical row numbers must store its rows in this order.
+
+## Material defaults
+
+Declare each material member with its explicit default, including `{0}` for a numeric zero and `{false}` for a disabled boolean switch. Preallocated contact material rows use the property defaults below and carry the ordered particle material indices for their row.
+
+| Record | Default state |
+| --- | --- |
+| `ParticleMaterial` | Density, Young's modulus and Poisson's ratio are zero. |
+| `BondMaterial` | The mixed-mode exponent is 1.75. The seven other numerical properties are zero. Fracture and stiffness softening are both disabled. |
+| `LinearContactMaterial` | Both particle material indices are `-1`. All four stiffnesses, four dashpot coefficients, three friction coefficients and the dissipation coefficient are zero. Both switches are off. |
+| `LevelSetContactMaterial` | Both particle material indices are `-1` (unassigned). Both stiffnesses per unit area, both dashpot coefficients, the tangential friction coefficient and the dissipation coefficient are zero. The dashpot damping switch is off. |
+
+## Material properties
+
+A `ParticleMaterial` is shared by particles through a particle material index. It stores mass density [kg/m³], Young's modulus [Pa] and Poisson's ratio. Density and Young's modulus must be positive and Poisson's ratio must be strictly between -1 and 0.5. All three values must be finite. A default particle material has zero for each property and becomes valid once positive density and Young's modulus have been set. Each property is a separate field for host/device transfers.
+
+`ParticleMaterialStorage` uses `HostDeviceStorage<ParticleMaterial>`. The particle material index selects the same row on the host and in each device column. Use `host(particleMaterialIndex)` to access a host particle material.
+
+A `BondMaterial` stores eight numerical elastic and fracture properties plus a fracture activation mode shared by bonds. Use `BondMaterialStorage` for its table. Each numerical property has its own `Real` device column and a host setter that assigns the supplied value.
+
+| Property | Meaning and unit | Range accepted by `isValid()` |
+| --- | --- | --- |
+| `youngModulus_` | Bond Young's modulus [Pa] | Positive |
+| `poissonRatio_` | Bond Poisson's ratio [1] | Strictly between -1 and 0.5 |
+| `cohesion_` | Shear strength at zero normal stress [Pa] | Nonnegative |
+| `tensileStrength_` | Tensile initiation strength [Pa] | Nonnegative |
+| `internalFrictionCoefficient_` | Internal friction coefficient [1] | Nonnegative |
+| `modeICriticalEnergy_` | Opening-mode critical energy release rate [J/m²] | Nonnegative |
+| `modeIICriticalEnergy_` | Shear-mode critical energy release rate [J/m²] | Nonnegative |
+| `modeMixityExponent_` | Benzeggagh–Kenane mixed-mode exponent [1] | Positive |
+
+All values must be finite. The mixed-mode exponent defaults to 1.75, following FunDEMBeta, and the other properties default to zero. Zero strengths and fracture energies allow an elastic-only material to be specified. With fracture enabled, `BondMaterial::isValid()` requires positive tensile strength and cohesion. Adding a bond material validates its own properties through `BondMaterialStorage::add`. Add the bond material to the solver before adding a bond that uses it. `Bond::setBondMaterialIndexAndCrossSectionArea(bondMaterial, index, area)` assigns the material index and cross-sectional area together. Fracture requires a valid material and a positive, finite area.
+
+Set the dimensionless internal friction coefficient directly with `setInternalFrictionCoefficient(mu)` or supply an angle in radians with `setInternalFrictionAngle(phi)`. For `0 <= phi < π/2` the stored coefficient is `tan(phi)`. An out-of-domain angle yields a NaN coefficient, which `isValid()` rejects. The angle getter derives `atan(mu)` on demand. The coefficient defaults to zero and transfers through `BondMaterial::InternalFrictionCoefficientField`.
+
+Bond fracture and stiffness softening both start disabled. Call `setFractureEnabled(true)` before `setStiffnessSofteningEnabled(true)`. A request to enable softening while fracture is disabled leaves both switches off. Disabling softening keeps fracture active. Disabling fracture clears both switches, and subsequently enabling fracture starts with softening off.
+
+The ninth device column, `BondMaterial::FractureModeField`, transfers both switches together. Its three values are `FractureMode::Disabled`, `FractureMode::FractureOnly` and `FractureMode::StiffnessSoftening`. Use `isFractureEnabled()` and `isStiffnessSofteningEnabled()` on the material to read the switches.
+
+## Contact materials
+
+Each contact material defines the response for an unordered pair of `ParticleMaterialStorage` rows. Both types store `firstParticleMaterialIndex_` and `secondParticleMaterialIndex_`. The two indices default to `-1`. The host setter `setParticleMaterialIndices(particleMaterials, a, b)` requires both indices to be in `[0, particleMaterials.size())`. An invalid index raises `std::out_of_range` before either stored index changes. Valid pairs are stored in ascending order, including equal indices. `isValid()` checks the stored indices and coefficients.
+
+| Contact material | Stiffness | Explicit damping | Friction | Activation switches |
+| --- | --- | --- | --- | --- |
+| `LinearContactMaterial` for sphere–sphere and sphere–level-set pairs | Normal, sliding, rolling and torsional [N/m] | Same four directions [N·s/m] | Sliding, rolling and torsional [1] | Stiffness and dashpot damping independently |
+| `LevelSetContactMaterial` for level-set–level-set pairs | Normal and tangential per unit area [N/m³] | Normal and tangential for the particle pair [N·s/m] | Tangential [1] | Dashpot damping |
+
+The rolling and torsional coefficients use the length-scaled spring displacements of `SphereRelatedContact`. With prescribed linear stiffness disabled, the sphere-related law uses the Hertz–Mindlin defaults. The level-set law always multiplies each prescribed stiffness per unit area by the active node's tributary area. Its normal and tangential stiffnesses per unit area both default to zero. Explicit level-set damping is distributed by the node's share of the pair's active area.
+
+Both contact material types store a dimensionless `dissipationCoefficient_` for the pair, with an explicit default of `0`. Use `setDissipationCoefficient(beta)` to assign a finite nonnegative ratio directly. Alternatively, `setRestitutionCoefficient(e)` converts a normal restitution coefficient in [0, 1] to the same field. The conversion gives `beta = -ln(e) / sqrt(pi² + ln(e)²)` for 0 < e < 1, `beta = 1` at e = 0 and `beta = 0` at e = 1. An out-of-range or nonfinite restitution input gives a NaN coefficient, which `isValid()` rejects.
+
+The switches default to false. With `dashpotDampingEnabled_` off, the contact law uses the pair's dissipation coefficient to derive damping. When on, it uses the prescribed directional dashpot coefficients. Toggling the switch preserves both sets of values, and setting a coefficient leaves the switch unchanged. `LinearContactMaterialStorage` and `LevelSetContactMaterialStorage` expose 16 and 9 device columns respectively. The coefficient and switch can be transferred independently with `DissipationCoefficientField` and `DashpotDampingEnabledField`.
+
+- What state belongs to a particle, geometry, material or interaction? Which data can multiple particles share?
+- How is a contact identified across time steps, and who owns its history when particles move or storage is reordered?
+- How is physical state represented in memory on each execution backend?
+
+## Host and device storage
+
+`HostDeviceStorage` keeps objects in host rows and each registered field in a separate device column. Each record publishes a named field alias for each stored member. Bind the alias to the address of a public `constexpr` member-pointer constant so NVCC can name the field when generating a kernel launch stub. Its `Layout` lists those aliases in device-column order, with inherited columns first. `add(object)` appends a host row and returns its index. `removeAt(objectIndex)` checks the index and shifts later rows down by one. The model maintains references to affected rows, including particle material indices.
+
+`resizeHost(n)` retains the first `min(oldSize, n)` rows and default-constructs any appended rows. Call `upload(stream)` before first device use, including for empty storage, and after a change in row count or order. Several host edits can share one full upload. Until it succeeds, field uploads, all downloads and device views are unavailable, even when the final row count matches the previous count. Once the row layout is synchronized, editing an existing object's properties permits field transfers such as `upload<ParticleMaterial::DensityField>(stream)` and `download<ParticleMaterial::PoissonRatioField>(stream)`.
+
+GPU work takes an explicit `cudaStream_t` on the selected GPU. Pass the same stream through uploads, range scans, count reads, contact fills, history capture and downloads. Order dependent work on different streams with CUDA events. Transfers that expose host results and storage operations that borrow host memory wait for the supplied stream before returning.
+
+The first nonempty upload or device allocation binds storage to the current GPU. Subsequent transfers and kernel launches use that GPU. A full upload copies the current host rows, growing device columns as needed and retaining capacity after removal. Each device view exposes its logical device row count. For GPU-generated rows, `ensureRowsDevice(n, stream)` completes any pending full host upload and then grows the device to at least `n` rows. Device growth preserves existing device values and leaves the host row count alone. `resizeRowsDevice(n, stream)` sets the logical device length exactly and retains allocated capacity on shrink. An explicit download resizes the host rows to that length, including zero. Finish kernels using a borrowed view before changing the row layout, growing device rows, uploading or destroying the storage. Download any device results that must survive a row edit before making that edit.
+
+## Level-set geometry
+
+The four geometry classes store fixed-size values inline. Host setters write the supplied data. Each record exposes an explicit `isValid()` check. Read-only accessors are available on both host and device.
+
+| Class | Stored values | Validity |
+| --- | --- | --- |
+| `SignedDistance` | One signed-distance sample `value_` [m]. | Any finite value. Zero denotes the surface. |
+| `SurfaceNode` | Local position `localPosition_` [m] and tributary area `area_` [m²]. | Finite coordinates and a finite, positive area. |
+| `SurfaceTriangle` | Three ordered local surface-node indices `nodeIndices_`, initially `{-1, -1, -1}`. | Set all three together. They must be nonnegative and distinct. Their order defines winding. |
+| `LevelSetGeometry` | Local origin, grid node counts, physical grid spacing and its reciprocal, three element offsets, surface-node bounding radius, search bounding radius, volume and centroidal inertia per unit density. | A configured grid, nonnegative offsets, finite nonnegative radii and valid optional mass properties. |
+
+`GeometryInput` owns the host data for one shape, including its grid origin, node counts along each axis in a `cuda::std::array<int, 3>`, physical grid spacing [m], volume [m³], centroidal inertia per unit density [m⁵], and vectors of signed distances, surface nodes and surface triangles. Its setters allow the caller to assemble the data in any order. `GeometryStorage::add(const GeometryInput& input)` validates the completed input and returns a stable zero-based geometry index for `LevelSetParticle`.
+
+`GeometryStorage` stores the accepted shape in four `HostDeviceStorage` tables. It stores the input spacing and its reciprocal in the descriptor and sets `signedDistanceOffset_`, `surfaceNodeOffset_` and `surfaceTriangleOffset_` from the existing row counts. The surface-node radius `boundingRadius()` [m] is the greatest distance from a surface node to the shape's local origin, or zero for an empty node list. It determines the size band and which mobile level-set particle supplies the contact nodes.
+
+Geometry import also computes `searchBoundingRadius()` [m] for broad-phase queries. For each grid node, let `p` be its local position and `d` its signed distance. The field bound is the smaller of the farthest grid-node radius and the largest value of `norm(p) - d` across the grid. The final search radius covers this bound and the surface nodes, with an outward allowance for roundoff. Trilinear interpolation uses the same nonnegative weights for positions and signed distances. Therefore, any sampled point with interpolated distance at most the query sphere radius lies within the sum of the search and query radii. A surface-node query has zero query radius.
+
+Each shape supplies one finite distance per grid node. Surface ranges can be empty. Triangle indices are local to the shape and must be within its supplied surface-node count. Grid products and cumulative table sizes must fit in an `int`. The storage validates all records and reserves room in all four tables before appending any rows. A rejected insertion preserves existing shapes and indices.
+
+Host accessors take a geometry index and, for a sample, node or triangle, a local index. The next shape's offset ends each range, with the table size ending the final range. After adding one or more shapes, call `upload(stream)` to transfer all four tables. `device()` then returns a single read-only view of the four field arrays. In a kernel, add the shape's surface-node offset to a triangle's local vertex index to read the corresponding node.
+
+`setGrid(gridOrigin, gridNodeCountsPerAxis, gridSpacing)` stores the physical spacing [m] in `gridSpacing_` and its reciprocal in `inverseGridSpacing_` [1/m]. A configured grid has a finite origin, at least two nodes along each axis, and a finite positive spacing with a finite positive reciprocal. For a zero spacing, `setGrid()` stores signed infinity and `isValid()` rejects the grid. Updating the grid preserves the stored volume and inertia tensor. The default inverse spacing is zero, so an unconfigured record fails `isValid()`.
+
+Solid volume [m³] and centroidal inertia per unit density [m⁵] have independent accessors, `volume()` / `setVolume()` and `unitDensityInertiaTensor()` / `setUnitDensityInertiaTensor()`. Either property can be set before the grid. For `isValid()`, both radii must be finite and nonnegative. The mass properties must be either zero volume and zero inertia (for example, a fixed wall), or finite positive volume and a finite symmetric positive-definite tensor.
+
+## Interaction defaults
+
+Every data member in `src/interaction/types` has an explicit in-class initializer. Unassigned row indices start at `-1`, counts and end offsets at `0`, scalar physical quantities at `0` and vectors at `{0, 0, 0}`. A new bond starts with `pairType_` set to `PairType::Unassigned` and `damageStarted_` set to `false`.
+
+## Global surface nodes
+
+A `GlobalSurfaceNode` maps one surface node of a level-set particle to its shared geometry. Its row in `GlobalSurfaceNodeStorage` identifies the expanded node. Its two fields are `geometrySurfaceNodeIndex_`, a row in the combined geometry surface-node table, and `ownerParticleIndex_`, a row in the level-set particle table. Both default to `-1` and are set together with `setIndices(geometrySurfaceNodeIndex, ownerParticleIndex)`.
+
+Particles that share a geometry can reference the same geometry surface-node row. To obtain the node index local to the owner, look up the geometry referenced by that particle and call `computeParticleSurfaceNodeIndex(geometry.surfaceNodeOffset())`. It returns `geometrySurfaceNodeIndex_ - surfaceNodeOffset`. For a nodal contact, `LevelSetContact::globalSurfaceNodeIndex_` stores the row of the master's sampling node in the `GlobalSurfaceNode` table. Particles sharing the same geometry surface node have distinct rows in this table.
+
+## Contacts
+
+Each contact point has an ordered master and slave. The 9 fields of `Contact::Layout` are, in order, `MasterParticleIndexField`, `SlaveParticleIndexField`, `ForceField`, `PointField`, `NormalField`, `OverlapField`, `EffectiveMassField`, `NormalForceMagnitudeField` and `NormalElasticEnergyField`. The indices address the endpoint tables for the pair. The model checks bounds and excludes self-contact. Each setter returns `void`.
+
+The point, normal and force are in world coordinates. The normal points from slave to master and positive overlap means penetration. For a nodal level-set contact, the torque on the master about its center is `cross(point - masterPosition, force)`. A sphere-related contact adds its world-frame direct torque (`TorqueField`) to this value to account for rolling and torsional resistance.
+
+| Concrete type | Particle pairs | Fields appended to the base layout |
+| --- | --- | --- |
+| `SphereRelatedContact` | Sphere–sphere and sphere–level-set, with the sphere as master in the mixed pair. | Direct torque (`TorqueField`), effective radius, and sliding, rolling and torsional spring deformations and elastic energies. |
+| `LevelSetContact` | Level-set–level-set, with one record per contacting master surface node. | `globalSurfaceNodeIndex_` (default `-1`), tributary area of the master node, `tangentialElasticEnergy_` and `tangentialSpringDeformation_`. |
+
+`SphereRelatedContact::area()` computes the estimated contact area [m²] on demand as `k_pi * (effectiveRadius * overlap)` when both inputs are positive, and returns zero otherwise. The effective radius is the reduced radius for two spheres and the sphere's radius for a sphere–level-set pair. A kernel can pass its two field values to `SphereRelatedContact::computeArea(effectiveRadius, overlap)`.
+
+A penetrating level-set node's effective mass equals the pair's effective mass multiplied by the node's share of the total penetrating node area. A touching node retains its contact row and area and receives zero effective mass. Each node retains its own tangential spring history, keyed by the two ordered particle indices and the global surface-node row. If that table is reordered, remap the row before reusing the contact history.
+
+Use separate `SphereRelatedContactStorage` batches for sphere–sphere and sphere–level-set contacts so the batch identifies the slave particle table. Each row uses 17 device fields. A `LevelSetContactStorage` batch uses 13 device fields per row.
+
+## Bonds
+
+A `Bond` records a persistent connection between two particles. A new row starts with `PairType::Unassigned` and both particle indices and the bond material index at `-1`. The remaining numerical and Boolean fields start at zero or false. The particle storage types determine the pair type when connecting the bond. On both host and device, `Bond::isValid()` requires an assigned particle pair and a nonnegative bond material index.
+
+| Particle pair | Host call |
+| --- | --- |
+| Sphere–sphere | `setParticlePair(spheres, referenceMidpoint, referenceNormal, masterParticleIndex, slaveParticleIndex)` |
+| Sphere–level-set | `setParticlePair(spheres, levelSetParticles, referenceMidpoint, referenceNormal, masterParticleIndex, slaveParticleIndex)` |
+| Level-set–level-set | `setParticlePair(levelSetParticles, referenceMidpoint, referenceNormal, masterParticleIndex, slaveParticleIndex)` |
+
+`spheres` is a `SphereStorage` and `levelSetParticles` is a `LevelSetParticleStorage`. The sphere is master in a mixed pair. At binding, the bond records which endpoint comes first by particle type (sphere first) and then by row within the same table. This order supplies a direction if the two anchors, their normals and the particle centres all coincide. The setter reads both particles' current host poses and normalizes the supplied world normal from slave to master. Given the world reference midpoint `p`, unit normal `n` and reference length `L`, the master and slave anchors are `p + L*n/2` and `p - L*n/2`. The endpoint normals are `-n` and `n`, and both endpoints share the same two world tangents. Each local anchor is relative to its particle centre.
+
+The master stores its local directions in `masterEndpointLocalNormal_`, `masterEndpointLocalTangent1_` and `masterEndpointLocalTangent2_`. The slave stores `slaveEndpointLocalNormal_`, `slaveEndpointLocalTangent1_` and `slaveEndpointLocalTangent2_` in its own body frame. Each direction is a `Vec3` with its own getter and device column.
+
+Bond setters validate their inputs before changing the record. A same-table pair requires two distinct rows. A mixed pair can use the same row number in both tables. The endpoint positions and world reference point must be finite, particle orientations must be unit quaternions, and a supplied reference normal must be finite and nonzero. Both normal-setting paths store a unit direction. Force and torque accept finite components of either sign. Manual length, area, stiffnesses and elastic energies must be finite and nonnegative. A manually assigned material index must be nonnegative.
+
+The circular beam calculation requires finite positive radius, length and Young's modulus, and a Poisson's ratio strictly between `-1` and `0.5`. Inputs outside their domains throw `std::invalid_argument`. Missing storage rows throw `std::out_of_range`. A rejected call preserves the bond's prior state.
+
+Use `setReferenceLength(length)` or `setBeamStiffness(...)` before or after connecting the pair. Changing the length of a connected bond shifts its two anchors along the original reference axis about the same midpoint. After editing the world point or normal with `setReferenceMidpoint()` or `setReferenceNormal()`, call `setParticlePair` with the updated geometry and particle poses to rebuild the local anchors, normals and tangents.
+
+Use `setBondMaterialIndexAndCrossSectionArea(bondMaterial, index, area)` to assign the material index and area. For manually supplied stiffnesses, call `setReferenceLength(length)` and `setStiffness(axial, shear, bending, torsional)`. For a circular beam, `setBeamStiffness(bondMaterialStorage, crossSectionRadius, referenceLength)` uses the previously assigned material index and sets the area, length and four undamaged stiffnesses. An unavailable material row leaves the bond unchanged. For radius `r`, section area `A = πr²`, second moment of area `I = Ar²/4`, polar second moment of area `J = 2I` and shear modulus `G = E/(2(1+ν))`, the stiffnesses in setter order are `EA/L`, `12EI/L³`, `EI/L` and `GJ/L`. Call the beam setter again after changing any of its inputs, including the selected material's elastic properties. Both setup paths retain the material row. It supplies the shared strengths, fracture energies and fracture mode.
+
+`BondStorage::add(const Bond&)` checks `Bond::isValid()` before appending a host row. An unassigned particle pair or material index causes `add` to throw `std::invalid_argument` and preserves the existing rows and upload state.
+
+Each bond carries the force on the master, the direct section torque and the axial, shear, bending and torsional elastic energies. Its fracture history comprises the damage factor, an initiation flag, the effective stress and displacement at onset, the maximum effective displacement, the failure displacement and the mixed-mode critical energy release rate `mixedModeCriticalEnergyReleaseRate()` [J/m²] fixed at onset. The seven history values have read-only accessors on `Bond`. The model or solver writes the corresponding `BondStorage` columns through `bonds.host<Field>(row)` or a device view's `get<Field>(row)`. Call `upload(stream)` before first device use and after adding or removing rows. A successful full upload enables field transfers.
+
+## Contact history records
+
+Before rebuilding the contact tables, capture the spring state of the preceding force evaluation. History records are grouped by the owner identified by `ContactHistoryRange`. The record stores the slave particle row within the corresponding batch and the spring displacements needed in the next step.
+
+| History record | Range owner | Stored fields in layout order |
+| --- | --- | --- |
+| `SphereRelatedContactHistory` | Master sphere row, in separate sphere–sphere and sphere–level-set batches. | `slaveParticleIndex_`, `slidingSpringDeformation_`, `rollingSpringDeformation_`, `torsionalSpringDeformation_`. |
+| `LevelSetContactHistory` | `globalSurfaceNodeIndex` of the master sampling node. | `slaveParticleIndex_`, `tangentialSpringDeformation_`. |
+
+On the host, `capture(contact)` copies the slave index and spring state. For a rebuilt contact in the same endpoint order, select its owner's previous range and call `tryRestore(contact)` on the rows in that range until the slave matches. A match copies only the spring displacements. A fresh contact starts with zero spring state, and a failed match preserves its current values. Separate global surface-node ranges keep the histories of different nodes on the same particle pair independent. Use `SphereRelatedContactHistoryStorage` and `LevelSetContactHistoryStorage` for the corresponding history batches.
+
+## Spatial grid records
+
+| Operation | CPU entry points | GPU entry points |
+| --- | --- | --- |
+| Update particle-to-cell mapping | [updateParticleGridCellMapping.h](../../src/execution/cpu/updateParticleGridCellMapping.h) | [updateParticleGridCellMappingKernel.h](../../src/execution/gpu/updateParticleGridCellMappingKernel.h) |
+| Search for contacts | [contactSearch.h](../../src/execution/cpu/contactSearch.h) | [contactSearchKernel.h](../../src/execution/gpu/contactSearchKernel.h) |
+
+Both backends use the same launcher names. GPU overloads take a CUDA stream as the last argument. Grid cell hashes and search bounds are defined in [Indexing.h](../../src/math/Indexing.h). The geometric criteria for a candidate pair are defined in [contactDetection.h](../../src/execution/sharedCore/contactDetection.h).
+
+In `src/spatialGrid/types/`, `GridCell` stores a cell hash and the half-open range `[sortedParticleRowBegin, sortedParticleRowEnd)` into the hash-sorted particle table. Each `SortedGridParticle` row stores the cell hash and the particle's original storage index. Entries with the same hash are contiguous within a grid. Both hashes use `std::int64_t`. Particle indices and sorted row offsets use `int`. All five fields default to `-1` (unassigned).
+
+The solver's `SpatialGridStorage` owns `GridCellStorage` and `SortedGridParticleStorage` for one particle population. Both tables provide const access to their host records. Only the grid configures their row counts. The solver derives the cell dimensions from the particles. Each `SpatialGridStorage::GridLevel` stores the largest actual particle diameter assigned to it in `maximumParticleDiameter`. For a positive maximum diameter D and original axis length L, each level uses `clamp(floor(L / D), 1, 65536)` cells independently on each axis. A short or zero-length axis takes one cell. When an axis reaches the cap, its cells widen automatically to cover the full extent. For every positive L, the actual cell width is L divided by the final cell count. The solver owns this limit. A level with zero maximum diameter has one logical cell per axis. Each level also caches `maximumSearchRadius` for candidate traversal. It is the largest sphere radius or conservative level-set search radius among its particles. Each upper domain bound must be at least its lower bound. Equal bounds expand to a positive width for coordinate mapping and retain one cell on that axis in every level.
+
+Use `build(spheres, minimumBoundary, maximumBoundary)` or `build(particles, geometries, minimumBoundary, maximumBoundary)` for an adaptive grid. Sphere diameters come from their radii and level-set diameters from shared geometry bounding radii. The finite-mass diameter ratio selects one band up to 4, two up to 16 and three above 16. The band thresholds assign particles to levels. After assignment, each populated level uses its own maximum particle diameter to size the cells. Infinite-mass particles occupy a separate final level. Each level preserves the original particle order during assignment and reserves one sparse cell row per particle. Each level can address up to 2^48 logical cells.
+
+For direct grid searches, call `launchUpdateParticleGridCellMapping(grid, particles)` after `build()` and after particle motion. With a positive sphere-pair skin, the sphere candidate rebuild updates the grid mapping. It hashes current host positions within each initialized level, sorts by cell hash and original particle index, and updates the half-open sorted-row range for each occupied cell. The domain, cell dimensions and particle-to-level assignment come from `build()`. Initialize the layout again when the domain, particle sizes, mobility, geometry bounds or population membership change. CPU queries read the last CPU mapping update. Within each sparse level, occupied cells precede unused rows with hash `-1`.
+
+For GPU execution, upload the initialized grid and particles on the owning GPU, then call `launchUpdateParticleGridCellMapping(grid, particles, stream)`. After motion, repeat the mapping update with current device positions. The GPU stably sorts by cell hash within each level, starting from the original particle index order saved by `build()`. CPU and GPU therefore use the same original-index order for ties on every update. The GPU writes the cell ranges and sorted particle rows on the supplied stream. For sparse levels it also publishes each occupied range end. Acquire a fresh `readOnlyDevice()` view for contact search. Update the mapping on the CPU if host queries are needed. A new `build()` or a CPU mapping update invalidates the device tables in their storages. `upload(stream)` copies the current host mapping and publishes the occupied ends of those host rows for GPU use.
+
+## Neighbor search and contact history ranges
+
+Each search owner has one `NeighborRange` row. Counting sets `count_`. An inclusive scan of the counts sets `endOffset_`. Both default to zero. After the scan, `beginOffset()` returns `endOffset_ - count_` and `endOffset()` is one past the last entry. For counts `[2, 0, 3]`, the end offsets are `[2, 2, 5]` and the middle owner has the empty range `[2, 2)`.
+
+After uploading the range table, call `NeighborRange::launchComputePrefixSumOnDevice(ranges, stream)` to scan the current counts in parallel on the owning GPU. The scan and its workspace allocation and release are queued on that stream. It writes the inclusive totals to the device end-offset column in owner order. A negative count or a total exceeding `INT_MAX` marks that offset and all subsequent offsets as `-1`. Contact and candidate storage reject a negative final offset before filling the rows. An empty table has a total of zero. Host code can supply known offsets with `setEndOffset()` or download `NeighborRange::EndOffsetField` to read the GPU offsets.
+
+| Entries in the range | Owner used to index the range table |
+| --- | --- |
+| Sphere–sphere or sphere–level-set contacts and their history | Master sphere row, with a separate table for each pair type. |
+| Level-set–level-set candidate particles | Master level-set particle row. All surface nodes of that particle use its candidate list. |
+| Level-set–level-set node contacts and their history | `globalSurfaceNodeIndex`, the sampling node's row in the `GlobalSurfaceNode` table. |
+
+A `ContactHistoryRange` stores only `endOffset_` from the previous step's contact ranges. Its default is zero. The first owner's history starts at zero and every later owner's history starts at the preceding row's end offset. Within that range, the slave particle index identifies the previous contact. These boundaries refer to the previous contact history table throughout the current search.
+
+A `LevelSetParticleNeighbor` stores the slave index and two area sums [m²]. The master's candidate range identifies the master. The slave index defaults to `-1` and both areas start at zero. Each search computes `totalContactArea_` from all detected nodes and `totalPenetratingNodeArea_` from the nodes with positive overlap. A penetrating node receives the fraction `contact.area() / totalPenetratingNodeArea` of the pair's effective mass. A touching node receives zero mass. A pair with only touching nodes has zero penetrating area.
+
+Use `NeighborRangeStorage`, `ContactHistoryRangeStorage` and `LevelSetParticleNeighborStorage` for these three tables. Each concrete interaction record has a matching `<Record>Storage.h` header that defines its public storage type as `HostDeviceStorage<Record>`. The common `Contact` base supplies the fields inherited by the two concrete contact tables.
+
+## Interaction storage design
+
+`SphereRelatedInteractionStorage` and `LevelSetInteractionStorage` own the tables listed below. A model with both particle families uses three instances, `sphereSphereInteractions_` and `sphereLevelSetInteractions_` of type `SphereRelatedInteractionStorage`, and `levelSetInteractions_` of type `LevelSetInteractionStorage`. In both sphere batches the master is a sphere. The batch selects the slave particle table, so the same numeric slave index can refer to a sphere in one batch and a level-set particle in the other.
+
+| Table role | `SphereRelatedInteractionStorage` | `LevelSetInteractionStorage` |
+| --- | --- | --- |
+| Current contact ranges | `NeighborRangeStorage contactRanges_`, one row per master sphere | `NeighborRangeStorage nodeContactRanges_`, one row per global surface node |
+| Current contacts | `SphereRelatedContactStorage contacts_` | `LevelSetContactStorage contacts_` |
+| Previous contact ranges | `ContactHistoryRangeStorage contactHistoryRanges_`, one row per master sphere | `ContactHistoryRangeStorage contactHistoryRanges_`, one row per global surface node |
+| Previous contact histories | `SphereRelatedContactHistoryStorage contactHistories_` | `LevelSetContactHistoryStorage contactHistories_` |
+| Persistent bonds | `BondStorage bonds_` | `BondStorage bonds_` |
+| Expanded surface nodes | — | `GlobalSurfaceNodeStorage globalSurfaceNodes_` |
+| Candidate particle ranges | — | `NeighborRangeStorage particleNeighborRanges_`, one row per master level-set particle |
+| Candidate particles and contact area sums | — | `LevelSetParticleNeighborStorage particleNeighbors_` |
+
+Each class exposes its tables through mutable and const accessors named after the members, such as `contacts()`, `bonds()` and `nodeContactRanges()`. Each table also supports independent transfers. For example, after changing the contact row count, call `contacts().upload(stream)` before using its device view. The model supplies the particle, geometry and material tables and routes each bond to the batch matching its `Bond::PairType`.
+
+After the inclusive scan, the last active owner's `NeighborRange::endOffset()` gives the contact total for the batch. An empty range table gives zero. Sphere batches use `contactRanges()` and level-set batches use `nodeContactRanges()`. `contactCount()` reads the host ranges. A CUDA kernel reads the final offset through the corresponding storage class's static `contactCount(ranges)` member. Once the GPU scan completes, `downloadContactCount(stream)` reads the final integer on the owning GPU, ensures the device contact table has room, and stores and returns the active count. It leaves the host range records untouched. A full upload initializes the cached device count from the host ranges, including when restoring an archive.
+
+Acquire the writable contact view after calling `downloadContactCount(stream)`, since growing a device column can change its address. Existing device contacts survive growth and new rows have the contact type's defaults. A smaller count reuses the current buffer. Force evaluation and history capture use the active prefix `[0, contactCount)`.
+
+Device growth leaves `contacts().size()` and existing host contacts unchanged. A full or selected-field download then extends the host table to the device view's row count. A selected-field download fills only those fields, leaving other fields at their previous values or at their defaults in new host rows. Until then, a selected-field upload writes only the existing host prefix. An explicit full upload makes the host row count authoritative again.
+
+Before the next contact search, call the batch's `captureContactHistory(stream)` while the preceding range ends and contacts are still available. The batch uses the cached device contact count and copies the active rows and all owner end offsets to its history tables on the same stream. Sphere batches copy the slave index and sliding, rolling and torsional spring deformations. The level-set batch copies the slave index and tangential spring deformation for each contacting master node. The snapshot has exactly one device history row per active contact and one range end per owner, including owners with zero contacts. A scan larger than the current contact buffer is rejected before the snapshot changes. Host history rows are refreshed by an explicit download. Keep that previous pair of tables available until history restoration finishes. Contact search leaves persistent bonds and their damage history intact. The level-set batch reuses its global surface-node mapping across steps while particle rows and their surface-node assignments are stable. Appending owners extends the active ranges with empty ranges at their previous end offset. The history ranges resize, and the next capture fills their offsets from the active ranges. When remapping node indices, keep the active contacts and their history aligned with their owners.
+
+## Building and uploading an interaction layout
+
+Call `sphereBatch.build(spheres)` or `levelSetBatch.build(particles, geometries)` when the owner topology changes. Both prepare the host layout without accessing the GPU. Sphere contact and history ranges have one row per sphere. Level-set candidate ranges have one row per particle, and contact and history ranges have one row per surface node. The level-set batch also rebuilds the host node mapping in particle and local-node order. Both builds preserve existing range rows. New contact and candidate ranges start at zero. Each new history range ends at the previous final history offset, or at zero when the history range table was empty. Handle deletions and remap affected ranges and histories before calling `build`. If an owner count is smaller than an existing host or device range, `build` rejects the input before changing the layout.
+
+CPU searches can use these tables immediately. For a GPU search, call `batch.upload(stream)` after `build`. It copies the host rows of every table to the device, including the contacts, ranges, histories and bonds. The level-set batch also uploads its global surface-node mapping, particle neighbor ranges and candidate entries. Each device table takes its host row count, including zero. `batch.download(stream)` copies the same tables back to the host. The solver uses these batch transfers in `initialize()` and `finalize()` for interactions assigned to the GPU.
+
+Every `upload(stream)`, including solver initialization, first checks that corresponding host tables have the required lengths, that each range's device length fits its host length, and that range fields agree in every row present on both sides at upload time. A mismatch throws `std::invalid_argument`. The host layout prepared by `build` remains available. Before editing and re-uploading a running GPU batch, download the device results that must survive, including spring histories, bond damage and their associated range values. After a successful upload, host and device ranges have matching lengths and values. The next search writes owner counts and scans the ranges before reading the active total.
+
+Before CPU contact search, `captureContactHistory()` copies the preceding active spring state and range ends for restoration during the search. When switching backends, explicitly synchronize the particle, interaction and history tables needed by the next backend.

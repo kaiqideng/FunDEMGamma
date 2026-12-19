@@ -10,7 +10,12 @@ The LAMMPS comparisons use the saved reference observations and original accepta
 
 ## Reproduction
 
-Run from the FunDEMGamma source root. This example assumes the FunDEMBeta checkout is its sibling. The output directory must be new. Install Gnuplot with Cairo support and Python 3, and use a LaTeX engine with the Elsevier article class to compile the report.
+Run from the FunDEMGamma source root. The comparison scripts read published
+reference observations from [FunDEMBeta](https://github.com/kaiqideng/FunDEMBeta).
+Place its checkout beside FunDEMGamma, or replace `../FunDEMBeta` in both
+commands with the path to your reference checkout. Choose a new output
+directory. Install Gnuplot with Cairo support and Python 3. To compile
+the manuscript, use a LaTeX engine with the Elsevier article class.
 
 ~~~sh
 build_dir=../.build/FunDEMGamma/external-comparison-release

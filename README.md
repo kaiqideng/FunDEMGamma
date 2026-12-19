@@ -10,26 +10,14 @@ animation frames.
 The optional SPH–DEM solver couples a 3D SPHinXsys fluid to level-set
 bodies on the CPU.
 
-## User guides
+## Documentation
 
-The [documentation index](doc/README.md) groups the guides by task.
-
-- Install and run on [Ubuntu or Windows with WSL 2](doc/QuickStart-Ubuntu-WSL.md), or on [macOS](doc/QuickStart-macOS.md).
-- Configure your own DEM model using the [C++ configuration API](doc/Configuration.md).
-- Build the optional SPH–DEM coupling on [Ubuntu or WSL 2](doc/DEMSPH-Ubuntu-WSL.md), or on [macOS](doc/DEMSPH-macOS.md).
-
-## Tutorials and validation
-
-- [Tutorial 1. Sphere rebound](tutorial/sphereBounce/README.md)
-- [Tutorial 2. Gömböc drop](tutorial/gombocDrop/README.md)
-- [Validation. Bonded cantilever](validation/bondCantilever/README.md)
-- [Validation. LAMMPS and PFC comparisons](validation/externalComparison/README.md)
-
-## Development
-
-The [design notes](DESIGN.md) describe the solver architecture and code style.
-The [performance notes](doc/Performance.md) document the sphere-contact search
-benchmark and its measurement scope.
+- [Build and run](doc/README.md#build-and-run) on Ubuntu, Windows with WSL 2,
+  or macOS.
+- [Configure a C++ model](doc/README.md#configure-a-model) for DEM or SPH–DEM.
+- [Follow a tutorial or reproduce a validation case](doc/README.md#tutorials-and-validation).
+- [Explore the solver architecture](DESIGN.md) for data layout, execution
+  backends and code conventions.
 
 ## License
 

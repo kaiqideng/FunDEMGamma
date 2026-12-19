@@ -1,28 +1,40 @@
 # FunDEMGamma documentation
 
-## Install and run
+[Repository overview](../README.md)
 
-- [Ubuntu and Windows with WSL 2](QuickStart-Ubuntu-WSL.md) covers CPU and CUDA builds, VS Code setup, and running the first DEM tutorials.
-- [macOS](QuickStart-macOS.md) covers CPU builds on Apple Silicon and Intel, optional OpenMP, and viewing results in ParaView.
+## Build and run
 
-## Configure a DEM model
+| Platform | DEM | SPH–DEM |
+| --- | --- | --- |
+| Ubuntu or Windows with WSL 2 | [CPU and CUDA builds](QuickStart-Ubuntu-WSL.md) | [Build with SPHinXsys](DEMSPH-Ubuntu-WSL.md) |
+| macOS | [CPU builds](QuickStart-macOS.md) | [Build with SPHinXsys](DEMSPH-macOS.md) |
 
-- [Configuration API](Configuration.md) covers particles, geometry, materials, contacts, bonds, solver settings, outputs, and fast-start archives.
+SPH–DEM uses the CPU backend. The DEM guides include instructions for
+running tutorials and viewing results.
 
-## Couple SPH and DEM
+## Configure a model
 
-- [Ubuntu and Windows with WSL 2](DEMSPH-Ubuntu-WSL.md) covers Linux dependencies and building the coupling library.
-- [macOS](DEMSPH-macOS.md) covers Homebrew dependencies, Simbody, and building the coupling library.
-- [Coupled model configuration](Configuration.md#sph-and-dem-coupling) covers fluid and walls, simulation results, and continuation.
+- [Set up a C++ case](Model-Setup.md) to configure a solver, register objects,
+  add callbacks, and continue from a fast-start archive.
+- [DEM configuration reference](Configuration.md) for the solver API,
+  materials, geometry, particles, bonds, and animation fields.
+- [SPH–DEM configuration reference](SPHDEM-Configuration.md) for fluids,
+  wall coupling, circular jets, outputs, and continuation.
 
-## Tutorials and public validation
+## Tutorials and validation
 
-- [Tutorial 1. Sphere rebound](../tutorial/sphereBounce/README.md)
-- [Tutorial 2. Gömböc drop](../tutorial/gombocDrop/README.md)
-- [Bonded cantilever](../validation/bondCantilever/README.md)
-- [LAMMPS and PFC comparisons](../validation/externalComparison/README.md)
+- [Sphere rebound](../tutorial/sphereBounce/README.md) introduces contact
+  between a sphere and a fixed wall.
+- [Gömböc drop](../tutorial/gombocDrop/README.md) covers mesh import and
+  level-set motion.
+- [Validation cases](../validation/README.md) explain how to reproduce DEM
+  and SPH–DEM comparisons and interpret their results.
 
-## Design and performance
+## Development
 
-- [Design notes](../DESIGN.md) cover solver architecture and code style.
-- [Performance notes](Performance.md) record the benchmark for sphere-pair candidate caching.
+- [Solver design](../DESIGN.md) indexes numerical models, data storage,
+  backend execution, and file formats.
+- [Code style](design/Code-Style.md) defines naming, declarations, formatting,
+  and source comments.
+- [Performance notes](Performance.md) document the sphere-pair cache
+  benchmark and its measurement scope.

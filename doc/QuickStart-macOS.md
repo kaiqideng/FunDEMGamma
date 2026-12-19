@@ -90,8 +90,7 @@ cmake --build "$parallel_build" --parallel --target sphereBounce gombocDrop
 In your case's `configure()` method, call `setExecutionCpu(n)` with your desired
 positive thread count. Both DEM tutorials select one thread with
 `setExecutionCpu(1)`. Edit that call and rebuild the tutorial target to use
-more threads. See the [Ubuntu and WSL configuration workflow](QuickStart-Ubuntu-WSL.md#5-use-fundemgamma-in-your-own-case)
-for a custom case.
+more threads. See the [DEM model setup guide](Model-Setup.md) for a custom case.
 
 ## 4. View the results
 
