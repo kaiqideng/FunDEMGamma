@@ -4,10 +4,9 @@ add_library(
     storage/LevelSetInteractionStorage.cpp
     storage/LevelSetParticleSurfaceNodeNeighborStorage.cpp
     storage/SphereRelatedInteractionStorage.cpp
-    storage/SphereSphereVerletStorage.cpp
+    storage/SphereRelatedVerletStorage.cpp
     types/Bond.cpp
     types/Contact.cpp
-    types/ContactHistoryRange.cpp
     types/GlobalSurfaceNode.cpp
     types/LevelSetContact.cpp
     types/LevelSetContactHistory.cpp
@@ -42,9 +41,9 @@ target_sources(
             storage/SphereRelatedContactStorage.h
             storage/SphereRelatedInteractionStorage.h
             storage/SphereSphereVerletStorage.h
+            storage/SphereRelatedVerletStorage.h
             types/Bond.h
             types/Contact.h
-            types/ContactHistoryRange.h
             types/GlobalSurfaceNode.h
             types/LevelSetContact.h
             types/LevelSetContactCandidate.h

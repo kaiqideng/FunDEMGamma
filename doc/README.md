@@ -36,5 +36,3 @@ running tutorials and viewing results.
   backend execution, and file formats.
 - [Code style](design/Code-Style.md) defines naming, declarations, formatting,
   and source comments.
-- [Performance notes](Performance.md) document the sphere-pair cache
-  benchmark and its measurement scope.

@@ -90,22 +90,32 @@ namespace fundem::test
     }
 
     // Signed distance to a slab: phi(x) = |x - h| - h/2. The two cells have opposite normals.
-    FUNDEM_MATH_HD inline int checkPhysicalGridFaces()
+    FUNDEM_MATH_HD inline int checkPhysicalSdfGridFaces()
     {
-        const FixedArray<int, 3> counts{3, 2, 2};
-        const Real spacings[]{0.013, 0.055, 3, 5};
-        for (Real spacing : spacings)
+        const FixedArray<int, 3> sdfGridNodeCountsPerAxis{3, 2, 2};
+        const Real sdfGridSpacings[]{0.013, 0.055, 3, 5};
+        for (Real sdfGridSpacing : sdfGridSpacings)
         {
-            const Real inverseSpacing = 1 / spacing; // Both test spacings are positive.
-            const Real upperFace = 2 * spacing;
-            const Real positions[]{::nextafter(spacing, 0.0), spacing, ::nextafter(spacing, upperFace),
-                                   ::nextafter(upperFace, spacing), upperFace, ::nextafter(upperFace, 2 * upperFace)};
+            const Real inverseSdfGridSpacing = 1 / sdfGridSpacing; // Both test spacings are positive.
+            const Real upperFace = 2 * sdfGridSpacing;
+            const Real positions[]{::nextafter(sdfGridSpacing, 0.0),
+                                   sdfGridSpacing,
+                                   ::nextafter(sdfGridSpacing, upperFace),
+                                   ::nextafter(upperFace, sdfGridSpacing),
+                                   upperFace,
+                                   ::nextafter(upperFace, 2 * upperFace)};
             for (int query = 0; query < 6; ++query)
             {
                 const Vec3 center{positions[query], 0, 0};
-                int corners[8];
-                Vec3 nodeOffset;
-                const bool found = findLevelSetCell(corners, nodeOffset, center, {}, counts, spacing, inverseSpacing);
+                int sdfCornerNodeIndices[8];
+                Vec3 nearestSdfGridNodeOffset;
+                const bool found = findSdfInterpolationCell(sdfCornerNodeIndices,
+                                                            nearestSdfGridNodeOffset,
+                                                            center,
+                                                            {},
+                                                            sdfGridNodeCountsPerAxis,
+                                                            sdfGridSpacing,
+                                                            inverseSdfGridSpacing);
                 if (found != (query < 4))
                 {
                     return __LINE__;
@@ -114,41 +124,59 @@ namespace fundem::test
                 {
                     continue;
                 }
-                const Real nearestFace = query == 3 ? upperFace : spacing;
-                if (corners[0] != (query == 0 ? 0 : 1) ||
-                    nodeOffset.x != (center.x - nearestFace) * inverseSpacing)
+                const Real nearestFace = query == 3 ? upperFace : sdfGridSpacing;
+                if (sdfCornerNodeIndices[0] != (query == 0 ? 0 : 1) ||
+                    nearestSdfGridNodeOffset.x != (center.x - nearestFace) * inverseSdfGridSpacing)
                 {
                     return __LINE__;
                 }
-                Real distances[8];
-                for (int corner = 0; corner < 8; ++corner)
+                Real sdfCornerSignedDistances[8];
+                for (int sdfCornerIndex = 0; sdfCornerIndex < 8; ++sdfCornerIndex)
                 {
-                    const int x = corners[corner] % counts[0];
-                    distances[corner] = (x == 1 ? -0.5 : 0.5) * spacing;
+                    const int x = sdfCornerNodeIndices[sdfCornerIndex] % sdfGridNodeCountsPerAxis[0];
+                    sdfCornerSignedDistances[sdfCornerIndex] = (x == 1 ? -0.5 : 0.5) * sdfGridSpacing;
                 }
                 Vec3 point, normal;
                 Real overlap;
-                const Real expectedOverlap = 1.5 * spacing - detail::abs(center.x - spacing);
-                if (!detectSphereLevelSetContact(point, normal, overlap, center, Quaternion::identity(),
-                                                 nodeOffset, distances, inverseSpacing, spacing) ||
-                    normal != (query == 0 ? -Vec3::unitX() : Vec3::unitX()) ||
-                    !isNearlyEqual(overlap, expectedOverlap))
+                const Real expectedOverlap = 1.5 * sdfGridSpacing - detail::abs(center.x - sdfGridSpacing);
+                if (!detectSphereLevelSetContact(point,
+                                                 normal,
+                                                 overlap,
+                                                 center,
+                                                 Quaternion::identity(),
+                                                 nearestSdfGridNodeOffset,
+                                                 sdfCornerSignedDistances,
+                                                 inverseSdfGridSpacing,
+                                                 sdfGridSpacing) ||
+                    normal != (query == 0 ? -Vec3::unitX() : Vec3::unitX()) || !isNearlyEqual(overlap, expectedOverlap))
                 {
                     return __LINE__;
                 }
             }
         }
         // With origin = -h the third face is exactly 2*h. Rounding 3*h first moves it one double to the right.
-        constexpr Real k_spacing = 0.1;
-        const Vec3 origin{-k_spacing, 0, 0};
-        const Vec3 face{2 * k_spacing, 0, 0};
-        const FixedArray<int, 3> internalFaceGrid{5, 2, 2};
-        const FixedArray<int, 3> upperFaceGrid{4, 2, 2};
-        int corners[8];
-        Vec3 nodeOffset;
-        if (!findLevelSetCell(corners, nodeOffset, face, origin, internalFaceGrid, k_spacing, 10) ||
-            corners[0] != 3 || nodeOffset.x != 0 ||
-            findLevelSetCell(corners, nodeOffset, face, origin, upperFaceGrid, k_spacing, 10))
+        constexpr Real k_sdfGridSpacing = 0.1;
+        const Vec3 sdfGridOrigin{-k_sdfGridSpacing, 0, 0};
+        const Vec3 face{2 * k_sdfGridSpacing, 0, 0};
+        const FixedArray<int, 3> internalFaceSdfNodeCounts{5, 2, 2};
+        const FixedArray<int, 3> upperFaceSdfNodeCounts{4, 2, 2};
+        int sdfCornerNodeIndices[8];
+        Vec3 nearestSdfGridNodeOffset;
+        if (!findSdfInterpolationCell(sdfCornerNodeIndices,
+                                      nearestSdfGridNodeOffset,
+                                      face,
+                                      sdfGridOrigin,
+                                      internalFaceSdfNodeCounts,
+                                      k_sdfGridSpacing,
+                                      10) ||
+            sdfCornerNodeIndices[0] != 3 || nearestSdfGridNodeOffset.x != 0 ||
+            findSdfInterpolationCell(sdfCornerNodeIndices,
+                                     nearestSdfGridNodeOffset,
+                                     face,
+                                     sdfGridOrigin,
+                                     upperFaceSdfNodeCounts,
+                                     k_sdfGridSpacing,
+                                     10))
         {
             return __LINE__;
         }
@@ -156,18 +184,34 @@ namespace fundem::test
     }
 
     /// Checks buffered queries at a rotated finite grid face and a sign-equivalent reference quaternion.
-    FUNDEM_MATH_HD inline int checkLevelSetParticleVerletCellBounds()
+    FUNDEM_MATH_HD inline int checkBufferedSdfCellBounds()
     {
         const Vec3 slavePosition{1.e6, -1.e6, 1.e6};
         const Quaternion slaveOrientation{0.5, 0.5, 0.5, 0.5};
-        const FixedArray<int, 3> counts{3, 3, 3};
+        const FixedArray<int, 3> sdfGridNodeCountsPerAxis{3, 3, 3};
         const Vec3 outsideNode = slavePosition + rotateUnit(slaveOrientation, {2.03125, 0.5, 0.5});
-        FixedArray<int, 3> lowerCell{}, upperCell{};
-        if (!computeLevelSetParticleContactCellBounds(
-                lowerCell, upperCell, outsideNode, slavePosition, slaveOrientation, {}, counts, 1, 1, 0.0625) ||
-            lowerCell[0] != 1 || upperCell[0] != 1 ||
-            computeLevelSetParticleContactCellBounds(
-                lowerCell, upperCell, outsideNode, slavePosition, slaveOrientation, {}, counts, 1, 1, 0.015625))
+        FixedArray<int, 3> minimumSdfCellCoordinates{}, maximumSdfCellCoordinates{};
+        if (!computeBufferedSdfCellBounds(minimumSdfCellCoordinates,
+                                          maximumSdfCellCoordinates,
+                                          outsideNode,
+                                          slavePosition,
+                                          slaveOrientation,
+                                          {},
+                                          sdfGridNodeCountsPerAxis,
+                                          1,
+                                          1,
+                                          0.0625) ||
+            minimumSdfCellCoordinates[0] != 1 || maximumSdfCellCoordinates[0] != 1 ||
+            computeBufferedSdfCellBounds(minimumSdfCellCoordinates,
+                                         maximumSdfCellCoordinates,
+                                         outsideNode,
+                                         slavePosition,
+                                         slaveOrientation,
+                                         {},
+                                         sdfGridNodeCountsPerAxis,
+                                         1,
+                                         1,
+                                         0.015625))
         {
             return __LINE__;
         }
@@ -180,10 +224,10 @@ namespace fundem::test
             return __LINE__;
         }
 
-        const Real contactCorners[8]{0, 1, 1, 1, 1, 1, 1, 1};
-        const Real separatedCorners[8]{0.25, 1, 1, 1, 1, 1, 1, 1};
-        if (!canLevelSetParticleContactCellContainContact(contactCorners) ||
-            canLevelSetParticleContactCellContainContact(separatedCorners) ||
+        const Real touchingSdfCornerDistances[8]{0, 1, 1, 1, 1, 1, 1, 1};
+        const Real separatedSdfCornerDistances[8]{0.25, 1, 1, 1, 1, 1, 1, 1};
+        if (!canSdfCellContainContact(touchingSdfCornerDistances) ||
+            canSdfCellContainContact(separatedSdfCornerDistances) ||
             computeLevelSetParticleVerletPointDisplacement(
                 slavePosition, slavePosition, slaveOrientation, -slaveOrientation, 1) != 0)
         {
@@ -192,85 +236,154 @@ namespace fundem::test
         return 0;
     }
 
-    FUNDEM_MATH_HD inline int checkCellBoundaries()
+    FUNDEM_MATH_HD inline int checkSdfCellBoundaries()
     {
-        const FixedArray<int, 3> counts{3, 2, 2};
-        const Vec3 origin{2, -3, 5};
-        int corners[8]{};
-        Vec3 nodeOffset;
-        if (!findLevelSetCell(corners, nodeOffset, origin, origin, counts, 0.5, 2) || nodeOffset != Vec3::zero())
+        const FixedArray<int, 3> sdfGridNodeCountsPerAxis{3, 2, 2};
+        const Vec3 sdfGridOrigin{2, -3, 5};
+        int sdfCornerNodeIndices[8]{};
+        Vec3 nearestSdfGridNodeOffset;
+        if (!findSdfInterpolationCell(sdfCornerNodeIndices,
+                                      nearestSdfGridNodeOffset,
+                                      sdfGridOrigin,
+                                      sdfGridOrigin,
+                                      sdfGridNodeCountsPerAxis,
+                                      0.5,
+                                      2) ||
+            nearestSdfGridNodeOffset != Vec3::zero())
         {
             return __LINE__;
         }
         const int expected[8]{0, 1, 3, 4, 6, 7, 9, 10};
-        const Vec3 savedOffset{0.25, 0.5, -0.25};
-        nodeOffset = savedOffset;
+        const Vec3 savedSdfNodeOffset{0.25, 0.5, -0.25};
+        nearestSdfGridNodeOffset = savedSdfNodeOffset;
         for (int axis = 0; axis < 3; ++axis)
         {
             for (int side = 0; side < 2; ++side)
             {
-                Vec3 outside = origin;
-                outside[axis] += side == 0 ? -0.125 : 0.5 * (counts[axis] - 1);
-                if (findLevelSetCell(corners, nodeOffset, outside, origin, counts, 0.5, 2) || nodeOffset != savedOffset)
+                Vec3 outside = sdfGridOrigin;
+                outside[axis] += side == 0 ? -0.125 : 0.5 * (sdfGridNodeCountsPerAxis[axis] - 1);
+                if (findSdfInterpolationCell(sdfCornerNodeIndices,
+                                             nearestSdfGridNodeOffset,
+                                             outside,
+                                             sdfGridOrigin,
+                                             sdfGridNodeCountsPerAxis,
+                                             0.5,
+                                             2) ||
+                    nearestSdfGridNodeOffset != savedSdfNodeOffset)
                 {
                     return __LINE__;
                 }
-                for (int cornerIndex = 0; cornerIndex < 8; ++cornerIndex)
+                for (int sdfCornerIndex = 0; sdfCornerIndex < 8; ++sdfCornerIndex)
                 {
-                    if (corners[cornerIndex] != expected[cornerIndex])
+                    if (sdfCornerNodeIndices[sdfCornerIndex] != expected[sdfCornerIndex])
                     {
                         return __LINE__;
                     }
                 }
             }
         }
-        const FixedArray<int, 3> longGrid{258, 2, 2};
-        const Vec3 remoteOrigin{-256, 0, 0};
+        const FixedArray<int, 3> longSdfGridNodeCounts{258, 2, 2};
+        const Vec3 distantSdfGridOrigin{-256, 0, 0};
         // At the upper x boundary all three queries round to the same uncorrected grid coordinate, 257.
         constexpr Real k_belowOne = 0x1.fffffffffffffp-1;
         constexpr Real k_aboveOne = 0x1.0000000000001p0;
-        if (!findLevelSetCell(corners, nodeOffset, {k_belowOne, 0, 0}, remoteOrigin, longGrid, 1, 1) ||
-            corners[0] != 256 || nodeOffset.x != k_belowOne - 1 ||
-            findLevelSetCell(corners, nodeOffset, {1, 0, 0}, remoteOrigin, longGrid, 1, 1) ||
-            findLevelSetCell(corners, nodeOffset, {k_aboveOne, 0, 0}, remoteOrigin, longGrid, 1, 1))
+        if (!findSdfInterpolationCell(sdfCornerNodeIndices,
+                                      nearestSdfGridNodeOffset,
+                                      {k_belowOne, 0, 0},
+                                      distantSdfGridOrigin,
+                                      longSdfGridNodeCounts,
+                                      1,
+                                      1) ||
+            sdfCornerNodeIndices[0] != 256 || nearestSdfGridNodeOffset.x != k_belowOne - 1 ||
+            findSdfInterpolationCell(sdfCornerNodeIndices,
+                                     nearestSdfGridNodeOffset,
+                                     {1, 0, 0},
+                                     distantSdfGridOrigin,
+                                     longSdfGridNodeCounts,
+                                     1,
+                                     1) ||
+            findSdfInterpolationCell(sdfCornerNodeIndices,
+                                     nearestSdfGridNodeOffset,
+                                     {k_aboveOne, 0, 0},
+                                     distantSdfGridOrigin,
+                                     longSdfGridNodeCounts,
+                                     1,
+                                     1))
         {
             return __LINE__;
         }
         // On either side of the internal face at x = 0 the containing cells have distinct sample indices.
         constexpr Real k_tiny = 0x1p-55;
-        if (!findLevelSetCell(corners, nodeOffset, {-k_tiny, 0, 0}, remoteOrigin, longGrid, 1, 1) ||
-            corners[0] != 255 || nodeOffset.x != -k_tiny ||
-            !findLevelSetCell(corners, nodeOffset, {k_tiny, 0, 0}, remoteOrigin, longGrid, 1, 1) ||
-            corners[0] != 256 || nodeOffset.x != k_tiny)
+        if (!findSdfInterpolationCell(sdfCornerNodeIndices,
+                                      nearestSdfGridNodeOffset,
+                                      {-k_tiny, 0, 0},
+                                      distantSdfGridOrigin,
+                                      longSdfGridNodeCounts,
+                                      1,
+                                      1) ||
+            sdfCornerNodeIndices[0] != 255 || nearestSdfGridNodeOffset.x != -k_tiny ||
+            !findSdfInterpolationCell(sdfCornerNodeIndices,
+                                      nearestSdfGridNodeOffset,
+                                      {k_tiny, 0, 0},
+                                      distantSdfGridOrigin,
+                                      longSdfGridNodeCounts,
+                                      1,
+                                      1) ||
+            sdfCornerNodeIndices[0] != 256 || nearestSdfGridNodeOffset.x != k_tiny)
         {
             return __LINE__;
         }
         // Faces stay on the right-hand cell for spacings whose reciprocal rounds either down (3) or up (5).
-        const FixedArray<int, 3> twoCells{3, 2, 2};
-        for (int spacing = 3; spacing <= 5; spacing += 2)
+        const FixedArray<int, 3> twoCellSdfNodeCounts{3, 2, 2};
+        for (int sdfGridSpacing = 3; sdfGridSpacing <= 5; sdfGridSpacing += 2)
         {
-            if (!findLevelSetCell(corners, nodeOffset, {static_cast<Real>(spacing), 0, 0}, {}, twoCells, spacing, 1.0 / spacing) ||
-                corners[0] != 1 || nodeOffset.x != 0)
+            if (!findSdfInterpolationCell(sdfCornerNodeIndices,
+                                          nearestSdfGridNodeOffset,
+                                          {static_cast<Real>(sdfGridSpacing), 0, 0},
+                                          {},
+                                          twoCellSdfNodeCounts,
+                                          sdfGridSpacing,
+                                          1.0 / sdfGridSpacing) ||
+                sdfCornerNodeIndices[0] != 1 || nearestSdfGridNodeOffset.x != 0)
             {
                 return __LINE__;
             }
         }
-        const FixedArray<int, 3> translatedGrid{52, 2, 2};
-        if (!findLevelSetCell(corners, nodeOffset, {-k_tiny, 0, 0}, {-255, 0, 0}, translatedGrid, 5, 0.2) ||
-            corners[0] != 50 || nodeOffset.x != -k_tiny * 0.2 ||
-            findLevelSetCell(corners, nodeOffset, {}, {-255, 0, 0}, translatedGrid, 5, 0.2) ||
-            findLevelSetCell(corners, nodeOffset, {k_tiny, 0, 0}, {-255, 0, 0}, translatedGrid, 5, 0.2))
+        const FixedArray<int, 3> translatedSdfGridNodeCounts{52, 2, 2};
+        if (!findSdfInterpolationCell(sdfCornerNodeIndices,
+                                      nearestSdfGridNodeOffset,
+                                      {-k_tiny, 0, 0},
+                                      {-255, 0, 0},
+                                      translatedSdfGridNodeCounts,
+                                      5,
+                                      0.2) ||
+            sdfCornerNodeIndices[0] != 50 || nearestSdfGridNodeOffset.x != -k_tiny * 0.2 ||
+            findSdfInterpolationCell(sdfCornerNodeIndices,
+                                     nearestSdfGridNodeOffset,
+                                     {},
+                                     {-255, 0, 0},
+                                     translatedSdfGridNodeCounts,
+                                     5,
+                                     0.2) ||
+            findSdfInterpolationCell(sdfCornerNodeIndices,
+                                     nearestSdfGridNodeOffset,
+                                     {k_tiny, 0, 0},
+                                     {-255, 0, 0},
+                                     translatedSdfGridNodeCounts,
+                                     5,
+                                     0.2))
         {
             return __LINE__;
         }
-        const FixedArray<int, 3> singleCell{2, 2, 2};
+        const FixedArray<int, 3> singleCellSdfNodeCounts{2, 2, 2};
         // Spacing 3 has an inexact reciprocal. The exactly represented end node still lies outside.
-        if (findLevelSetCell(corners, nodeOffset, {3, 0, 0}, {}, singleCell, 3, 1.0 / 3.0))
+        if (findSdfInterpolationCell(
+                sdfCornerNodeIndices, nearestSdfGridNodeOffset, {3, 0, 0}, {}, singleCellSdfNodeCounts, 3, 1.0 / 3.0))
         {
             return __LINE__;
         }
-        const int physicalFaceResult = checkPhysicalGridFaces();
-        return physicalFaceResult == 0 ? checkLevelSetParticleVerletCellBounds() : physicalFaceResult;
+        const int physicalFaceResult = checkPhysicalSdfGridFaces();
+        return physicalFaceResult == 0 ? checkBufferedSdfCellBounds() : physicalFaceResult;
     }
 
     FUNDEM_MATH_HD inline int checkLevelSetDetection()
@@ -326,10 +439,13 @@ namespace fundem::test
             for (Real displacement : displacements)
             {
                 const Vec3 query{tangentX + displacement, 0.25, 0.5};
-                const Vec3 nodeOffset{query.x > 0.5 ? query.x - 1 : query.x, query.y, query.z};
-                const bool detected = radius == 0
-                    ? detectLevelSetNodeContact(point, normal, overlap, query, rotation, nodeOffset, plane, 1)
-                    : detectSphereLevelSetContact(point, normal, overlap, query, rotation, nodeOffset, plane, 1, radius);
+                const Vec3 nearestSdfGridNodeOffset{query.x > 0.5 ? query.x - 1 : query.x, query.y, query.z};
+                const bool detected =
+                    radius == 0
+                        ? detectLevelSetNodeContact(
+                              point, normal, overlap, query, rotation, nearestSdfGridNodeOffset, plane, 1)
+                        : detectSphereLevelSetContact(
+                              point, normal, overlap, query, rotation, nearestSdfGridNodeOffset, plane, 1, radius);
                 if (detected != (displacement <= 0) || overlap != (displacement < 0 ? -displacement : 0))
                 {
                     return __LINE__;
@@ -337,22 +453,43 @@ namespace fundem::test
             }
         }
         // Use a translated grid whose internal face is at x = 0.
-        const Vec3 origin{-256, 0, 0};
-        const FixedArray<int, 3> counts{258, 2, 2};
-        int corners[8];
-        Vec3 nodeOffset;
+        const Vec3 sdfGridOrigin{-256, 0, 0};
+        const FixedArray<int, 3> sdfGridNodeCountsPerAxis{258, 2, 2};
+        int sdfCornerNodeIndices[8];
+        Vec3 nearestSdfGridNodeOffset;
         // This displacement is lost if the upper-node offset is converted to 1 - 2^-55.
         constexpr Real k_tiny = 0x1p-55;
         const Vec3 inside{-k_tiny, 0, 0};
-        const Real leftCell[8]{-1, 0, -1, 0, -1, 0, -1, 0};
+        const Real leftSdfCellDistances[8]{-1, 0, -1, 0, -1, 0, -1, 0};
         const Real reversed[8]{1, 0, 1, 0, 1, 0, 1, 0};
         const Real sphereField[8]{-0.875, 0.125, -0.875, 0.125, -0.875, 0.125, -0.875, 0.125};
-        if (!findLevelSetCell(corners, nodeOffset, inside, origin, counts, 1, 1) ||
-            !detectLevelSetNodeContact(point, normal, overlap, inside, Quaternion::identity(), nodeOffset, leftCell, 1) ||
+        if (!findSdfInterpolationCell(sdfCornerNodeIndices,
+                                      nearestSdfGridNodeOffset,
+                                      inside,
+                                      sdfGridOrigin,
+                                      sdfGridNodeCountsPerAxis,
+                                      1,
+                                      1) ||
+            !detectLevelSetNodeContact(point,
+                                       normal,
+                                       overlap,
+                                       inside,
+                                       Quaternion::identity(),
+                                       nearestSdfGridNodeOffset,
+                                       leftSdfCellDistances,
+                                       1) ||
             overlap != k_tiny || normal != Vec3::unitX() ||
-            detectLevelSetNodeContact(point, normal, overlap, inside, Quaternion::identity(), nodeOffset, reversed, 1) ||
-            !detectSphereLevelSetContact(point, normal, overlap, inside, Quaternion::identity(), nodeOffset,
-                                         sphereField, 1, 0.125) ||
+            detectLevelSetNodeContact(
+                point, normal, overlap, inside, Quaternion::identity(), nearestSdfGridNodeOffset, reversed, 1) ||
+            !detectSphereLevelSetContact(point,
+                                         normal,
+                                         overlap,
+                                         inside,
+                                         Quaternion::identity(),
+                                         nearestSdfGridNodeOffset,
+                                         sphereField,
+                                         1,
+                                         0.125) ||
             overlap != k_tiny || normal != Vec3::unitX())
         {
             return __LINE__;
@@ -362,24 +499,46 @@ namespace fundem::test
         for (int step = -1; step <= 1; ++step)
         {
             const Vec3 center{0.1 + step * k_step, 0, 0};
-            if (!findLevelSetCell(corners, nodeOffset, center, origin, counts, 1, 1) ||
-                nodeOffset.x != center.x ||
-                detectSphereLevelSetContact(point, normal, overlap, center, Quaternion::identity(), nodeOffset,
-                                            axial, 1, 0.1) != (step <= 0) ||
+            if (!findSdfInterpolationCell(sdfCornerNodeIndices,
+                                          nearestSdfGridNodeOffset,
+                                          center,
+                                          sdfGridOrigin,
+                                          sdfGridNodeCountsPerAxis,
+                                          1,
+                                          1) ||
+                nearestSdfGridNodeOffset.x != center.x ||
+                detectSphereLevelSetContact(
+                    point, normal, overlap, center, Quaternion::identity(), nearestSdfGridNodeOffset, axial, 1, 0.1) !=
+                    (step <= 0) ||
                 overlap != (step < 0 ? k_step : 0))
             {
                 return __LINE__;
             }
         }
         // In cell 256, rounding the full grid coordinate before subtracting 256 would lose this tangency.
-        constexpr Real k_spacing = 1 + 0x1p-32;
-        constexpr Real k_facePosition = 256 * k_spacing; // Scaling by a power of two is exact.
+        constexpr Real k_sdfGridSpacing = 1 + 0x1p-32;
+        constexpr Real k_facePosition = 256 * k_sdfGridSpacing; // Scaling by a power of two is exact.
         const Vec3 sphereCenter{k_facePosition + 0.2, 0, 0};
         // The field increases by one metre across the cell. Its value follows from the distance to the face.
-        const Real sphereRadius = (sphereCenter.x - k_facePosition) / k_spacing;
-        if (!findLevelSetCell(corners, nodeOffset, sphereCenter, {}, counts, k_spacing, 1 / k_spacing) ||
-            corners[0] != 256 || !detectSphereLevelSetContact(point, normal, overlap, sphereCenter, Quaternion::identity(),
-                nodeOffset, axial, 1 / k_spacing, sphereRadius) || overlap != 0)
+        const Real sphereRadius = (sphereCenter.x - k_facePosition) / k_sdfGridSpacing;
+        if (!findSdfInterpolationCell(sdfCornerNodeIndices,
+                                      nearestSdfGridNodeOffset,
+                                      sphereCenter,
+                                      {},
+                                      sdfGridNodeCountsPerAxis,
+                                      k_sdfGridSpacing,
+                                      1 / k_sdfGridSpacing) ||
+            sdfCornerNodeIndices[0] != 256 ||
+            !detectSphereLevelSetContact(point,
+                                         normal,
+                                         overlap,
+                                         sphereCenter,
+                                         Quaternion::identity(),
+                                         nearestSdfGridNodeOffset,
+                                         axial,
+                                         1 / k_sdfGridSpacing,
+                                         sphereRadius) ||
+            overlap != 0)
         {
             return __LINE__;
         }
@@ -400,22 +559,22 @@ namespace fundem::test
         return 0;
     }
 
-    inline void addDetectionGrids(GeometryStorage& storage)
+    inline void addDetectionSdfGrids(GeometryStorage& storage)
     {
         GeometryInput geometry;
         geometry.setGrid({}, {2, 2, 2}, 1);
-        geometry.setSignedDistances(std::vector<SignedDistance>(8));
+        geometry.setSignedDistances(std::vector<Real>(8));
         storage.add(geometry);
 
         geometry.setGrid({2, -3, 5}, {3, 2, 2}, 0.5);
-        std::vector<SignedDistance> samples(12);
+        std::vector<Real> samples(12);
         for (int z = 0; z < 2; ++z)
         {
             for (int y = 0; y < 2; ++y)
             {
                 for (int x = 0; x < 3; ++x)
                 {
-                    samples[x + 3 * (y + 2 * z)].setValue(x * y * z + x + 2 * y + 3 * z - 5);
+                    samples[x + 3 * (y + 2 * z)] = x * y * z + x + 2 * y + 3 * z - 5;
                 }
             }
         }
@@ -424,18 +583,24 @@ namespace fundem::test
     }
 
     FUNDEM_MATH_HD inline int checkTrilinearContact(
-        const Vec3& nodeOffset,
-        const Real (&distances)[8],
-        Real inverseSpacing)
+        const Vec3& nearestSdfGridNodeOffset,
+        const Real (&sdfCornerSignedDistances)[8],
+        Real inverseSdfGridSpacing)
     {
         // At grid coordinates (1.25, 0.5, 0.25) the value and physical gradient follow from the polynomial above.
         const Vec3 query{2.625, -2.75, 5.125};
         const Vec3 expectedNormal = normalizedOrZero({2.25, 4.625, 7.25});
         Vec3 point, normal;
         Real overlap;
-        if (nodeOffset != Vec3{0.25, 0.5, 0.25} ||
-            !detectLevelSetNodeContact(point, normal, overlap, query, Quaternion::identity(), nodeOffset, distances,
-                                       inverseSpacing) ||
+        if (nearestSdfGridNodeOffset != Vec3{0.25, 0.5, 0.25} ||
+            !detectLevelSetNodeContact(point,
+                                       normal,
+                                       overlap,
+                                       query,
+                                       Quaternion::identity(),
+                                       nearestSdfGridNodeOffset,
+                                       sdfCornerSignedDistances,
+                                       inverseSdfGridSpacing) ||
             !isNearlyEqual(overlap, 1.84375) || !isNearlyEqual(normal, expectedNormal) ||
             !isNearlyEqual(point, query + (0.5 * 1.84375) * expectedNormal))
         {
@@ -445,7 +610,7 @@ namespace fundem::test
         const Vec3 sphereCenter{2.875, -2.625, 5.375};
         const Vec3 upperNormal = normalizedOrZero({3.125, 6.625, 8.625});
         if (!detectSphereLevelSetContact(point, normal, overlap, sphereCenter, Quaternion::identity(),
-                                         {-0.25, -0.25, -0.25}, distances, inverseSpacing, 2) ||
+                                         {-0.25, -0.25, -0.25}, sdfCornerSignedDistances, inverseSdfGridSpacing, 2) ||
             overlap != 0.515625 || !isNearlyEqual(normal, upperNormal))
         {
             return __LINE__;

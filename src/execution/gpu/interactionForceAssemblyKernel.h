@@ -18,9 +18,9 @@ namespace fundem
     void launchClearParticleLoads(SphereStorage& spheres, cudaStream_t stream);
 
     /// Clears accumulated world force and torque on every level-set particle.
-    /// @param[in,out] levelSets Particle table whose accumulated loads are reset.
+    /// @param[in,out] levelSetParticles Particle table whose accumulated loads are reset.
     /// @param stream Stream receiving the clear kernel.
-    void launchClearParticleLoads(LevelSetParticleStorage& levelSets, cudaStream_t stream);
+    void launchClearParticleLoads(LevelSetParticleStorage& levelSetParticles, cudaStream_t stream);
 
     /// Updates sphere-sphere contact and bond responses and adds their new loads to both endpoints.
     /// Pass the active contact count returned by the current sphere-sphere detection.
@@ -61,14 +61,14 @@ namespace fundem
     /// Updates mixed contact and bond responses and applies their loads with the sphere as master.
     /// Pass the active contact count returned by the current sphere-level-set detection.
     /// @param[in,out] spheres Sphere poses and velocities supply the response and their loads accumulate this step.
-    /// @param[in,out] levelSets Level-set particle states and their accumulated force and torque.
+    /// @param[in,out] levelSetParticles Level-set particle states and their accumulated force and torque.
     /// @param[in,out] interactions Current contact and bond responses, including their histories.
     /// @param activeContactCount Current active prefix of the device contact table.
     /// @param timeStep Integration interval [s].
     /// @param stream Stream receiving assembly kernels. The call enqueues device work.
     void launchAssembleInteractionForces(
         SphereStorage& spheres,
-        LevelSetParticleStorage& levelSets,
+        LevelSetParticleStorage& levelSetParticles,
         SphereRelatedInteractionStorage& interactions,
         const ParticleMaterialStorage& particleMaterials,
         const LinearContactMaterialStorage& contactMaterials,
@@ -84,7 +84,7 @@ namespace fundem
     /// @param stream Stream receiving the contact and bond kernels.
     void launchAssembleInteractionForces(
         SphereStorage& spheres,
-        LevelSetParticleStorage& levelSets,
+        LevelSetParticleStorage& levelSetParticles,
         SphereRelatedInteractionStorage& interactions,
         const ParticleMaterialStorage& particleMaterials,
         const LinearContactMaterialStorage& contactMaterials,
@@ -98,13 +98,13 @@ namespace fundem
 
     /// Updates nodal contact and level-set bond responses and adds their new loads to both particles.
     /// Pass the active nodal contact count returned by the current level-set detection.
-    /// @param[in,out] levelSets Level-set particle states and their accumulated force and torque.
+    /// @param[in,out] levelSetParticles Level-set particle states and their accumulated force and torque.
     /// @param[in,out] interactions Current contact and bond responses, including their histories.
     /// @param activeContactCount Current active prefix of the device contact table.
     /// @param timeStep Integration interval [s].
     /// @param stream Stream receiving assembly kernels. The call enqueues device work.
     void launchAssembleInteractionForces(
-        LevelSetParticleStorage& levelSets,
+        LevelSetParticleStorage& levelSetParticles,
         LevelSetInteractionStorage& interactions,
         const LevelSetContactMaterialStorage& contactMaterials,
         const BondMaterialStorage& bondMaterials,
@@ -118,7 +118,7 @@ namespace fundem
     /// @param periodicAxes Periodic axes in x, y, z order.
     /// @param stream Stream receiving the contact and bond kernels.
     void launchAssembleInteractionForces(
-        LevelSetParticleStorage& levelSets,
+        LevelSetParticleStorage& levelSetParticles,
         LevelSetInteractionStorage& interactions,
         const LevelSetContactMaterialStorage& contactMaterials,
         const BondMaterialStorage& bondMaterials,

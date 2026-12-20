@@ -34,8 +34,9 @@ See [DEMSolver.h](../src/solver/DEMSolver.h) for the full declarations.
 | `setPeriodicAxes(bool periodicX, bool periodicY, bool periodicZ)` | | Enable periodic images per axis. All three axes default to off. |
 | `setGravity(const Vec3& gravity)` | `gravity()` | Set gravity [m/s²]. The default is `(0, 0, −9.81)`. |
 | `setTimeStep(Real timeStep)` | `timeStep()` | Set a positive finite DEM time step [s]. The default is `1e-6` s. |
-| `setSphereSphereVerletSkin(Real skin)` | | Set the sphere-pair candidate skin [m]. The default of zero uses the direct search. A positive skin lets the solver reuse the candidate table and sphere grid until a sphere center has moved half the skin. The skin must satisfy the periodic search reach check. |
-| `setLevelSetParticleVerletSkin(Real particleSkin, Real surfaceNodeSkin)` | | Override the automatic LevelSetParticle Verlet buffers with finite nonnegative particle-pair and surface-node distances [m]. Pass `(0, 0)` to disable both caches. A positive particle buffer with a zero node buffer enables pair caching alone. A positive node buffer requires a positive particle buffer. Explicit values must satisfy the periodic search reach check. |
+| `setSphereSphereVerletSkin(Real particleVerletSkin)` | | Set the sphere-pair candidate skin [m]. The default of zero uses the direct search. Rebuild when the sum of the two largest center displacements of distinct spheres reaches the skin. |
+| `setSphereLevelSetVerletSkin(Real particleVerletSkin)` | | Set the sphere–level-set candidate skin [m]. Zero selects direct search by default. Rebuild when the largest sphere displacement plus the largest level-set center displacement reaches the skin. |
+| `setLevelSetParticleVerletSkin(Real particleVerletSkin, Real surfaceNodeVerletSkin)` | | Override the automatic LevelSetParticle Verlet buffers with finite nonnegative particle-pair and surface-node distances [m]. Pass `(0, 0)` to disable both caches. A positive particle buffer with a zero node buffer enables pair caching alone. A positive node buffer requires a positive particle buffer. Explicit values must satisfy the periodic search reach check. |
 | `addSteps(std::size_t stepCount)` | `stepIndex()`, `totalSteps()`, `time()` | Set the stopping step to the current step plus `stepCount`. A second call recomputes the stopping step from the current step. |
 | `setOutputDirectory(const std::string& directory)` | `outputDirectory()` | Set the fast-start and animation output root. The default is `output/`. |
 | `loadFastStart(const std::filesystem::path& path)` | `stepIndex()`, `time()`, `timeStep()` | With HDF5, restore the saved model, state and time step into a fresh solver. The new run starts at step and time zero. Set execution and output options, then schedule steps with `addSteps()`. |
@@ -44,9 +45,17 @@ See [DEMSolver.h](../src/solver/DEMSolver.h) for the full declarations.
 
 ### Contact search caches
 
-Set the cache controls while configuring the solver. Sphere–sphere caching is
-opt-in. The benchmark uses a 0.5 mm skin for 5 mm spheres.
-[Sphere-pair benchmark](Performance.md#sphere-pair-cache-benchmark)
+Configure the two sphere-related caches independently before initialization.
+Use finite, nonnegative skins. Each enabled periodic axis must accommodate the
+buffered reach of every eligible pair. Start with direct search when choosing a
+skin. A larger skin reduces rebuild frequency but can increase the number of
+candidates checked every step.
+
+For a mixed model, `setSphereLevelSetVerletSkin(0.0005)` adds a 0.5 mm buffer
+to the sphere–level-set search. This caches particle indices only. Rotation
+does not change a shape's bounding sphere. Each candidate still uses the current
+relative position, orientation and signed-distance field. Prescribed translation
+of a fixed wall counts toward the rebuild distance.
 
 When `setLevelSetParticleVerletSkin()` is omitted, the solver sizes both
 level-set buffers at each initialization. The particle buffer is 5% of the
@@ -73,6 +82,13 @@ including after a checkpoint load. Configure the skin for each new solver.
 
 Before a run with periodic boundaries, size each periodic domain axis so
 that the maximum contact-search reach is strictly less than half its length.
+The solver considers distinct particles with at least one mobile body. It
+adds the active buffer to the reach of each eligible pair type. For two
+spheres of radii 0.10 m and 0.20 m in a 0.70 m period, a 0.01 m skin gives
+0.31 m and passes. A 0.06 m skin gives 0.36 m and fails.
+A level-set target contributes its conservative search radius. When both
+particles are level sets, the master contributes its surface-node radius
+and the larger of the two active buffers applies.
 For models containing spheres and level-set geometry, build the signed-distance
 grid with enough padding to satisfy the [sphere-query boundary requirement](#level-set-geometry).
 [Contact search](design/Solver-Workflow.md#contact-detection)
@@ -104,7 +120,9 @@ particle, contact-law, and bond setters.
 For ongoing prescribed motion, override `applyPrescribedMotionCpu(...)`.
 For persistent force or torque, override `applyExternalLoadsCpu(...)`. The
 solver calls the corresponding GPU or Hybrid callbacks on those backends.
-These hooks are part of run-time load and motion evaluation.
+These hooks are part of run-time load and motion evaluation. In the CPU
+load callback, `sphereStates[i].force_` refers to the force on sphere `i`.
+Use `sphereStates[i].force_.x` to access its x component.
 [Callback declarations](../src/solver/DEMSolver.h) · [Solver workflow](design/Solver-Workflow.md#solver-framework)
 
 ## Materials
@@ -252,19 +270,19 @@ Build or populate a `fundem::GeometryInput` before calling `add(const GeometryIn
 
 ### Building a shape
 
-`fundem::myLevelsetGeometry` derives from `GeometryInput` and provides the grid builder. Built-in shapes and generators are in `fundem::levelset`. Distances, coordinates and dimensions use metres. [Shape declarations](../src/geometry/types/myLevelsetGeometry.h)
+`fundem::myLevelsetGeometry` derives from `GeometryInput` and provides the signed-distance grid builder. Built-in shapes and generators are in `fundem::levelset`. Distances, coordinates and dimensions use metres. [Shape declarations](../src/geometry/types/myLevelsetGeometry.h)
 
 | Method | Behavior |
 | --- | --- |
 | `buildLevelsetGrid(int intervalCountOnLongestAxis)` | Derives grid spacing from the longest sampling extent divided by a positive interval count. Uses the shape's default mode and at least two padding nodes per side. |
 | `buildLevelsetGrid(int intervalCountOnLongestAxis, bool isFixed)` | Same resolution and padding, with explicit fixed or movable mode. |
-| `buildLevelsetGrid(Real gridSpacing, int paddingNodeCountPerSide = 2)` | Uses a finite positive spacing and nonnegative padding, in the shape's default mode. |
-| `buildLevelsetGrid(Real gridSpacing, int paddingNodeCountPerSide, bool isFixed)` | Uses explicit spacing, padding and mode. |
+| `buildLevelsetGrid(Real sdfGridSpacing, int paddingNodeCountPerSide = 2)` | Uses a finite positive spacing and nonnegative padding, in the shape's default mode. |
+| `buildLevelsetGrid(Real sdfGridSpacing, int paddingNodeCountPerSide, bool isFixed)` | Uses explicit spacing, padding and mode. |
 | `centroidOffset() const` | Returns the built origin in source coordinates. A fixed build returns zero. |
 
 The builder samples the signed-distance field and surface. Fixed mode preserves the source frame and sets volume and unit-density inertia to zero. Movable mode integrates those properties and shifts the grid origin and surface nodes into the centroidal frame. The particle's `setPosition` then locates that centroid in world coordinates. To retain the original placement of an imported movable shape, include the rotated `centroidOffset()` in the particle position. A successful shape or surface-resolution change clears the generated samples, so call `buildLevelsetGrid` again before a new registration. [Grid and mass integration](../src/geometry/types/myLevelsetGeometry.cpp)
 
-`myLevelsetGeometry` can also be subclassed. Implement `samplingBounds(Vec3& minimumSamplingPosition, Vec3& maximumSamplingPosition) const`, `evaluateSignedDistance(const Vec3& position) const`, and `sampleSurface(std::vector<Vec3>& positions, std::vector<SurfaceTriangle>& triangles, Real gridSpacing) const`. The bounds must be finite and have positive extent on each axis. The distance query receives source-frame positions and may run concurrently. `sampleSurface` fills initially empty vectors with source-frame positions and local triangle indices. Override `isFixedByDefault() const noexcept` to change the default build mode. Call `clearBuiltGeometry()` after changing the source parameters. [Custom builder interface](../src/geometry/types/myLevelsetGeometry.h)
+`myLevelsetGeometry` can also be subclassed. Implement `samplingBounds(Vec3& minimumSamplingPosition, Vec3& maximumSamplingPosition) const`, `evaluateSignedDistance(const Vec3& position) const`, and `sampleSurface(std::vector<Vec3>& positions, std::vector<SurfaceTriangle>& triangles, Real sdfGridSpacing) const`. The bounds must be finite and have positive extent on each axis. The distance query receives source-frame positions and may run concurrently. `sampleSurface` fills initially empty vectors with source-frame positions and local triangle indices. Override `isFixedByDefault() const noexcept` to change the default build mode. Call `clearBuiltGeometry()` after changing the source parameters. [Custom builder interface](../src/geometry/types/myLevelsetGeometry.h)
 
 ### Shape constructors and parameters
 
@@ -323,8 +341,8 @@ Use `GeometryInput` directly when a grid and surface samples are already availab
 
 | Setter | Getter | Input |
 | --- | --- | --- |
-| `setGrid(const Vec3& gridOrigin, const FixedArray<int, 3>& gridNodeCountsPerAxis, Real gridSpacing)` | `gridOrigin()`, `gridNodeCountsPerAxis()`, `gridSpacing()` | Local position of the first node [m], node counts in X/Y/Z order, and a single positive uniform spacing [m]. Each axis requires at least two nodes. |
-| `setSignedDistances(std::vector<SignedDistance> signedDistances)` | `signedDistances()` | One finite value [m] per grid node, negative in the solid, zero on the surface and positive outside. |
+| `setGrid(const Vec3& sdfGridOrigin, const FixedArray<int, 3>& sdfGridNodeCountsPerAxis, Real sdfGridSpacing)` | `gridOrigin()`, `gridNodeCountsPerAxis()`, `gridSpacing()` | Local position of the first node [m], node counts in X/Y/Z order, and a single positive uniform spacing [m]. Each axis requires at least two nodes. |
+| `setSignedDistances(std::vector<Real> signedDistances)` | `signedDistances()` | One finite value [m] per grid node, negative in the solid, zero on the surface and positive outside. |
 | `setSurfaceNodes(std::vector<SurfaceNode> surfaceNodes)` | `surfaceNodes()` | Local positions on the surface with positive area weights. LS-LS contact sampling uses these nodes, so a grid-only shape has no nodes to supply as the sampled side of a contact. |
 | `setSurfaceTriangles(std::vector<SurfaceTriangle> surfaceTriangles)` | `surfaceTriangles()` | Zero-based indices into this geometry's surface-node vector. Use outward winding for a closed surface mesh. |
 | `setVolume(Real volume)` | `volume()` | Solid volume [m^3]. Use zero with zero inertia for an infinite-mass geometry. |
@@ -332,9 +350,10 @@ Use `GeometryInput` directly when a grid and surface samples are already availab
 
 For counts `(nx, ny, nz)`, write exactly `nx * ny * nz` values. At local grid index `(ix, iy, iz)` the position is the grid origin plus `(ix, iy, iz)` scaled by the spacing, and the flat index is `ix + nx * (iy + ny * iz)`. All grid metadata and samples must be finite, and the spacing must have a finite reciprocal. Use one local frame for the grid and the surface. For movable geometry supply the grid and surface positions relative to the centroid. Binding the particle computes `mass = density * volume` and `inertiaTensor = density * unitDensityInertiaTensor` from the registered particle material. [Grid validation and ordering](../src/geometry/storage/GeometryStorage.cpp) · [Mass assignment](../src/particle/types/LevelSetParticle.cpp)
 
+Store distances directly in metres, for example `samples[i] = distance;`. `GeometryStorage::add()` rejects non-finite samples. `signedDistance(geometryIndex, localIndex)` returns a read-only `Real` reference.
+
 | Record | Setters and getters | Requirements |
 | --- | --- | --- |
-| `SignedDistance` | `setValue(Real value)`, `value() const` | `isValid()` checks for a finite scalar. [SignedDistance](../src/geometry/types/SignedDistance.h) |
 | `SurfaceNode` | `setLocalPosition(const Vec3& localPosition)`, `localPosition() const`, `setArea(Real area)`, `area() const` | `isValid()` requires a finite position [m] and finite positive represented area [m^2]. For a triangular mesh, the built-in generators assign one third of each triangle's area to each incident node. The record has no normal field. Contact normals are derived from the local signed-distance field. [SurfaceNode](../src/geometry/types/SurfaceNode.h) · [Contact geometry](../src/execution/sharedCore/contactDetection.h) |
 | `SurfaceTriangle` | `setNodeIndices(const NodeIndices& nodeIndices)`, `nodeIndices() const`, with `NodeIndices = int[3]` | `isValid()` requires three distinct nonnegative indices. Geometry registration also checks that each index is within this shape's node vector. [SurfaceTriangle](../src/geometry/types/SurfaceTriangle.h) |
 
@@ -492,11 +511,11 @@ The object exposes five `OutputFields<Row>` selections as public members.
 
 | Member | Stored records |
 | --- | --- |
-| `spheres` | `Sphere` |
-| `levelSetParticles` | `LevelSetParticle` |
-| `sphereRelatedContacts` | `SphereRelatedContact` in sphere–sphere and sphere–level-set batches |
-| `levelSetContacts` | `LevelSetContact` in level-set–level-set batches |
-| `bonds` | `Bond` in each bond batch |
+| `spheres_` | `Sphere` |
+| `levelSetParticles_` | `LevelSetParticle` |
+| `sphereRelatedContacts_` | `SphereRelatedContact` in sphere–sphere and sphere–level-set batches |
+| `levelSetContacts_` | `LevelSetContact` in level-set–level-set batches |
+| `bonds_` | `Bond` in each bond batch |
 
 Each selection has `add<Field>(std::string name)` for a stored member exposed
 as a field tag, `empty() const` to check the selection, and
@@ -506,7 +525,7 @@ field readers. Use a single HDF5 dataset name unique in the group. Check
 
 ~~~cpp
 fundem::AnimationOutputFields fields;
-fields.spheres.add<fundem::PointMass::InverseMassField>("inverse_mass");
+fields.spheres_.add<fundem::PointMass::InverseMassField>("inverse_mass");
 setAnimationOutputFields(fields);
 ~~~
 

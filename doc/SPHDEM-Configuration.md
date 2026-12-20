@@ -40,13 +40,13 @@ fields directly. [SPHTypes.h](../sph/SPHTypes.h)
 
 | Type | Fields | Constraints and units |
 | --- | --- | --- |
-| `FluidConfig` | `domainMinimum`, `domainMaximum` | Finite increasing bounds for the SPH domain [m]. |
-| `FluidConfig` | `defaultProperties`, `referenceVelocity`, `kernelCorrection` | Common fluid properties, nonnegative reference advection speed [m/s], and `KernelCorrection::None` (default) or `KernelCorrection::Linear`. |
-| `FluidProperties` | `spacing`, `smoothingLength`, `referenceDensity`, `soundSpeed`, `dynamicViscosity` | Positive spacing and smoothing length [m], positive reference density [kg/m³], positive sound speed [m/s], and nonnegative dynamic viscosity [Pa·s]. |
-| `FluidProperties` | `surfaceTension` | Finite, nonnegative coefficient [N/m], shared by all blocks and jets. Defaults to zero. |
-| `FluidParticleInput` | `position`, `velocity`, `mass`, `density`, `properties` | World position [m] inside the SPH domain, velocity [m/s], positive mass [kg] and density [kg/m³]. An empty optional `properties` uses `defaultProperties`. All fluid particles must resolve to the same six properties in the current backend. |
+| `FluidConfig` | `domainMinimum_`, `domainMaximum_` | Finite increasing bounds for the SPH domain [m]. |
+| `FluidConfig` | `defaultProperties_`, `referenceVelocity_`, `kernelCorrection_` | Common fluid properties, nonnegative reference advection speed [m/s], and `KernelCorrection::None` (default) or `KernelCorrection::Linear`. |
+| `FluidProperties` | `spacing_`, `smoothingLength_`, `referenceDensity_`, `soundSpeed_`, `dynamicViscosity_` | Positive spacing and smoothing length [m], positive reference density [kg/m³], positive sound speed [m/s], and nonnegative dynamic viscosity [Pa·s]. |
+| `FluidProperties` | `surfaceTension_` | Finite, nonnegative coefficient [N/m], shared by all blocks and jets. Defaults to zero. |
+| `FluidParticleInput` | `position_`, `velocity_`, `mass_`, `density_`, `properties_` | World position [m] inside the SPH domain, velocity [m/s], positive mass [kg] and density [kg/m³]. An empty optional `properties_` uses `defaultProperties_`. All fluid particles must resolve to the same six properties in the current backend. |
 
-Set `properties.surfaceTension = 0.072;` for a liquid with a free-surface
+Set `properties.surfaceTension_ = 0.072;` for a liquid with a free-surface
 tension of 0.072 N/m. Only the single-liquid CPU backend is involved.
 A positive coefficient enables a continuum surface force and limits the
 advection and acoustic steps to `0.6 * sqrt(rho0 * h^3 / (2 * pi * sigma))`.
@@ -60,13 +60,13 @@ An active checkpoint includes the previous capillary force so a restart
 inside an advection window preserves the force balance. See the
 [droplet and jet cases](../validation/sphSurfaceTension/README.md).
 
-Read `result().fluid` by original particle ID. Each `FluidState` contains
-`originalId`, `position` [m], `velocity` [m/s], `density` [kg/m³], and
-`pressure` [Pa]. Read `result().wallLoads` by the owner index from
-`bindLevelSetWall(...)`. Each `WallLoad` contains `force` [N], `torque`
-[N·m] about `torqueCenter` [m], `sampleTime` [s], and `wallMotionTime` [s].
-`SPHCouplingResult` also reports `DEMEndpointTime`, `acceptedTime`, and
-`positionCommitTime` in seconds.
+Read `result().fluid_` by original particle ID. Each `FluidState` contains
+`originalId_`, `position_` [m], `velocity_` [m/s], `density_` [kg/m³], and
+`pressure_` [Pa]. Read `result().wallLoads_` by the owner index from
+`bindLevelSetWall(...)`. Each `WallLoad` contains `force_` [N], `torque_`
+[N·m] about `torqueCenter_` [m], `sampleTime_` [s], and `wallMotionTime_` [s].
+`SPHCouplingResult` also reports `DEMEndpointTime_`, `acceptedTime_`, and
+`positionCommitTime_` in seconds.
 
 ## Add a circular jet
 
@@ -75,12 +75,12 @@ a 10 mm spacing, this example injects 12 layers of 21 particles along +X.
 
 ```cpp
 fundem::FluidJet jet;
-jet.outletCenter = {0, 0, 0};
-jet.direction = {1, 0, 0};
-jet.radius = 0.026;
-jet.speed = 1;
-jet.startTime = 0;
-jet.duration = 0.12;
+jet.outletCenter_ = {0, 0, 0};
+jet.direction_ = {1, 0, 0};
+jet.radius_ = 0.026;
+jet.speed_ = 1;
+jet.startTime_ = 0;
+jet.duration_ = 0.12;
 add(jet);
 ```
 
@@ -91,26 +91,26 @@ a restart. If the tank starts empty, the fluid frame has zero rows until
 the first jet starts. All jets use the same fluid properties as the tank.
 
 For spacing `dx` and smoothing length `h`, the solver clips a square lattice
-to the circular section and injects `floor(speed * duration / dx)` complete
+to the circular section and injects `floor(jet.speed_ * jet.duration_ / dx)` complete
 layers. The supply must cover at least one layer. Each particle has mass
-`referenceDensity * dx³`. The discrete mass flow is the number of section
-points times `referenceDensity * dx² * speed`. A small nozzle may require
+`properties.referenceDensity_ * dx³`. The discrete mass flow is the number of section
+points times `properties.referenceDensity_ * dx² * jet.speed_`. A small nozzle may require
 finer spacing to approximate the circular area.
 
 Leave room upstream for up to `ceil(2*h/dx) + 1` layers and keep the
 inlet clear of walls and other inlets. The first layer starts half a
 spacing behind the outlet. SPHinXsys applies its native `EmitterInflowConditionCK`
 velocity constraint only to particles still in the inlet. FunDEMGamma releases
-layer `j` (starting at zero) at `startTime + (j + 0.5) * dx / speed` on the
+layer `j` (starting at zero) at `jet.startTime_ + (j + 0.5) * dx / jet.speed_` on the
 fluid clock and supplies fresh particles upstream. This keeps the prescribed
 release time independent of the next position update. The buffer counts
 toward the prescribed supply.
 The solver reserves space for the full supply at initialization.
 It does not remove downstream particles. Include the flow path in the SPH domain.
 
-`result().jetCount` includes scheduled sources. Each `FluidState` retains
-its `originalId` and `jetIndex` after sorting. Initial fluid has `jetIndex == -1`.
-Filter out `isJetInlet` rows to count only free particles. Jet frames add
+`result().jetCount_` includes scheduled sources. Each `FluidState` retains
+its `originalId_` and `jetIndex_` after sorting. Initial fluid has `jetIndex_ == -1`.
+Filter out `isJetInlet_` rows to count only free particles. Jet frames add
 `jet_index` and `is_jet_inlet` to the VTKHDF point data. The paired
 `.fstart` files preserve the inlet schedule and active layers.
 
@@ -130,8 +130,8 @@ interval. The solver updates wall geometry and both neighbor lists together
 at the start of an advection window. Wall speed includes the outermost rotating
 sample. With zero reference speed, gravity also limits the initial window.
 
-Read position at `positionCommitTime` and velocity and density at
-`acceptedTime`. The reported pressure uses that same density and the native
+Read position at `positionCommitTime_` and velocity and density at
+`acceptedTime_`. The reported pressure uses that same density and the native
 equation of state. Frame time follows the DEM clock and can be ahead of
 either fluid time. Repeated load timestamps in the CSV indicate a held reaction.
 
@@ -179,7 +179,7 @@ Include `"sph/solver/SPHDEMSolver.h"`, derive your case class from
 In `main()`, construct your case, call `solver.configure()`, then call
 `solver.run()`. `solver.result()` gives the last published fluid state and wall
 reactions. The return value of `bindLevelSetWall(...)` indexes the reaction in
-`result().wallLoads`. The CSV uses the corresponding DEM `level_set_row`.
+`result().wallLoads_`. The CSV uses the corresponding DEM `level_set_row`.
 
 ## View coupled results
 

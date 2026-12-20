@@ -8,7 +8,6 @@
 #include <cstddef>
 #include <limits>
 #include <stdexcept>
-#include <type_traits>
 
 namespace fundem
 {
@@ -65,51 +64,13 @@ namespace fundem
 
     void SphereRelatedInteractionStorage::captureContactHistory(cudaStream_t stream)
     {
-        const auto activeContactCount = static_cast<std::size_t>(contactCountDevice_);
-        const auto currentContactRangeOffsetEnds = contactRanges_.device<NeighborRange::EndOffsetField>();
-        if (activeContactCount > 0 && activeContactCount > contacts_.device().size)
-        {
-            throw std::out_of_range("Scanned contact count exceeds the available device contacts.");
-        }
-        contactHistories_.ensureRowsDevice(activeContactCount, stream);
-        contactHistoryRanges_.ensureRowsDevice(currentContactRangeOffsetEnds.size, stream);
-
-        const auto copyRows = [stream](auto destination, auto source, std::size_t rowCount)
-        {
-            static_assert(std::is_same_v<decltype(destination.data), decltype(source.data)>);
-            const cudaError_t status = cudaMemcpyAsync(destination.data, source.data, rowCount * sizeof(*source.data),
-                                                       cudaMemcpyDeviceToDevice, stream);
-            if (status != cudaSuccess)
-            {
-                throw std::runtime_error(cudaGetErrorString(status));
-            }
-        };
-        if (activeContactCount > 0)
-        {
-            using History = SphereRelatedContactHistory;
-            using Current = SphereRelatedContact;
-            copyRows(contactHistories_.device<History::SlaveParticleIndexField>(),
-                     contacts_.device<Current::SlaveParticleIndexField>(), activeContactCount);
-            copyRows(contactHistories_.device<History::SlidingSpringDeformationField>(),
-                     contacts_.device<Current::SlidingSpringDeformationField>(), activeContactCount);
-            copyRows(contactHistories_.device<History::RollingSpringDeformationField>(),
-                     contacts_.device<Current::RollingSpringDeformationField>(), activeContactCount);
-            copyRows(contactHistories_.device<History::TorsionalSpringDeformationField>(),
-                     contacts_.device<Current::TorsionalSpringDeformationField>(), activeContactCount);
-            copyRows(contactHistories_.device<History::NormalField>(),
-                     contacts_.device<Current::NormalField>(), activeContactCount);
-        }
-        if (currentContactRangeOffsetEnds.size > 0)
-        {
-            copyRows(contactHistoryRanges_.device<ContactHistoryRange::EndOffsetField>(), currentContactRangeOffsetEnds, currentContactRangeOffsetEnds.size);
-            const cudaError_t status = cudaStreamSynchronize(stream);
-            if (status != cudaSuccess)
-            {
-                throw std::runtime_error(cudaGetErrorString(status));
-            }
-        }
-        contactHistories_.resizeRowsDevice(activeContactCount, stream);
-        contactHistoryRanges_.resizeRowsDevice(currentContactRangeOffsetEnds.size, stream);
+        using Current = SphereRelatedContact;
+        contactHistories_.assignRowsFromDevice<
+            Current::SlaveParticleIndexField, Current::SlidingSpringDeformationField,
+            Current::RollingSpringDeformationField, Current::TorsionalSpringDeformationField,
+            Current::NormalField>(contacts_, static_cast<std::size_t>(contactCountDevice_), stream);
+        contactHistoryRanges_.assignRowsFromDevice<NeighborRange::EndOffsetField>(
+            contactRanges_, contactRanges_.device<NeighborRange::EndOffsetField>().size_, stream);
     }
 #endif
 
@@ -196,36 +157,8 @@ namespace fundem
 
     void SphereRelatedInteractionStorage::captureContactHistory()
     {
-        const auto activeContactCount = static_cast<std::size_t>(contactCount());
-        if (activeContactCount > contacts_.size())
-        {
-            throw std::out_of_range("Scanned contact count exceeds the available host contacts.");
-        }
-        const std::size_t ownerCount = contactRanges_.size();
-        contactHistories_.reserveHost(activeContactCount);
-        contactHistoryRanges_.reserveHost(ownerCount);
-        contactHistories_.resizeHost(activeContactCount);
-        contactHistoryRanges_.resizeHost(ownerCount);
-#if defined(_OPENMP)
-        constexpr std::size_t k_parallelHistoryRowCount = 32768;
-#pragma omp parallel if(activeContactCount + ownerCount >= k_parallelHistoryRowCount)
-#endif
-        {
-#if defined(_OPENMP)
-#pragma omp for schedule(static) nowait
-#endif
-            for (std::size_t contactIndex = 0; contactIndex < activeContactCount; ++contactIndex)
-            {
-                contactHistories_.host(contactIndex).capture(contacts_.host(contactIndex));
-            }
-#if defined(_OPENMP)
-#pragma omp for schedule(static) nowait
-#endif
-            for (std::size_t ownerIndex = 0; ownerIndex < ownerCount; ++ownerIndex)
-            {
-                contactHistoryRanges_.host(ownerIndex).setEndOffset(contactRanges_.host(ownerIndex).endOffset());
-            }
-        }
+        detail::launchCaptureContactHistory(
+            contactHistories_, contactHistoryRanges_, contacts_, contactRanges_, contactCount());
     }
 
     int SphereRelatedInteractionStorage::contactCount() const noexcept

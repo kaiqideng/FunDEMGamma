@@ -22,30 +22,69 @@
 
 namespace fundem
 {
-    /// Owns host rows and one GPU array per registered member.
+    namespace detail
+    {
+        /// Selects the whole row for plain values. This trait has no runtime state.
+        /// @tparam t_row Element type stored on the host.
+        template <class t_row, class = void>
+        class StorageLayout
+        {
+        public:
+            using Type = DeviceLayout<t_row>;
+        };
+
+        /// Selects the registered columns of a multi-field record.
+        /// @tparam t_row Record declaring its device layout.
+        template <class t_row>
+        class StorageLayout<t_row, std::void_t<typename t_row::Layout>>
+        {
+        public:
+            using Type = typename t_row::Layout;
+        };
+    } // namespace detail
+
+    /// Owns host rows and one GPU array per registered member or one array of plain values.
     /// The first nonempty upload or device allocation binds the storage to the caller's current GPU.
-    /// Pass the owning device's stream to transfers and device row changes. They complete before return.
+    /// Pass the owning device's stream to transfers. Device-to-device assignment is stream ordered.
     /// Order access from other streams explicitly. Finish all kernels using borrowed views before destruction.
-    /// @tparam t_hostRow Host record whose registered members can be copied to device storage.
+    /// @tparam t_hostRow Record with a Layout or a transferable value such as int, Real or Vec3.
     /// @tparam t_layout DeviceLayout listing the members that have device columns.
-    template <class t_hostRow, class t_layout = typename t_hostRow::Layout>
+    template <class t_hostRow, class t_layout = typename detail::StorageLayout<t_hostRow>::Type>
     class HostDeviceStorage;
 
     /// Implements host rows and device columns for an ordered list of registered fields.
-    /// @tparam t_hostRow Host record owning the members referenced by the field tags.
-    /// @tparam t_fields Unique tags for writable, device-transferable members of the record or its bases.
+    /// @tparam t_hostRow Plain value or record containing the device fields.
+    /// @tparam t_fields Whole-row type for plain storage or unique field tags for a record.
     template <class t_hostRow, class... t_fields>
     class HostDeviceStorage<t_hostRow, DeviceLayout<t_fields...>>
     {
         static_assert(sizeof(DeviceLayout<t_fields...>) > 0, "The field layout must be valid.");
         static_assert(sizeof...(t_fields) > 0, "Register at least one device field.");
-        static_assert((std::is_invocable_v<decltype(t_fields::k_member), t_hostRow&> && ...),
-                      "Each member must belong to the host type or one of its bases.");
+        static constexpr bool k_singleValue = (std::is_same_v<t_fields, t_hostRow> && ...);
+        static_assert(!std::is_same_v<t_hostRow, bool>, "Use unsigned char for addressable flags.");
 
-        /// Gets the declared value type of a field without its access reference.
-        /// @tparam t_field Field tag identifying a host row member.
+        /// Selects either the complete row or one registered member, preserving constness.
+        /// @tparam t_field Row type for a single value, or the field tag for a record member.
+        /// @tparam t_row Mutable or const host row.
+        template <class t_field, class t_row>
+        static decltype(auto) fieldValue(t_row& row) noexcept
+        {
+            if constexpr (k_singleValue)
+            {
+                static_assert(std::is_same_v<t_field, t_hostRow>);
+                return (row);
+            }
+            else
+            {
+                static_assert(std::is_member_object_pointer_v<decltype(t_field::k_member)>);
+                return (row.*t_field::k_member);
+            }
+        }
+
+        /// Value type of a device column, including array-valued members.
+        /// @tparam t_field Whole-row type or registered field tag.
         template <class t_field>
-        using Value = std::remove_reference_t<decltype(std::declval<t_hostRow&>().*t_field::k_member)>;
+        using Value = std::remove_reference_t<decltype(fieldValue<t_field>(std::declval<t_hostRow&>()))>;
 
         // Registered values must have a device-usable representation, including any nested members.
         /// Reports whether a field value has the representation required for device transfers.
@@ -67,7 +106,7 @@ namespace fundem
         public:
             using Element = std::conditional_t<t_readOnly, const Value<t_field>, Value<t_field>>;
 
-            Element* data{};  ///< Null until device memory is allocated.
+            Element* data_{};  ///< Null until device memory is allocated.
         };
 
         /// Tracks the device allocation and availability of one field.
@@ -76,8 +115,8 @@ namespace fundem
         class StoredColumn : public Column<t_field>
         {
         public:
-            std::size_t capacity{};  ///< Number of allocated field elements on the device.
-            bool ready{};  ///< True after the corresponding upload completes.
+            std::size_t capacity_{};  ///< Number of allocated field elements on the device.
+            bool ready_{};  ///< True after the corresponding upload completes.
         };
 #endif
 
@@ -120,15 +159,15 @@ namespace fundem
         class FieldRow
         {
         public:
-            const t_fieldView& view;  ///< Borrowed view supplying the device field pointers.
-            std::size_t objectIndex;  ///< Row shared by all selected fields.
+            const t_fieldView& view_;  ///< Borrowed view supplying the device field pointers.
+            std::size_t objectIndex_;  ///< Row shared by all selected fields.
 
             /// Accesses a selected field at the borrowed row index.
             /// @tparam t_field Field tag included in the borrowed view.
             template <class t_field>
             __device__ decltype(auto) get() const
             {
-                return view.template get<t_field>(objectIndex);
+                return view_.template get<t_field>(objectIndex_);
             }
         };
 
@@ -140,7 +179,7 @@ namespace fundem
         class DeviceFieldView : public Column<t_selectedFields, t_readOnly>...
         {
         public:
-            std::size_t size{};  ///< Number of objects accessible through this view.
+            std::size_t size_{};  ///< Number of objects accessible through this view.
 
             /// Borrows this view at objectIndex. The view must outlive the row.
             __device__ FieldRow<DeviceFieldView> row(std::size_t objectIndex) const &
@@ -155,7 +194,7 @@ namespace fundem
             template <class t_field>
             __host__ __device__ typename Column<t_field, t_readOnly>::Element* fieldData() const noexcept
             {
-                return static_cast<const Column<t_field, t_readOnly>&>(*this).data;
+                return static_cast<const Column<t_field, t_readOnly>&>(*this).data_;
             }
 
             /// Accesses the registered field of the object at objectIndex, which must be less than size.
@@ -180,23 +219,23 @@ namespace fundem
         using DeviceView = FieldView<t_fields...>;
 
         /// Borrowed read-only access to all uploaded device columns.
-        class ConstDeviceView : private DeviceView
+        class ConstRecordView : private DeviceView
         {
         public:
-            using DeviceView::size;
+            using DeviceView::size_;
 
             /// Borrows the uploaded field pointers for read-only access.
-            explicit ConstDeviceView(const DeviceView& fields) noexcept : DeviceView(fields)
+            explicit ConstRecordView(const DeviceView& fields) noexcept : DeviceView(fields)
             {
             }
 
             /// Borrows this view at objectIndex. The view must outlive the row.
-            __device__ FieldRow<ConstDeviceView> row(std::size_t objectIndex) const &
+            __device__ FieldRow<ConstRecordView> row(std::size_t objectIndex) const &
             {
                 return {*this, objectIndex};
             }
             /// Prevents a row from borrowing a temporary read-only view.
-            __device__ FieldRow<ConstDeviceView> row(std::size_t) const && = delete;
+            __device__ FieldRow<ConstRecordView> row(std::size_t) const && = delete;
 
             /// Reads the field at objectIndex, which must be less than size.
             /// @tparam t_field Field tag registered in the complete device layout.
@@ -206,6 +245,9 @@ namespace fundem
                 return DeviceView::template get<t_field>(objectIndex);
             }
         };
+
+        /// Single-value views expose a const data pointer. Record views retain read-only field access.
+        using ConstDeviceView = std::conditional_t<k_singleValue, ConstFieldView<t_fields...>, ConstRecordView>;
 
         // CUDA stream operations
         /// Replaces the device row layout with all current host rows and fields.
@@ -271,17 +313,55 @@ namespace fundem
             {
                 upload(stream);
             }
-            if (device().size >= minimumRows)
+            if (device().size_ >= minimumRows)
             {
                 return;
             }
             idDevice_ = currentStreamDevice(stream);
-            const t_hostRow defaultRow{};
+            const auto defaultRow = initialRow();
             completeOnStream([&]
             {
                 (growColumnDevice<t_fields>(defaultRow, minimumRows, stream), ...);
             }, stream);
             rowCountDevice_ = minimumRows;
+        }
+
+        /// Replaces all device columns from another table's active prefix, ordered on stream.
+        /// Host rows and unused capacity are retained. Consumers on other streams must wait for the copies.
+        /// @tparam t_sourceFields Source tags in the exact order of the destination layout.
+        /// @tparam t_sourceRow A distinct row type containing all source fields.
+        template <class... t_sourceFields, class t_sourceRow>
+        void assignRowsFromDevice(
+            const HostDeviceStorage<t_sourceRow>& source, std::size_t rowCount, cudaStream_t stream)
+        {
+            static_assert(!std::is_same_v<t_hostRow, t_sourceRow>);
+            static_assert(sizeof...(t_sourceFields) == sizeof...(t_fields));
+            if (requiresFullUpload_)
+            {
+                upload(stream);
+            }
+            if (rowCount == 0)
+            {
+                rowCountDevice_ = 0;
+                return;
+            }
+            const auto fields = source.template device<t_sourceFields...>();
+            if (rowCount > fields.size_)
+            {
+                throw std::out_of_range("The active prefix exceeds the available device rows.");
+            }
+            bindUploadDevice(rowCount, stream);
+            // Publish the new length only once every copy is queued. A partial write needs a full upload.
+            requiresFullUpload_ = true;
+            (writeColumnDevice<t_fields>(rowCount, [&](Value<t_fields>* destination)
+            {
+                const Value<t_fields>* sourceData = fields.template fieldData<t_sourceFields>();
+                throwOnCudaError(cudaMemcpyAsync(
+                    destination, sourceData, rowCount * sizeof(Value<t_fields>), cudaMemcpyDeviceToDevice, stream));
+            }, stream), ...);
+            ((std::get<StoredColumn<t_fields>>(columns_).ready_ = true), ...);
+            rowCountDevice_ = rowCount;
+            requiresFullUpload_ = false;
         }
 
         /// Sets the logical device row count, retaining capacity on shrink. Host rows change on download.
@@ -299,7 +379,7 @@ namespace fundem
             const std::size_t previousHostRowCount = size();
             if (rowCount > previousHostRowCount)
             {
-                objects_.resize(rowCount);
+                resizeHostBuffer(rowCount);
             }
             try
             {
@@ -347,6 +427,15 @@ namespace fundem
         {
         }
 
+        /// Uses the same initial value for creation and subsequent host or device growth.
+        /// @param objectCount Number of initial host rows.
+        /// @param initialValue Default for a single-value array, e.g. -1 for unassigned indices.
+        HostDeviceStorage(std::size_t objectCount, const t_hostRow& initialValue)
+            : initialValue_(initialValue), objects_(objectCount, initialValue)
+        {
+            static_assert(k_singleValue, "Only single-value storage accepts an explicit initial value.");
+        }
+
         /// Disallows copying an owner of device allocations.
         HostDeviceStorage(const HostDeviceStorage&) = delete;
         /// Disallows replacing owned allocations by copy assignment.
@@ -377,7 +466,7 @@ namespace fundem
                     cudaFreeAsync(columnData, cudaStreamPerThread);
                 }
             };
-            (releaseColumn(std::get<StoredColumn<t_fields>>(columns_).data), ...);
+            (releaseColumn(std::get<StoredColumn<t_fields>>(columns_).data_), ...);
             cudaStreamSynchronize(cudaStreamPerThread);
             if (previousDeviceId != idDevice_)
             {
@@ -403,7 +492,7 @@ namespace fundem
         template <class t_field>
         Value<t_field>& host(std::size_t objectIndex)
         {
-            return host(objectIndex).*t_field::k_member;
+            return fieldValue<t_field>(host(objectIndex));
         }
 
         /// Accesses a read-only host member directly by its field tag.
@@ -411,7 +500,7 @@ namespace fundem
         template <class t_field>
         const Value<t_field>& host(std::size_t objectIndex) const
         {
-            return host(objectIndex).*t_field::k_member;
+            return fieldValue<t_field>(host(objectIndex));
         }
 
         /// Appends a host object and requires a full upload before further device access.
@@ -458,7 +547,7 @@ namespace fundem
         {
             if (objectCount != objects_.size())
             {
-                objects_.resize(objectCount);
+                resizeHostBuffer(objectCount);
 #if FUNDEMGAMMA_HAS_CUDA
                 requiresFullUpload_ = true;
 #endif
@@ -544,11 +633,44 @@ namespace fundem
         /// Returns a read-only view after the current row layout has been uploaded.
         ConstDeviceView readOnlyDevice() const
         {
-            return ConstDeviceView(fieldViewDevice<false, t_fields...>());
+            if constexpr (k_singleValue)
+            {
+                return fieldViewDevice<true, t_fields...>();
+            }
+            else
+            {
+                return ConstDeviceView(fieldViewDevice<false, t_fields...>());
+            }
         }
 #endif
 
     private:
+        /// Grows plain arrays with their configured value and constructs new records in place.
+        void resizeHostBuffer(std::size_t rowCount)
+        {
+            if constexpr (k_singleValue)
+            {
+                objects_.resize(rowCount, initialValue_);
+            }
+            else
+            {
+                objects_.resize(rowCount);
+            }
+        }
+
+        /// Returns the source row for initializing newly exposed device values.
+        t_hostRow initialRow() const
+        {
+            if constexpr (k_singleValue)
+            {
+                return initialValue_;
+            }
+            else
+            {
+                return t_hostRow{};
+            }
+        }
+
 #if FUNDEMGAMMA_HAS_CUDA
         /// Replaces the full device layout and publishes the new device size only after the upload succeeds.
         /// @param stream Stream that orders the copies and completes them before return.
@@ -582,29 +704,36 @@ namespace fundem
         {
             if (rowCount > 0)
             {
-                ((std::get<StoredColumn<t_selectedFields>>(columns_).ready = false), ...);
+                ((std::get<StoredColumn<t_selectedFields>>(columns_).ready_ = false), ...);
                 completeOnStream([&]
                     {
                         (uploadColumn<t_selectedFields>(rowCount, stream), ...);
                     }, stream);
             }
-            ((std::get<StoredColumn<t_selectedFields>>(columns_).ready = true), ...);
+            ((std::get<StoredColumn<t_selectedFields>>(columns_).ready_ = true), ...);
         }
 
-        /// Packs a strided host member into its contiguous device column.
+        /// Copies contiguous values directly or gathers one strided field from the host records.
         /// @tparam t_field Field tag for the member to copy.
         /// @param stream Stream that orders allocation and copy work. The caller waits before changing host rows.
         template <class t_field>
         void uploadColumn(std::size_t rowCount, cudaStream_t stream)
         {
             constexpr std::size_t k_fieldSizeBytes = sizeof(Value<t_field>);
-            // Adjacent instances of the same member are one host object apart.
-            const auto* firstHostField = std::addressof(objects_.front().*t_field::k_member);
             writeColumnDevice<t_field>(rowCount, [&](Value<t_field>* destination)
             {
-                throwOnCudaError(cudaMemcpy2DAsync(
-                    destination, k_fieldSizeBytes, firstHostField, sizeof(t_hostRow),
-                    k_fieldSizeBytes, rowCount, cudaMemcpyHostToDevice, stream));
+                if constexpr (k_singleValue)
+                {
+                    throwOnCudaError(cudaMemcpyAsync(destination, objects_.data(), rowCount * k_fieldSizeBytes,
+                                                     cudaMemcpyHostToDevice, stream));
+                }
+                else
+                {
+                    const auto* firstHostField = std::addressof(objects_.front().*t_field::k_member);
+                    throwOnCudaError(cudaMemcpy2DAsync(
+                        destination, k_fieldSizeBytes, firstHostField, sizeof(t_hostRow),
+                        k_fieldSizeBytes, rowCount, cudaMemcpyHostToDevice, stream));
+                }
             }, stream);
         }
 
@@ -614,7 +743,7 @@ namespace fundem
         template <class t_field>
         void readColumn(void* hostColumnBuffer, std::size_t firstRow, std::size_t rowCount, cudaStream_t stream) const
         {
-            const auto* deviceFieldValues = std::get<StoredColumn<t_field>>(columns_).data + firstRow;
+            const auto* deviceFieldValues = std::get<StoredColumn<t_field>>(columns_).data_ + firstRow;
             throwOnCudaError(cudaMemcpyAsync(
                 hostColumnBuffer, deviceFieldValues, rowCount * sizeof(Value<t_field>),
                 cudaMemcpyDeviceToHost, stream));
@@ -626,7 +755,7 @@ namespace fundem
         template <class t_field>
         void growColumnDevice(const t_hostRow& defaultRow, std::size_t minimumRows, cudaStream_t stream)
         {
-            const auto* previousData = std::get<StoredColumn<t_field>>(columns_).data;
+            const auto* previousData = std::get<StoredColumn<t_field>>(columns_).data_;
             writeColumnDevice<t_field>(minimumRows, [&](Value<t_field>* destination)
             {
                 if (destination != previousData && rowCountDevice_ > 0)
@@ -635,8 +764,8 @@ namespace fundem
                         destination, previousData, rowCountDevice_ * sizeof(Value<t_field>),
                         cudaMemcpyDeviceToDevice, stream));
                 }
-                fillRowsDevice(
-                    defaultRow.*t_field::k_member, destination + rowCountDevice_, minimumRows - rowCountDevice_, stream);
+                fillRowsDevice(fieldValue<t_field>(defaultRow), destination + rowCountDevice_,
+                               minimumRows - rowCountDevice_, stream);
             }, stream);
         }
 
@@ -682,9 +811,9 @@ namespace fundem
         void writeColumnDevice(std::size_t minimumRows, t_columnWriter writeColumn, cudaStream_t stream)
         {
             auto& column = std::get<StoredColumn<t_field>>(columns_);
-            if (minimumRows <= column.capacity)
+            if (minimumRows <= column.capacity_)
             {
-                writeColumn(column.data);
+                writeColumn(column.data_);
                 return;
             }
 
@@ -695,8 +824,8 @@ namespace fundem
             {
                 throw std::length_error("Device field allocation exceeds the representable byte count.");
             }
-            const std::size_t newCapacity = column.capacity <= k_maxCapacity / 2
-                ? std::max(minimumRows, 2 * column.capacity) : minimumRows;
+            const std::size_t newCapacity = column.capacity_ <= k_maxCapacity / 2
+                ? std::max(minimumRows, 2 * column.capacity_) : minimumRows;
             Value<t_field>* newDeviceData = nullptr;
             throwOnCudaError(cudaMallocAsync(&newDeviceData, newCapacity * k_fieldSizeBytes, stream));
             const auto freeOnStream = [stream](Value<t_field>* data)
@@ -705,12 +834,12 @@ namespace fundem
             };
             std::unique_ptr<Value<t_field>, decltype(freeOnStream)> replacement(newDeviceData, freeOnStream);
             writeColumn(replacement.get());
-            if (column.data != nullptr)
+            if (column.data_ != nullptr)
             {
-                throwOnCudaError(cudaFreeAsync(column.data, stream));
+                throwOnCudaError(cudaFreeAsync(column.data_, stream));
             }
-            column.data = replacement.release();
-            column.capacity = newCapacity;
+            column.data_ = replacement.release();
+            column.capacity_ = newCapacity;
         }
 
         /// Compares registered values, including nested built-in arrays, by element.
@@ -754,7 +883,8 @@ namespace fundem
                     }, stream);
                 for (std::size_t chunkRowIndex = 0; chunkRowIndex < chunkRows; ++chunkRowIndex)
                 {
-                    if (!equalFieldValues(objects_[firstRow + chunkRowIndex].*t_field::k_member, deviceValues[chunkRowIndex]))
+                    const auto& hostValue = fieldValue<t_field>(objects_[firstRow + chunkRowIndex]);
+                    if (!equalFieldValues(hostValue, deviceValues[chunkRowIndex]))
                     {
                         return false;
                     }
@@ -812,7 +942,7 @@ namespace fundem
         template <class... t_selectedFields>
         void requireAvailableColumns() const
         {
-            if (!(std::get<StoredColumn<t_selectedFields>>(columns_).ready && ...))
+            if (!(std::get<StoredColumn<t_selectedFields>>(columns_).ready_ && ...))
             {
                 throw std::logic_error("Upload each requested field before accessing it on the GPU.");
             }
@@ -845,10 +975,17 @@ namespace fundem
         void unpack(const std::byte* packedFieldBytes)
         {
             constexpr std::size_t k_fieldSizeBytes = sizeof(Value<t_field>);
-            for (std::size_t objectIndex = 0; objectIndex < size(); ++objectIndex)
+            if constexpr (k_singleValue)
             {
-                std::memcpy(std::addressof(objects_[objectIndex].*t_field::k_member),
-                            packedFieldBytes + objectIndex * k_fieldSizeBytes, k_fieldSizeBytes);
+                std::memcpy(objects_.data(), packedFieldBytes, size() * k_fieldSizeBytes);
+            }
+            else
+            {
+                for (std::size_t objectIndex = 0; objectIndex < size(); ++objectIndex)
+                {
+                    std::memcpy(std::addressof(objects_[objectIndex].*t_field::k_member),
+                                packedFieldBytes + objectIndex * k_fieldSizeBytes, k_fieldSizeBytes);
+                }
             }
         }
 
@@ -869,12 +1006,14 @@ namespace fundem
             validateSelection<t_selectedFields...>();
             requireAlignedLayout();
             requireAvailableColumns<t_selectedFields...>();
-            return {Column<t_selectedFields, t_readOnly>{std::get<StoredColumn<t_selectedFields>>(columns_).data}...,
+            return {Column<t_selectedFields, t_readOnly>{std::get<StoredColumn<t_selectedFields>>(columns_).data_}...,
                     rowCountDevice_};
         }
 
 #endif
 
+        // A multi-field record can be large. Its defaults are constructed only when needed.
+        std::conditional_t<k_singleValue, t_hostRow, std::tuple<>> initialValue_{};
         std::vector<t_hostRow> objects_{};  ///< Host objects in the same order as each device column.
 #if FUNDEMGAMMA_HAS_CUDA
         std::tuple<StoredColumn<t_fields>...> columns_{};  ///< GPU allocation and upload state for each registered field.

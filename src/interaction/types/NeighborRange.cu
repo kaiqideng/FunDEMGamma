@@ -35,21 +35,21 @@ namespace fundem
     {
         const auto counts = ranges.device<CountField>();
         const auto endOffsets = ranges.device<EndOffsetField>();
-        if (counts.size == 0)
+        if (counts.size_ == 0)
         {
             return;
         }
 
         // The unary call adds zero to normalize even a negative first count to -1.
-        const auto normalizedCounts = thrust::make_transform_iterator(counts.data, AddRangeCounts{});
+        const auto normalizedCounts = thrust::make_transform_iterator(counts.data_, AddRangeCounts{});
         std::size_t workspaceBytes = 0;
         throwOnCudaError(cub::DeviceScan::InclusiveScan(
-            nullptr, workspaceBytes, normalizedCounts, endOffsets.data, AddRangeCounts{}, counts.size, stream));
+            nullptr, workspaceBytes, normalizedCounts, endOffsets.data_, AddRangeCounts{}, counts.size_, stream));
 
         void* workspace = nullptr;
         throwOnCudaError(cudaMallocAsync(&workspace, workspaceBytes, stream));
         const cudaError_t scanStatus = cub::DeviceScan::InclusiveScan(
-            workspace, workspaceBytes, normalizedCounts, endOffsets.data, AddRangeCounts{}, counts.size, stream);
+            workspace, workspaceBytes, normalizedCounts, endOffsets.data_, AddRangeCounts{}, counts.size_, stream);
         const cudaError_t releaseStatus = cudaFreeAsync(workspace, stream);
         throwOnCudaError(scanStatus);
         throwOnCudaError(releaseStatus);
@@ -58,14 +58,14 @@ namespace fundem
     int NeighborRange::downloadTotalCount(const Storage& ranges, cudaStream_t stream)
     {
         const auto offsets = ranges.device<EndOffsetField>();
-        if (offsets.size == 0)
+        if (offsets.size_ == 0)
         {
             return 0;
         }
 
         int totalCount = 0;
         throwOnCudaError(cudaMemcpyAsync(
-            &totalCount, offsets.data + offsets.size - 1, sizeof(totalCount), cudaMemcpyDeviceToHost, stream));
+            &totalCount, offsets.data_ + offsets.size_ - 1, sizeof(totalCount), cudaMemcpyDeviceToHost, stream));
         throwOnCudaError(cudaStreamSynchronize(stream));
         if (totalCount < 0)
         {

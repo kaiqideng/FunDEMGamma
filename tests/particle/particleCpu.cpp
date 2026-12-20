@@ -2,7 +2,6 @@
 #include "data/DeviceLayout.h"
 #include "geometry/storage/GeometryStorage.h"
 #include "geometry/types/GeometryInput.h"
-#include "geometry/types/SignedDistance.h"
 #include "material/storage/ParticleMaterialStorage.h"
 #include "math/Constants.h"
 #include "math/Mat3.h"
@@ -111,7 +110,7 @@ namespace
         GeometryStorage geometries;
         GeometryInput geometryInput;
         geometryInput.setGrid({}, {2, 3, 4}, 0.25);
-        geometryInput.setSignedDistances(std::vector<SignedDistance>(24));
+        geometryInput.setSignedDistances(std::vector<Real>(24));
         const int fixedIndex = geometries.add(geometryInput);
         const Mat3 unitDensityInertiaTensor{4, 1, 0, 1, 5, 0, 0, 0, 6};
         geometryInput.setVolume(0.25);

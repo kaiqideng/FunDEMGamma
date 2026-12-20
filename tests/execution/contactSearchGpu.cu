@@ -9,7 +9,9 @@
 #include "execution/sharedCore/contactDetection.h"
 #include "geometry/storage/GeometryStorage.h"
 #include "interaction/storage/LevelSetInteractionStorage.h"
+#include "interaction/storage/LevelSetParticleSurfaceNodeNeighborStorage.h"
 #include "interaction/storage/SphereRelatedInteractionStorage.h"
+#include "interaction/storage/SphereRelatedVerletStorage.h"
 #include "spatialGrid/storage/SpatialGridStorage.h"
 
 #include <algorithm>
@@ -29,6 +31,34 @@ namespace
         if (!condition)
         {
             throw std::runtime_error(message);
+        }
+    }
+
+    /// Checks the actual sphere and surface-node cache defaults as device rows grow.
+    void checkNeighborCacheDefaults(cudaStream_t stream)
+    {
+        SphereRelatedVerletStorage sphereNeighbors;
+        sphereNeighbors.reset(1, 1);
+        LevelSetParticleSurfaceNodeNeighborStorage nodeNeighbors;
+        for (auto* indices : {&sphereNeighbors.slaveParticleIndices(), &nodeNeighbors.activeGlobalSurfaceNodeIndices(),
+                              &nodeNeighbors.particleNeighborRowIndices()})
+        {
+            indices->add(7);
+            indices->upload(stream);
+            indices->resizeRowsDevice(2, stream);
+            indices->download(stream);
+            require(indices->host(0) == 7 && indices->host(1) == -1, "GPU neighbor index growth");
+        }
+        const Vec3 referencePosition{1, 2, 3};
+        for (auto* positions :
+             {&sphereNeighbors.masterReferencePositions(), &sphereNeighbors.slaveReferencePositions()})
+        {
+            positions->host(0) = referencePosition;
+            positions->upload(stream);
+            positions->resizeRowsDevice(2, stream);
+            positions->download(stream);
+            require(positions->host(0) == referencePosition && positions->host(1) == Vec3{},
+                    "GPU neighbor reference position growth");
         }
     }
 
@@ -64,8 +94,8 @@ namespace
         }
         spheres.host(0).setPosition(separation - radialCompression * normal);
         spheres.host(0).setVelocity(-normal);
-        SpatialGridStorage grid;
-        grid.build(spheres, {-1, -1, -1}, {1, 1, 1});
+        SpatialGridStorage sphereSpatialGrid;
+        sphereSpatialGrid.build(spheres, {-1, -1, -1}, {1, 1, 1});
         SphereRelatedInteractionStorage batch;
         BondMaterialStorage bondMaterials;
         if (useDevice)
@@ -75,9 +105,9 @@ namespace
             contactMaterials.upload(stream);
             batch.build(spheres);
             batch.upload(stream);
-            grid.upload(stream);
-            launchUpdateParticleGridCellMapping(grid, spheres, stream);
-            const int count = launchSearchSphereSphereContacts(batch, spheres, grid, stream);
+            sphereSpatialGrid.upload(stream);
+            launchUpdateParticleGridCellMapping(sphereSpatialGrid, spheres, stream);
+            const int count = launchSearchSphereSphereContacts(batch, spheres, sphereSpatialGrid, stream);
             require(count == expectedCount, "GPU contact count near tangency");
             if (count == 0)
             {
@@ -90,8 +120,8 @@ namespace
         else
         {
             batch.build(spheres);
-            launchUpdateParticleGridCellMapping(grid, spheres);
-            const int count = launchSearchSphereSphereContacts(batch, spheres, grid);
+            launchUpdateParticleGridCellMapping(sphereSpatialGrid, spheres);
+            const int count = launchSearchSphereSphereContacts(batch, spheres, sphereSpatialGrid);
             require(count == expectedCount, "CPU contact count near tangency");
             if (count == 0)
             {
@@ -117,7 +147,7 @@ namespace
         }
     }
 
-    void checkCellBoundary(Real masterX, Real slaveX, cudaStream_t stream)
+    void checkSpatialCellBoundary(Real masterX, Real slaveX, cudaStream_t stream)
     {
         constexpr Real k_radius = 0.1;
         const Vec3 masterPosition{masterX, 0.5, 0.5};
@@ -130,23 +160,25 @@ namespace
         setSphere(spheres, masterPosition, 0, k_radius, 1);
         setSphere(spheres, slavePosition, 1, k_radius, 1);
         spheres.upload(stream);
-        SpatialGridStorage grid;
+        SpatialGridStorage sphereSpatialGrid;
         constexpr Real k_lowerX = -0.5;
-        grid.build(spheres, {k_lowerX, 0, 0}, {0.5, 1, 1});
-        const Real inverseCellSize = grid.gridLevel(0).inverseCellSize.x;
+        sphereSpatialGrid.build(spheres, {k_lowerX, 0, 0}, {0.5, 1, 1});
+        const Real inverseSpatialCellSize = sphereSpatialGrid.gridLevel(0).inverseCellSize_.x;
         const Real reach = 2 * k_radius;
         const Real searchBound = (masterX - k_lowerX) + (slaveX > masterX ? reach : -reach);
         // Without outward rounding the tangent slave falls one cell outside the search interval.
-        const int boundCell = static_cast<int>(searchBound * inverseCellSize);
-        const int slaveCell = static_cast<int>((slaveX - k_lowerX) * inverseCellSize);
-        require(slaveX > masterX ? boundCell < slaveCell : boundCell > slaveCell,
+        const int searchBoundSpatialCellX = static_cast<int>(searchBound * inverseSpatialCellSize);
+        const int slaveSpatialCellX = static_cast<int>((slaveX - k_lowerX) * inverseSpatialCellSize);
+        require(slaveX > masterX ? searchBoundSpatialCellX < slaveSpatialCellX
+                                 : searchBoundSpatialCellX > slaveSpatialCellX,
                 "tangent fixture must cross the unpadded search bound");
-        grid.upload(stream);
-        launchUpdateParticleGridCellMapping(grid, spheres, stream);
+        sphereSpatialGrid.upload(stream);
+        launchUpdateParticleGridCellMapping(sphereSpatialGrid, spheres, stream);
         SphereRelatedInteractionStorage batch;
         batch.build(spheres);
         batch.upload(stream);
-        require(launchSearchSphereSphereContacts(batch, spheres, grid, stream) == 1, "cell boundary lost touching pair");
+        require(launchSearchSphereSphereContacts(batch, spheres, sphereSpatialGrid, stream) == 1,
+                "cell boundary lost touching pair");
         batch.contacts().download(stream);
         const auto& contact = batch.contacts().host(0);
         require(contact.masterParticleIndex() == 0 && contact.slaveParticleIndex() == 1 &&
@@ -155,11 +187,12 @@ namespace
                 "cell boundary changed touching contact");
     }
 
-    void checkWideGridContacts(const Vec3& upper, int fineCellCountY, int backgroundCount, cudaStream_t stream)
+    void
+    checkWideSpatialGridContacts(const Vec3& upper, int fineSpatialCellCountY, int backgroundCount, cudaStream_t stream)
     {
         // Place a touching pair on opposite sides of an actual grid face, including when the axis is capped.
-        const Real cellWidth = upper.y / fineCellCountY;
-        const Vec3 position{upper.x * 0.5, upper.y - 6 * cellWidth - 0.00035, upper.z - 0.0065};
+        const Real spatialCellWidth = upper.y / fineSpatialCellCountY;
+        const Vec3 position{upper.x * 0.5, upper.y - 6 * spatialCellWidth - 0.00035, upper.z - 0.0065};
         SphereStorage spheres(3 + backgroundCount);
         setSphere(spheres, position, 0, 0.0005, 1);
         setSphere(spheres, position + Vec3{0, 0.0009, 0}, 1, 0.0005, 1);
@@ -169,12 +202,13 @@ namespace
             setSphere(spheres, {position.x, 0.03 * row, 0.04}, row, 0.0005, 1);
         }
 
-        SpatialGridStorage grid;
-        grid.build(spheres, {}, upper);
-        const auto& fineLevel = grid.gridLevel(0);
-        require(fineLevel.cellCountsPerAxis[1] == fineCellCountY, "unexpected fine grid width");
-        const int firstY = clampSpatialGridCoordinate(position.y * fineLevel.inverseCellSize.y, fineCellCountY);
-        const int secondY = clampSpatialGridCoordinate(spheres.host(1).position().y * fineLevel.inverseCellSize.y, fineCellCountY);
+        SpatialGridStorage sphereSpatialGrid;
+        sphereSpatialGrid.build(spheres, {}, upper);
+        const auto& fineLevel = sphereSpatialGrid.gridLevel(0);
+        require(fineLevel.cellCountsPerAxis_[1] == fineSpatialCellCountY, "unexpected fine grid width");
+        const int firstY = clampSpatialGridCoordinate(position.y * fineLevel.inverseCellSize_.y, fineSpatialCellCountY);
+        const int secondY = clampSpatialGridCoordinate(spheres.host(1).position().y * fineLevel.inverseCellSize_.y,
+                                                       fineSpatialCellCountY);
         require(firstY + 1 == secondY, "sphere centers must straddle the fine grid face");
 
         const auto checkPairs = [](const SphereRelatedInteractionStorage& batch, int count)
@@ -190,16 +224,16 @@ namespace
         };
         SphereRelatedInteractionStorage hostBatch;
         hostBatch.build(spheres);
-        launchUpdateParticleGridCellMapping(grid, spheres);
-        checkPairs(hostBatch, launchSearchSphereSphereContacts(hostBatch, spheres, grid));
+        launchUpdateParticleGridCellMapping(sphereSpatialGrid, spheres);
+        checkPairs(hostBatch, launchSearchSphereSphereContacts(hostBatch, spheres, sphereSpatialGrid));
 
         spheres.upload(stream);
-        grid.upload(stream);
-        launchUpdateParticleGridCellMapping(grid, spheres, stream);
+        sphereSpatialGrid.upload(stream);
+        launchUpdateParticleGridCellMapping(sphereSpatialGrid, spheres, stream);
         SphereRelatedInteractionStorage deviceBatch;
         deviceBatch.build(spheres);
         deviceBatch.upload(stream);
-        const int count = launchSearchSphereSphereContacts(deviceBatch, spheres, grid, stream);
+        const int count = launchSearchSphereSphereContacts(deviceBatch, spheres, sphereSpatialGrid, stream);
         deviceBatch.contacts().download(stream);
         checkPairs(deviceBatch, count);
     }
@@ -223,10 +257,10 @@ namespace
         setSphere(spheres, {1.5, 0, 0}, 267, 0.125, 1);
         spheres.upload(stream);
 
-        SpatialGridStorage grid;
+        SpatialGridStorage sphereSpatialGrid;
         const Vec3 lower{-10, -2, -2}, upper{31, 17, 2};
-        grid.build(spheres, lower, upper);
-        grid.upload(stream);
+        sphereSpatialGrid.build(spheres, lower, upper);
+        sphereSpatialGrid.upload(stream);
         SphereRelatedInteractionStorage batch;
         batch.build(spheres);
         batch.upload(stream);
@@ -239,8 +273,8 @@ namespace
                 spheres.host(4).setPosition({0.125, 0, 0});
                 spheres.upload<PointMass::PositionField>(stream);
             }
-            launchUpdateParticleGridCellMapping(grid, spheres, stream);
-            const int count = launchSearchSphereSphereContacts(batch, spheres, grid, stream);
+            launchUpdateParticleGridCellMapping(sphereSpatialGrid, spheres, stream);
+            const int count = launchSearchSphereSphereContacts(batch, spheres, sphereSpatialGrid, stream);
             batch.contactRanges().download(stream);
             batch.contacts().download(stream);
 
@@ -313,7 +347,7 @@ namespace
         }
     }
 
-    void checkSphereHistoryAfterGridReconfiguration(cudaStream_t stream)
+    void checkSphereHistoryAfterSpatialGridReconfiguration(cudaStream_t stream)
     {
         SphereStorage spheres(2);
         setSphere(spheres, {}, 0, 1.5, 1);
@@ -332,12 +366,13 @@ namespace
             spheres.upload(stream);
             batch.build(spheres);
             batch.upload(stream);
-            SpatialGridStorage grid;
-            grid.build(spheres, {-4, -3, -3}, {12, 3, 3});
-            require(grid.gridLevelCount() == step + 1, "expected a change from one grid level to two");
-            grid.upload(stream);
-            launchUpdateParticleGridCellMapping(grid, spheres, stream);
-            require(launchSearchSphereSphereContacts(batch, spheres, grid, stream) == 1, "persistent sphere contact");
+            SpatialGridStorage sphereSpatialGrid;
+            sphereSpatialGrid.build(spheres, {-4, -3, -3}, {12, 3, 3});
+            require(sphereSpatialGrid.gridLevelCount() == step + 1, "expected a change from one grid level to two");
+            sphereSpatialGrid.upload(stream);
+            launchUpdateParticleGridCellMapping(sphereSpatialGrid, spheres, stream);
+            require(launchSearchSphereSphereContacts(batch, spheres, sphereSpatialGrid, stream) == 1,
+                    "persistent sphere contact");
             batch.contacts().download(stream);
             auto& contact = batch.contacts().host(0);
             if (step == 0)
@@ -371,11 +406,7 @@ namespace
     {
         GeometryInput geometry;
         geometry.setGrid({-2, -2, -2}, {5, 5, 5}, 1);
-        std::vector<SignedDistance> samples(125);
-        for (auto& sample : samples)
-        {
-            sample.setValue(5);
-        }
+        std::vector<Real> samples(125, 5);
         geometry.setSignedDistances(samples);
         geometry.setSurfaceNodes({surfaceNode({-0.5, -0.25, 0}, 1), surfaceNode({-0.25, 0.25, 0}, 3)});
         geometries.add(geometry);
@@ -383,7 +414,7 @@ namespace
         // The slave plane phi = x occupies a distinct interval in each packed geometry table.
         for (int index = 0; index < 125; ++index)
         {
-            samples[index].setValue(index % 5 - 2);
+            samples[index] = index % 5 - 2;
         }
         geometry.setSignedDistances(std::move(samples));
         geometry.setSurfaceNodes({surfaceNode({0, 2, 0}, 1)});
@@ -414,14 +445,16 @@ namespace
         setSphere(spheres, {8.25, 0, 0}, 1, 0.5, 0.25);
         setSphere(spheres, {8.25, 0, 0}, 2, 0.5, 0);
         spheres.upload(stream);
-        SpatialGridStorage grid;
-        grid.build(particles, geometries, {-3, -3, -3}, {12, 3, 3});
-        grid.upload(stream);
-        launchUpdateParticleGridCellMapping(grid, particles, stream);
+        SpatialGridStorage levelSetParticleSpatialGrid;
+        levelSetParticleSpatialGrid.build(particles, geometries, {-3, -3, -3}, {12, 3, 3});
+        levelSetParticleSpatialGrid.upload(stream);
+        launchUpdateParticleGridCellMapping(levelSetParticleSpatialGrid, particles, stream);
         SphereRelatedInteractionStorage batch;
         batch.build(spheres);
         batch.upload(stream);
-        require(launchSearchSphereLevelSetContacts(batch, spheres, particles, geometries, grid, stream) == 2, "mixed count");
+        require(launchSearchSphereLevelSetContacts(
+                    batch, spheres, particles, geometries, levelSetParticleSpatialGrid, stream) == 2,
+                "mixed count");
         batch.contacts().download(stream);
         for (int row = 0; row < 2; ++row)
         {
@@ -453,8 +486,8 @@ namespace
         particles.host(1).setVelocity(-Vec3::unitX());
         particles.host<LevelSetParticle::ParticleMaterialIndexField>(0) = 0;
         particles.host<LevelSetParticle::ParticleMaterialIndexField>(1) = 0;
-        SpatialGridStorage grid;
-        grid.build(particles, geometries, {-2, -2, -2}, {2, 2, 2});
+        SpatialGridStorage levelSetParticleSpatialGrid;
+        levelSetParticleSpatialGrid.build(particles, geometries, {-2, -2, -2}, {2, 2, 2});
         LevelSetInteractionStorage batch;
         batch.build(particles, geometries);
         BondMaterialStorage bondMaterials;
@@ -464,9 +497,10 @@ namespace
             particles.upload(stream);
             contactMaterials.upload(stream);
             batch.upload(stream);
-            grid.upload(stream);
-            launchUpdateParticleGridCellMapping(grid, particles, stream);
-            const int count = launchSearchLevelSetLevelSetContacts(batch, particles, geometries, grid, stream);
+            levelSetParticleSpatialGrid.upload(stream);
+            launchUpdateParticleGridCellMapping(levelSetParticleSpatialGrid, particles, stream);
+            const int count =
+                launchSearchLevelSetLevelSetContacts(batch, particles, geometries, levelSetParticleSpatialGrid, stream);
             require(count == 2, "GPU must keep both the penetrating and touching nodes");
             launchAssembleInteractionForces(particles, batch, contactMaterials, bondMaterials, count, 0.01, stream);
             particles.download<PointMass::ForceField>(stream);
@@ -474,8 +508,9 @@ namespace
         }
         else
         {
-            launchUpdateParticleGridCellMapping(grid, particles);
-            const int count = launchSearchLevelSetLevelSetContacts(batch, particles, geometries, grid);
+            launchUpdateParticleGridCellMapping(levelSetParticleSpatialGrid, particles);
+            const int count =
+                launchSearchLevelSetLevelSetContacts(batch, particles, geometries, levelSetParticleSpatialGrid);
             require(count == 2, "CPU must keep both the penetrating and touching nodes");
             launchAssembleInteractionForces(particles, batch, contactMaterials, bondMaterials, 0.01);
         }
@@ -501,9 +536,9 @@ namespace
         setLevelSet(particles, {}, 1, 0, 0.25); // Smaller dynamic body owns the nodes despite the larger row index.
         setLevelSet(particles, {8, 0, 0}, 2, 1, 0);
         particles.upload(stream);
-        SpatialGridStorage grid;
-        grid.build(particles, geometries, {-2, -2, -2}, {10, 2, 2});
-        grid.upload(stream);
+        SpatialGridStorage levelSetParticleSpatialGrid;
+        levelSetParticleSpatialGrid.build(particles, geometries, {-2, -2, -2}, {10, 2, 2});
+        levelSetParticleSpatialGrid.upload(stream);
         LevelSetInteractionStorage batch;
         batch.build(particles, geometries);
         batch.upload(stream);
@@ -519,8 +554,9 @@ namespace
                 particles.host(1).setPosition({6, 0, 0});
             }
             particles.upload<PointMass::PositionField>(stream);
-            launchUpdateParticleGridCellMapping(grid, particles, stream);
-            const int count = launchSearchLevelSetLevelSetContacts(batch, particles, geometries, grid, stream);
+            launchUpdateParticleGridCellMapping(levelSetParticleSpatialGrid, particles, stream);
+            const int count =
+                launchSearchLevelSetLevelSetContacts(batch, particles, geometries, levelSetParticleSpatialGrid, stream);
             require(count == (step == 0 ? 2 : (step == 1 ? 3 : 0)), "LS node contact count");
             batch.particleNeighborRanges().download(stream);
             batch.particleNeighbors().download(stream);
@@ -579,14 +615,16 @@ namespace
         setLevelSet(particles, {-0.25, -0.5, 0}, 0, 1, 1);
         setLevelSet(particles, {}, 1, 1, 1);
         particles.upload(stream);
-        SpatialGridStorage grid;
-        grid.build(particles, geometries, {-3, -3, -3}, {3, 3, 3});
-        grid.upload(stream);
-        launchUpdateParticleGridCellMapping(grid, particles, stream);
+        SpatialGridStorage levelSetParticleSpatialGrid;
+        levelSetParticleSpatialGrid.build(particles, geometries, {-3, -3, -3}, {3, 3, 3});
+        levelSetParticleSpatialGrid.upload(stream);
+        launchUpdateParticleGridCellMapping(levelSetParticleSpatialGrid, particles, stream);
         LevelSetInteractionStorage batch;
         batch.build(particles, geometries);
         batch.upload(stream);
-        require(launchSearchLevelSetLevelSetContacts(batch, particles, geometries, grid, stream) == 1, "equal-radius LS count");
+        require(launchSearchLevelSetLevelSetContacts(
+                    batch, particles, geometries, levelSetParticleSpatialGrid, stream) == 1,
+                "equal-radius LS count");
         batch.contacts().download(stream);
         const auto& contact = batch.contacts().host(0);
         require(contact.masterParticleIndex() == 0 && contact.slaveParticleIndex() == 1 &&
@@ -601,29 +639,33 @@ namespace
         spheres.upload(stream);
         particles.upload(stream);
         geometries.upload(stream);
-        SpatialGridStorage sphereGrid, levelSetGrid;
-        sphereGrid.build(spheres, {}, {1, 1, 1});
-        levelSetGrid.build(particles, geometries, {}, {1, 1, 1});
-        sphereGrid.upload(stream);
-        levelSetGrid.upload(stream);
-        launchUpdateParticleGridCellMapping(sphereGrid, spheres, stream);
-        launchUpdateParticleGridCellMapping(levelSetGrid, particles, stream);
+        SpatialGridStorage sphereSpatialGrid, levelSetParticleSpatialGrid;
+        sphereSpatialGrid.build(spheres, {}, {1, 1, 1});
+        levelSetParticleSpatialGrid.build(particles, geometries, {}, {1, 1, 1});
+        sphereSpatialGrid.upload(stream);
+        levelSetParticleSpatialGrid.upload(stream);
+        launchUpdateParticleGridCellMapping(sphereSpatialGrid, spheres, stream);
+        launchUpdateParticleGridCellMapping(levelSetParticleSpatialGrid, particles, stream);
         SphereRelatedInteractionStorage sphereBatch;
         sphereBatch.build(spheres);
         sphereBatch.upload(stream);
         LevelSetInteractionStorage nodeBatch;
         nodeBatch.build(particles, geometries);
         nodeBatch.upload(stream);
-        require(launchSearchSphereSphereContacts(sphereBatch, spheres, sphereGrid, stream) == 0 &&
-                launchSearchSphereLevelSetContacts(sphereBatch, spheres, particles, geometries, levelSetGrid, stream) == 0 &&
-                launchSearchLevelSetLevelSetContacts(nodeBatch, particles, geometries, levelSetGrid, stream) == 0, "empty batches");
+        require(launchSearchSphereSphereContacts(sphereBatch, spheres, sphereSpatialGrid, stream) == 0 &&
+                    launchSearchSphereLevelSetContacts(
+                        sphereBatch, spheres, particles, geometries, levelSetParticleSpatialGrid, stream) == 0 &&
+                    launchSearchLevelSetLevelSetContacts(
+                        nodeBatch, particles, geometries, levelSetParticleSpatialGrid, stream) == 0,
+                "empty batches");
 
         spheres.resizeHost(1);
         setSphere(spheres, {}, 0, 0.5, 1);
         spheres.upload(stream);
         sphereBatch.build(spheres);
         sphereBatch.upload(stream);
-        require(launchSearchSphereLevelSetContacts(sphereBatch, spheres, particles, geometries, levelSetGrid, stream) == 0,
+        require(launchSearchSphereLevelSetContacts(
+                    sphereBatch, spheres, particles, geometries, levelSetParticleSpatialGrid, stream) == 0,
                 "nonempty sphere batch against empty grid");
         sphereBatch.contactRanges().download(stream);
         require(sphereBatch.contactRanges().host(0).count() == 0 && sphereBatch.contactCount() == 0,
@@ -635,6 +677,7 @@ int main()
 {
     fundem::test::CudaTestStream testStream;
     const auto stream = testStream.get();
+    checkNeighborCacheDefaults(stream);
     checkEmpty(stream);
     for (bool useDevice : {false, true})
     {
@@ -644,14 +687,14 @@ int main()
         checkObliqueTangencyForces(useDevice, 0x1p-53, stream);
         checkObliqueTangencyForces(useDevice, 0.0001, stream);
     }
-    checkWideGridContacts({2, 2, 2}, 2000, 0, stream);
-    checkWideGridContacts({0.001, 128, 128}, 65536, 0, stream);
-    checkWideGridContacts({128, 128, 128}, 65536, 25, stream);
+    checkWideSpatialGridContacts({2, 2, 2}, 2000, 0, stream);
+    checkWideSpatialGridContacts({0.001, 128, 128}, 65536, 0, stream);
+    checkWideSpatialGridContacts({128, 128, 128}, 65536, 25, stream);
     // A touching slave is in the upper and lower neighboring cell respectively.
-    checkCellBoundary(-0.10000000000000007, 0.09999999999999994, stream);
-    checkCellBoundary(0.49999999999999994, 0.29999999999999993, stream);
+    checkSpatialCellBoundary(-0.10000000000000007, 0.09999999999999994, stream);
+    checkSpatialCellBoundary(0.49999999999999994, 0.29999999999999993, stream);
     checkSpheres(stream);
-    checkSphereHistoryAfterGridReconfiguration(stream);
+    checkSphereHistoryAfterSpatialGridReconfiguration(stream);
     fundem::GeometryStorage geometries;
     populateGeometries(geometries);
     geometries.upload(stream);

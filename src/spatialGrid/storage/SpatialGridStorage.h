@@ -1,7 +1,6 @@
 /// @file SpatialGridStorage.h
 #pragma once
 
-#include "data/DeviceLayout.h"
 #include "data/HostDeviceStorage.h"
 #include "math/Constants.h"
 #include "math/FixedArray.h"
@@ -31,15 +30,15 @@ namespace fundem
         class GridLevel
         {
         public:
-            Real maximumParticleDiameter{0};      ///< Largest actual particle diameter in this grid level [m], zero if empty.
-            Real maximumSearchRadius{0};          ///< Largest conservative radius used to find candidates on this grid level [m].
-            Vec3 inverseCellSize{};               ///< Reciprocal cell widths along the world axes [1/m].
-            int cellCountsPerAxis[3]{1, 1, 1};    ///< Number of cells along each axis, one when the domain width is at most the level diameter.
-            int sortedParticleRowBegin{0};        ///< First sorted particle row for this grid level.
-            int sortedParticleRowEnd{0};          ///< One past the last sorted particle row.
-            int cellRowBegin{0};                  ///< First cell row reserved for this grid level.
-            int cellRowEnd{0};                    ///< One past the last active cell row.
-            bool isFixedParticleGridLevel{false}; ///< True for the separate adaptive grid level for fixed particles.
+            Real maximumParticleDiameter_{0};      ///< Largest particle diameter, zero for an empty level [m].
+            Real maximumSearchRadius_{0};          ///< Largest conservative search radius for this level [m].
+            Vec3 inverseCellSize_{};               ///< Reciprocal cell widths along the world axes [1/m].
+            int cellCountsPerAxis_[3]{1, 1, 1};    ///< Cell counts along the three world axes.
+            int sortedParticleRowBegin_{0};        ///< First sorted particle row for this grid level.
+            int sortedParticleRowEnd_{0};          ///< One past the last sorted particle row.
+            int cellRowBegin_{0};                  ///< First cell row reserved for this grid level.
+            int cellRowEnd_{0};                    ///< One past the last active cell row.
+            bool isFixedParticleGridLevel_{false}; ///< True for the separate adaptive grid level for fixed particles.
         };
 
 #if FUNDEMGAMMA_HAS_CUDA
@@ -47,11 +46,11 @@ namespace fundem
         class SpatialGridView
         {
         public:
-            GridCellStorage::ConstDeviceView cells;
-            SortedGridParticleStorage::ConstDeviceView sortedParticles;
-            Vec3 minimumBoundary;
-            GridLevel gridLevels[k_maximumGridLevelCount];
-            int gridLevelCount;
+            GridCellStorage::ConstDeviceView cells_;
+            SortedGridParticleStorage::ConstDeviceView sortedParticles_;
+            Vec3 minimumBoundary_;
+            GridLevel gridLevels_[k_maximumGridLevelCount];
+            int gridLevelCount_;
         };
 
         // CUDA stream operations
@@ -70,7 +69,7 @@ namespace fundem
         /// Returns the effective upper corner after expanding any collapsed axes [m].
         const Vec3& maximumBoundary() const noexcept;
         /// Borrows metadata for one level. Throws std::out_of_range if the level index is missing.
-        const GridLevel& gridLevel(int gridLevelIndex) const;
+        const GridLevel& gridLevel(int spatialGridLevelIndex) const;
 
         /// Initializes grid levels and reserves mapping rows from host sphere radii and domain bounds.
         void build(const SphereStorage& spheres, const Vec3& minimumBoundary, const Vec3& maximumBoundary);
@@ -87,14 +86,14 @@ namespace fundem
         /// Returns the configured particle count across all grid levels.
         std::size_t particleCount() const noexcept;
         /// Returns the configured particle count for the requested grid level.
-        int particleCount(int gridLevelIndex) const;
+        int particleCount(int spatialGridLevelIndex) const;
         /// Returns the total number of active cell rows across all grid levels.
         int cellCount() const noexcept;
         /// Returns the number of active cell rows in the requested grid level.
-        int cellCount(int gridLevelIndex) const;
+        int cellCount(int spatialGridLevelIndex) const;
 
         /// Returns the active host cell end after CPU mapping. Throws std::out_of_range for an invalid level.
-        int cellRowEndHost(int gridLevelIndex) const;
+        int cellRowEndHost(int spatialGridLevelIndex) const;
 
 #if FUNDEMGAMMA_HAS_CUDA
         /// Borrows the uploaded tables for reading. Reacquire the view after grid level metadata changes.
@@ -123,7 +122,7 @@ namespace fundem
         /// @tparam t_particleStorage Host particle storage exposing the size, rows and inverse masses of the population.
         /// @tparam t_readParticleRadii Callable that returns the physical and conservative search radii of a host row.
         template <class t_particleStorage, class t_readParticleRadii>
-        void buildAdaptiveGridLevels(
+        void buildAdaptiveSpatialGridLevels(
             const t_particleStorage& particles,
             const Vec3& minimumBoundary,
             const Vec3& maximumBoundary,
@@ -135,7 +134,7 @@ namespace fundem
         int gridLevelCount_{1};                          ///< One empty grid level before configuration.
         GridCellStorage cells_;                          ///< Packed cell rows across all grid levels.
         SortedGridParticleStorage sortedParticles_;      ///< Particle rows grouped by grid level for hash sorting.
-        HostDeviceStorage<SortedGridParticle, DeviceLayout<SortedGridParticle::ParticleIndexField>>
-            particleIndicesByGridLevel_; ///< Original particle indices in ascending order within each built grid level.
+        /// Flat array of original particle indices, ascending within each spatial grid level.
+        HostDeviceStorage<int> particleIndicesInSpatialGridLevelOrder_{0, -1};
     };
 } // namespace fundem

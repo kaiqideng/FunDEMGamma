@@ -13,12 +13,12 @@ namespace fundem
     /// Material and resolution inputs for one native fluid body.
     struct FluidProperties
     {
-        Real spacing{};           ///< Reference particle spacing [m].
-        Real smoothingLength{};   ///< Reference smoothing length [m].
-        Real referenceDensity{};  ///< Reference density [kg/m³].
-        Real soundSpeed{};        ///< Reference sound speed [m/s].
-        Real dynamicViscosity{};  ///< Dynamic viscosity [Pa·s].
-        Real surfaceTension{0};   ///< Liquid free-surface tension [N/m]. Zero disables the capillary model.
+        Real spacing_{};           ///< Reference particle spacing [m].
+        Real smoothingLength_{};   ///< Reference smoothing length [m].
+        Real referenceDensity_{};  ///< Reference density [kg/m³].
+        Real soundSpeed_{};        ///< Reference sound speed [m/s].
+        Real dynamicViscosity_{};  ///< Dynamic viscosity [Pa·s].
+        Real surfaceTension_{0};   ///< Liquid free-surface tension [N/m]. Zero disables the capillary model.
     };
 
     /// Selects the kernel gradient used by the fluid and wall interactions.
@@ -31,86 +31,86 @@ namespace fundem
     /// Native SPH domain and defaults for particle inputs without explicit properties.
     struct FluidConfig
     {
-        Vec3 domainMinimum{};              ///< World-space domain minimum [m].
-        Vec3 domainMaximum{};              ///< World-space domain maximum [m].
-        FluidProperties defaultProperties{};
-        Real referenceVelocity{};          ///< Reference advective velocity [m/s].
-        KernelCorrection kernelCorrection{KernelCorrection::None}; ///< Shared fluid and wall gradient correction.
+        Vec3 domainMinimum_{};              ///< World-space domain minimum [m].
+        Vec3 domainMaximum_{};              ///< World-space domain maximum [m].
+        FluidProperties defaultProperties_{};
+        Real referenceVelocity_{};          ///< Reference advective velocity [m/s].
+        KernelCorrection kernelCorrection_{KernelCorrection::None}; ///< Shared fluid and wall gradient correction.
     };
 
     /// Finite circular inlet in world coordinates, using the common fluid material and spacing.
     class FluidJet
     {
     public:
-        Vec3 outletCenter{}; ///< Center of the outlet plane [m].
-        Vec3 direction{};    ///< Nonzero downstream axis, normalized when preparing the inlet.
-        Real radius{0};      ///< Radius of the circular cross section [m].
-        Real speed{0};       ///< Prescribed axial velocity [m/s].
-        Real startTime{0};   ///< Start on the original fluid clock, preserved across restarts [s].
-        Real duration{0};    ///< Duration of the prescribed supply [s].
+        Vec3 outletCenter_{}; ///< Center of the outlet plane [m].
+        Vec3 direction_{};    ///< Nonzero downstream axis, normalized when preparing the inlet.
+        Real radius_{0};      ///< Radius of the circular cross section [m].
+        Real speed_{0};       ///< Prescribed axial velocity [m/s].
+        Real startTime_{0};   ///< Start on the original fluid clock, preserved across restarts [s].
+        Real duration_{0};    ///< Duration of the prescribed supply [s].
     };
 
     /// Initial particle input. Its insertion index is preserved when native rows are sorted.
     struct FluidParticleInput
     {
-        Vec3 position{};                           ///< Initial world-space position [m].
-        Vec3 velocity{};                           ///< Initial world-space velocity [m/s].
-        Real mass{};                               ///< Particle mass [kg].
-        Real density{};                            ///< Initial density [kg/m³].
-        std::optional<FluidProperties> properties; ///< Defaults to FluidConfig::defaultProperties.
+        Vec3 position_{};                           ///< Initial world-space position [m].
+        Vec3 velocity_{};                           ///< Initial world-space velocity [m/s].
+        Real mass_{};                               ///< Particle mass [kg].
+        Real density_{};                            ///< Initial density [kg/m³].
+        std::optional<FluidProperties> properties_; ///< Defaults to FluidConfig::defaultProperties_.
     };
 
     /// Published native fluid values, indexed by the original particle ID.
     struct FluidState
     {
-        std::size_t originalId{};
-        Vec3 position{}; ///< Last committed world-space position [m].
-        Vec3 velocity{}; ///< Velocity after the accepted acoustic step [m/s].
-        Real density{};  ///< Current density [kg/m³].
-        Real pressure{}; ///< Pressure from the accepted density and the fluid equation of state [Pa].
-        int jetIndex{-1}; ///< Insertion index of the source jet, or -1 for initial fluid.
-        bool isJetInlet{false}; ///< Prescribed only until the particle crosses the outlet.
+        std::size_t originalId_{};
+        Vec3 position_{}; ///< Last committed world-space position [m].
+        Vec3 velocity_{}; ///< Velocity after the accepted acoustic step [m/s].
+        Real density_{};  ///< Current density [kg/m³].
+        Real pressure_{}; ///< Pressure from the accepted density and the fluid equation of state [Pa].
+        int jetIndex_{-1}; ///< Insertion index of the source jet, or -1 for initial fluid.
+        bool isJetInlet_{false}; ///< Prescribed only until the particle crosses the outlet.
     };
 
     /// Fixed local geometry of one native wall particle.
     struct WallSample
     {
-        std::size_t ownerIndex{}; ///< Index into the owning level-set binding table.
-        Vec3 localPosition{};    ///< Position relative to the owner's center [m].
-        Vec3 localNormal{};      ///< Outward unit normal in owner coordinates.
-        Real volume{};           ///< Particle volume [m³].
-        bool moving{};           ///< Selects the moving-wall contact relation.
+        std::size_t ownerIndex_{}; ///< Index into the owning level-set binding table.
+        Vec3 localPosition_{};    ///< Position relative to the owner's center [m].
+        Vec3 localNormal_{};      ///< Outward unit normal in owner coordinates.
+        Real volume_{};           ///< Particle volume [m³].
+        bool moving_{};           ///< Selects the moving-wall contact relation.
     };
 
     /// Motion at one time, expressed in world coordinates.
     struct WallMotion
     {
-        Vec3 position{};            ///< Owner center [m].
-        Quaternion orientation{};   ///< Rotation from local to world coordinates.
-        Vec3 linearVelocity{};      ///< Center velocity [m/s].
-        Vec3 angularVelocity{};     ///< Angular velocity [rad/s].
-        Vec3 linearAcceleration{};  ///< Center acceleration [m/s²].
-        Vec3 angularAcceleration{}; ///< Angular acceleration [rad/s²].
+        Vec3 position_{};            ///< Owner center [m].
+        Quaternion orientation_{};   ///< Rotation from local to world coordinates.
+        Vec3 linearVelocity_{};      ///< Center velocity [m/s].
+        Vec3 angularVelocity_{};     ///< Angular velocity [rad/s].
+        Vec3 linearAcceleration_{};  ///< Center acceleration [m/s²].
+        Vec3 angularAcceleration_{}; ///< Angular acceleration [rad/s²].
     };
 
     /// Native fluid reaction summed over the samples of one owner.
     struct WallLoad
     {
-        Vec3 force{};          ///< World-space force [N].
-        Vec3 torque{};         ///< World-space torque about torqueCenter [N·m].
-        Vec3 torqueCenter{};   ///< World-space reference point for the torque [m].
-        Real sampleTime{};     ///< Acoustic endpoint at which the reaction was accepted [s].
-        Real wallMotionTime{}; ///< Time of the wall state used by the acoustic step [s].
+        Vec3 force_{};          ///< World-space force [N].
+        Vec3 torque_{};         ///< World-space torque about torqueCenter_ [N·m].
+        Vec3 torqueCenter_{};   ///< World-space reference point for the torque [m].
+        Real sampleTime_{};     ///< Acoustic endpoint at which the reaction was accepted [s].
+        Real wallMotionTime_{}; ///< Time of the wall state used by the acoustic step [s].
     };
 
     /// Fluid snapshot and owner-indexed reactions, published after an accepted step.
     struct SPHCouplingResult
     {
-        std::vector<FluidState> fluid;
-        std::vector<WallLoad> wallLoads;
-        Real DEMEndpointTime{};    ///< DEM evaluation time when this snapshot was published [s].
-        Real acceptedTime{};       ///< Last accepted acoustic endpoint [s].
-        Real positionCommitTime{}; ///< Time of the last native particle position update [s].
-        std::size_t jetCount{};    ///< Configured inlets, including those scheduled to start later.
+        std::vector<FluidState> fluid_;
+        std::vector<WallLoad> wallLoads_;
+        Real DEMEndpointTime_{};    ///< DEM evaluation time when this snapshot was published [s].
+        Real acceptedTime_{};       ///< Last accepted acoustic endpoint [s].
+        Real positionCommitTime_{}; ///< Time of the last native particle position update [s].
+        std::size_t jetCount_{};    ///< Configured inlets, including those scheduled to start later.
     };
 } // namespace fundem

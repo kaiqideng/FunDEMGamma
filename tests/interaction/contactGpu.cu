@@ -78,7 +78,7 @@ namespace
     __global__ void checkLevelSetFieldsKernel(LevelSetContactStorage::DeviceView fields)
     {
         const std::size_t contactIndex = blockIdx.x * blockDim.x + threadIdx.x;
-        if (contactIndex >= fields.size)
+        if (contactIndex >= fields.size_)
         {
             return;
         }

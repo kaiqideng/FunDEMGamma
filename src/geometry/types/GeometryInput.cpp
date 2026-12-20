@@ -7,17 +7,17 @@ namespace fundem
 {
     const Vec3& GeometryInput::gridOrigin() const noexcept
     {
-        return gridOrigin_;
+        return sdfGridOrigin_;
     }
 
     const FixedArray<int, 3>& GeometryInput::gridNodeCountsPerAxis() const noexcept
     {
-        return gridNodeCountsPerAxis_;
+        return sdfGridNodeCountsPerAxis_;
     }
 
     Real GeometryInput::gridSpacing() const noexcept
     {
-        return gridSpacing_;
+        return sdfGridSpacing_;
     }
 
     LevelSetVerletEnvelopeAxis GeometryInput::verletEnvelopeAxis() const noexcept
@@ -35,7 +35,7 @@ namespace fundem
         return unitDensityInertiaTensor_;
     }
 
-    const std::vector<SignedDistance>& GeometryInput::signedDistances() const noexcept
+    const std::vector<Real>& GeometryInput::signedDistances() const noexcept
     {
         return signedDistances_;
     }
@@ -51,13 +51,13 @@ namespace fundem
     }
 
     void GeometryInput::setGrid(
-        const Vec3& gridOrigin,
-        const FixedArray<int, 3>& gridNodeCountsPerAxis,
-        Real gridSpacing) noexcept
+        const Vec3& sdfGridOrigin,
+        const FixedArray<int, 3>& sdfGridNodeCountsPerAxis,
+        Real sdfGridSpacing) noexcept
     {
-        gridOrigin_ = gridOrigin;
-        gridNodeCountsPerAxis_ = gridNodeCountsPerAxis;
-        gridSpacing_ = gridSpacing;
+        sdfGridOrigin_ = sdfGridOrigin;
+        sdfGridNodeCountsPerAxis_ = sdfGridNodeCountsPerAxis;
+        sdfGridSpacing_ = sdfGridSpacing;
     }
 
     void GeometryInput::setVerletEnvelopeAxis(LevelSetVerletEnvelopeAxis axis) noexcept
@@ -75,7 +75,7 @@ namespace fundem
         unitDensityInertiaTensor_ = unitDensityInertiaTensor;
     }
 
-    void GeometryInput::setSignedDistances(std::vector<SignedDistance> signedDistances) noexcept
+    void GeometryInput::setSignedDistances(std::vector<Real> signedDistances) noexcept
     {
         signedDistances_ = std::move(signedDistances);
     }

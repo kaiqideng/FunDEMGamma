@@ -12,43 +12,48 @@ namespace fundem
 {
     namespace detail
     {
-        inline constexpr Real k_gridSearchRoundoff = 16 * std::numeric_limits<Real>::epsilon();
+        inline constexpr Real k_spatialGridSearchRoundoff = 16 * std::numeric_limits<Real>::epsilon();
     } // namespace detail
 
-    /// Maps a continuous cell coordinate to a grid axis with at least one cell.
-    FUNDEM_MATH_HD constexpr int clampSpatialGridCoordinate(Real gridPosition, int cellCount) noexcept
+    /// Maps a continuous cell coordinate to a spatial grid axis with at least one cell.
+    FUNDEM_MATH_HD constexpr int clampSpatialGridCoordinate(Real spatialCellCoordinate, int spatialCellCount) noexcept
     {
-        if (gridPosition <= 0)
+        if (spatialCellCoordinate <= 0)
         {
             return 0;
         }
-        if (gridPosition >= cellCount - 1)
+        if (spatialCellCoordinate >= spatialCellCount - 1)
         {
-            return cellCount - 1;
+            return spatialCellCount - 1;
         }
-        return static_cast<int>(gridPosition);
+        return static_cast<int>(spatialCellCoordinate);
     }
 
-    /// Returns inclusive cell indices for an axis-aligned search interval in a configured grid.
-    /// @param[out] firstCell First candidate cell, clamped to the grid.
-    /// @param[out] lastCell Last candidate cell, clamped to the grid.
-    /// @param offsetFromMinimum Position relative to the lower grid boundary [m].
-    /// @param reach Search radius [m].
-    /// @param inverseCellSize Reciprocal cell width [1/m].
-    /// @param cellCount Positive number of cells along this axis.
+    /// Returns inclusive cell indices for an axis-aligned search interval in a configured spatial grid.
+    /// @param[out] firstSpatialCellIndex First candidate cell, clamped to the grid.
+    /// @param[out] lastSpatialCellIndex Last candidate cell, clamped to the grid.
+    /// @param offsetFromSpatialGridMinimum Position relative to the lower grid boundary [m].
+    /// @param searchRadius Search radius [m].
+    /// @param inverseSpatialCellSize Reciprocal cell width [1/m].
+    /// @param spatialCellCount Positive number of cells along this axis.
     FUNDEM_MATH_HD inline void computeSpatialGridSearchCellRange(
-        int& firstCell,
-        int& lastCell,
-        Real offsetFromMinimum,
-        Real reach,
-        Real inverseCellSize,
-        int cellCount) noexcept
+        int& firstSpatialCellIndex,
+        int& lastSpatialCellIndex,
+        Real offsetFromSpatialGridMinimum,
+        Real searchRadius,
+        Real inverseSpatialCellSize,
+        int spatialCellCount) noexcept
     {
         // The bound and a tangent particle's hash use separately rounded offsets, radii and cell coordinates.
         // Scale by the operands before subtraction so cancellation near the lower grid face is covered.
-        const Real roundoff = detail::k_gridSearchRoundoff * (detail::abs(offsetFromMinimum) + reach);
-        firstCell = clampSpatialGridCoordinate(((offsetFromMinimum - reach) - roundoff) * inverseCellSize, cellCount);
-        lastCell = clampSpatialGridCoordinate(((offsetFromMinimum + reach) + roundoff) * inverseCellSize, cellCount);
+        const Real searchRadiusRoundoff =
+            detail::k_spatialGridSearchRoundoff * (detail::abs(offsetFromSpatialGridMinimum) + searchRadius);
+        firstSpatialCellIndex = clampSpatialGridCoordinate(
+            ((offsetFromSpatialGridMinimum - searchRadius) - searchRadiusRoundoff) * inverseSpatialCellSize,
+            spatialCellCount);
+        lastSpatialCellIndex = clampSpatialGridCoordinate(
+            ((offsetFromSpatialGridMinimum + searchRadius) + searchRadiusRoundoff) * inverseSpatialCellSize,
+            spatialCellCount);
     }
 
     /// Flattens a zero-based grid coordinate with consecutive entries along x, then y, then z.
@@ -65,72 +70,75 @@ namespace fundem
         {
             return -1;
         }
-        const std::int64_t index = rowIndex * countsPerAxis[0] + x;
-        return index <= INT_MAX ? static_cast<int>(index) : -1;
+        const std::int64_t linearIndex = rowIndex * countsPerAxis[0] + x;
+        return linearIndex <= INT_MAX ? static_cast<int>(linearIndex) : -1;
     }
 
     /// Flattens an in-bounds coordinate in a configured spatial grid, with x contiguous.
     /// Grid configuration guarantees that all three dimensions are positive and their product fits in int64_t.
     FUNDEM_MATH_HD constexpr std::int64_t spatialGridCellHash(
-        const int (&countsPerAxis)[3],
+        const int (&spatialCellCountsPerAxis)[3],
         int x,
         int y,
         int z) noexcept
     {
-        return (static_cast<std::int64_t>(z) * countsPerAxis[1] + y) * countsPerAxis[0] + x;
+        return (static_cast<std::int64_t>(z) * spatialCellCountsPerAxis[1] + y) * spatialCellCountsPerAxis[0] + x;
     }
 
     /// Maps a particle center to the nearest in-domain cell on a configured grid level.
-    FUNDEM_MATH_HD constexpr std::int64_t computeParticleCellHash(
+    FUNDEM_MATH_HD constexpr std::int64_t computeParticleSpatialCellHash(
         const Vec3& particlePosition,
         const Vec3& minimumBoundary,
-        const Vec3& inverseCellSize,
-        const int (&cellCountsPerAxis)[3]) noexcept
+        const Vec3& inverseSpatialCellSize,
+        const int (&spatialCellCountsPerAxis)[3]) noexcept
     {
-        const Vec3 cellCoordinates = hadamardProduct(particlePosition - minimumBoundary, inverseCellSize);
-        const int cellX = clampSpatialGridCoordinate(cellCoordinates.x, cellCountsPerAxis[0]);
-        const int cellY = clampSpatialGridCoordinate(cellCoordinates.y, cellCountsPerAxis[1]);
-        const int cellZ = clampSpatialGridCoordinate(cellCoordinates.z, cellCountsPerAxis[2]);
-        return spatialGridCellHash(cellCountsPerAxis, cellX, cellY, cellZ);
+        const Vec3 spatialCellCoordinates = hadamardProduct(particlePosition - minimumBoundary, inverseSpatialCellSize);
+        const int spatialCellX = clampSpatialGridCoordinate(spatialCellCoordinates.x, spatialCellCountsPerAxis[0]);
+        const int spatialCellY = clampSpatialGridCoordinate(spatialCellCoordinates.y, spatialCellCountsPerAxis[1]);
+        const int spatialCellZ = clampSpatialGridCoordinate(spatialCellCoordinates.z, spatialCellCountsPerAxis[2]);
+        return spatialGridCellHash(spatialCellCountsPerAxis, spatialCellX, spatialCellY, spatialCellZ);
     }
 
-    /// Finds the inclusive candidate cell bounds on one grid level.
+    /// Finds the inclusive candidate cell bounds on one spatial grid level.
     /// @return Number of x-directed rows in the search box.
-    FUNDEM_MATH_HD inline std::int64_t computeGridSearchBounds(
-        int (&minimumCellCoordinates)[3],
-        int (&maximumCellCoordinates)[3],
-        const Vec3& queryPosition,
+    FUNDEM_MATH_HD inline std::int64_t computeSpatialGridSearchBounds(
+        int (&minimumSpatialCellCoordinates)[3],
+        int (&maximumSpatialCellCoordinates)[3],
+        const Vec3& spatialQueryPosition,
         const Vec3& minimumBoundary,
-        const Vec3& inverseCellSize,
-        const int (&cellCountsPerAxis)[3],
+        const Vec3& inverseSpatialCellSize,
+        const int (&spatialCellCountsPerAxis)[3],
         Real searchRadius) noexcept
     {
         for (int axis = 0; axis < 3; ++axis)
         {
-            const Real offsetFromMinimum = queryPosition[axis] - minimumBoundary[axis];
-            computeSpatialGridSearchCellRange(
-                minimumCellCoordinates[axis], maximumCellCoordinates[axis],
-                offsetFromMinimum, searchRadius, inverseCellSize[axis], cellCountsPerAxis[axis]);
+            const Real offsetFromSpatialGridMinimum = spatialQueryPosition[axis] - minimumBoundary[axis];
+            computeSpatialGridSearchCellRange(minimumSpatialCellCoordinates[axis],
+                                              maximumSpatialCellCoordinates[axis],
+                                              offsetFromSpatialGridMinimum,
+                                              searchRadius,
+                                              inverseSpatialCellSize[axis],
+                                              spatialCellCountsPerAxis[axis]);
         }
-        return static_cast<std::int64_t>(maximumCellCoordinates[1] - minimumCellCoordinates[1] + 1) *
-               (maximumCellCoordinates[2] - minimumCellCoordinates[2] + 1);
+        return static_cast<std::int64_t>(maximumSpatialCellCoordinates[1] - minimumSpatialCellCoordinates[1] + 1) *
+               (maximumSpatialCellCoordinates[2] - minimumSpatialCellCoordinates[2] + 1);
     }
 
-    /// Returns whether an occupied cell is inside the inclusive search bounds.
-    FUNDEM_MATH_HD constexpr bool isGridCellInSearchBounds(
-        const int (&minimumCellCoordinates)[3],
-        const int (&maximumCellCoordinates)[3],
-        const int (&cellCountsPerAxis)[3],
-        std::int64_t cellHash) noexcept
+    /// Returns whether an occupied spatial cell is inside the inclusive search bounds.
+    FUNDEM_MATH_HD constexpr bool isSpatialCellInSearchBounds(
+        const int (&minimumSpatialCellCoordinates)[3],
+        const int (&maximumSpatialCellCoordinates)[3],
+        const int (&spatialCellCountsPerAxis)[3],
+        std::int64_t spatialCellHash) noexcept
     {
         // SpatialGridStorage configures at least one cell along each axis.
-        const auto cellHashWithoutX = cellHash / cellCountsPerAxis[0];
-        const auto cellX = cellHash % cellCountsPerAxis[0];
-        const auto cellY = cellHashWithoutX % cellCountsPerAxis[1];
-        const auto cellZ = cellHashWithoutX / cellCountsPerAxis[1];
-        return cellX >= minimumCellCoordinates[0] && cellX <= maximumCellCoordinates[0] &&
-               cellY >= minimumCellCoordinates[1] && cellY <= maximumCellCoordinates[1] &&
-               cellZ >= minimumCellCoordinates[2] && cellZ <= maximumCellCoordinates[2];
+        const auto spatialCellHashWithoutX = spatialCellHash / spatialCellCountsPerAxis[0];
+        const auto spatialCellX = spatialCellHash % spatialCellCountsPerAxis[0];
+        const auto spatialCellY = spatialCellHashWithoutX % spatialCellCountsPerAxis[1];
+        const auto spatialCellZ = spatialCellHashWithoutX / spatialCellCountsPerAxis[1];
+        return spatialCellX >= minimumSpatialCellCoordinates[0] && spatialCellX <= maximumSpatialCellCoordinates[0] &&
+               spatialCellY >= minimumSpatialCellCoordinates[1] && spatialCellY <= maximumSpatialCellCoordinates[1] &&
+               spatialCellZ >= minimumSpatialCellCoordinates[2] && spatialCellZ <= maximumSpatialCellCoordinates[2];
     }
 
     /// Assigns a dense zero-based index to an unordered pair, including pairs of equal indices.

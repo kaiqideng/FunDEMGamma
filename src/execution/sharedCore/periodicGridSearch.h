@@ -12,9 +12,9 @@ namespace fundem
         const Vec3& minimumBoundary,
         const Vec3& domainLength,
         const FixedArray<bool, 3>& periodicAxes,
-        Real reach) noexcept
+        Real maximumPairSearchRadius) noexcept
     {
-        Real coordinateScale = reach;
+        Real coordinateScale = maximumPairSearchRadius;
         for (int axis = 0; axis < 3; ++axis)
         {
             if (periodicAxes[axis])
@@ -26,27 +26,48 @@ namespace fundem
                 coordinateScale = coordinateScale < domainLength[axis] ? domainLength[axis] : coordinateScale;
             }
         }
-        return detail::k_gridSearchRoundoff * coordinateScale;
+        return detail::k_spatialGridSearchRoundoff * coordinateScale;
     }
 
     /// Finds the inclusive slave image indices whose queries can touch the periodic seams.
     /// An index of -1 means the slave shifts by -L and the folded query shifts by +L.
-    FUNDEM_MATH_HD inline void computePeriodicQueryImageBounds(
+    /// Returns the same roundoff allowance for the translated queries [m].
+    FUNDEM_MATH_HD inline Real computePeriodicQueryImageBounds(
         FixedArray<int, 3>& minimumSlaveImageIndex,
         FixedArray<int, 3>& maximumSlaveImageIndex,
         const Vec3& foldedMasterPosition,
         const Vec3& minimumBoundary,
         const Vec3& domainLength,
         const FixedArray<bool, 3>& periodicAxes,
-        Real reach) noexcept
+        Real maximumPairSearchRadius) noexcept
     {
-        const Real expandedReach = reach + periodicQueryRoundoff(minimumBoundary, domainLength, periodicAxes, reach);
+        const Real periodicImageRoundoff =
+            periodicQueryRoundoff(minimumBoundary, domainLength, periodicAxes, maximumPairSearchRadius);
+        const Real expandedSearchRadius = maximumPairSearchRadius + periodicImageRoundoff;
         for (int axis = 0; axis < 3; ++axis)
         {
             const Real distanceFromMinimum = foldedMasterPosition[axis] - minimumBoundary[axis];
-            minimumSlaveImageIndex[axis] = periodicAxes[axis] && distanceFromMinimum <= expandedReach ? -1 : 0;
+            minimumSlaveImageIndex[axis] = periodicAxes[axis] && distanceFromMinimum <= expandedSearchRadius ? -1 : 0;
             maximumSlaveImageIndex[axis] =
-                periodicAxes[axis] && domainLength[axis] - distanceFromMinimum <= expandedReach ? 1 : 0;
+                periodicAxes[axis] && domainLength[axis] - distanceFromMinimum <= expandedSearchRadius ? 1 : 0;
         }
+        return periodicImageRoundoff;
+    }
+
+    /// Translates the folded master in the direction opposite to the selected slave image [m].
+    FUNDEM_MATH_HD inline Vec3 computePeriodicSpatialQueryPosition(
+        const Vec3& foldedMasterPosition,
+        const Vec3& domainLength,
+        const FixedArray<int, 3>& slaveImageIndex) noexcept
+    {
+        Vec3 spatialQueryPosition = foldedMasterPosition;
+        for (int axis = 0; axis < 3; ++axis)
+        {
+            if (slaveImageIndex[axis] != 0)
+            {
+                spatialQueryPosition[axis] -= slaveImageIndex[axis] * domainLength[axis];
+            }
+        }
+        return spatialQueryPosition;
     }
 } // namespace fundem

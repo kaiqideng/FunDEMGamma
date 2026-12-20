@@ -16,7 +16,7 @@ namespace
     __global__ void checkBondMaterialFieldsKernel(BondMaterialStorage::DeviceView fields)
     {
         const std::size_t materialIndex = blockIdx.x * blockDim.x + threadIdx.x;
-        if (materialIndex >= fields.size)
+        if (materialIndex >= fields.size_)
         {
             return;
         }

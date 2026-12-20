@@ -55,9 +55,9 @@ namespace fundem::validation
         settings_ = caseId_.compare(0, 4, "pfc-") == 0
             ? configurePfcCase(*this, caseId_)
             : configureLammpsCase(*this, caseId_);
-        setGravity(settings_.gravity);
-        setTimeStep(settings_.timeStep / refinementFactor_);
-        addSteps(static_cast<std::size_t>(settings_.steps) * refinementFactor_);
+        setGravity(settings_.gravity_);
+        setTimeStep(settings_.timeStep_ / refinementFactor_);
+        addSteps(static_cast<std::size_t>(settings_.steps_) * refinementFactor_);
     }
 
     void ComparisonSolver::writeSummary()
@@ -69,19 +69,19 @@ namespace fundem::validation
         {
             throw std::runtime_error("Writing comparison output tables failed.");
         }
-        if (stepIndex() != static_cast<std::size_t>(settings_.steps) * refinementFactor_ ||
-            checksEvaluated_ != settings_.checks.size())
+        if (stepIndex() != static_cast<std::size_t>(settings_.steps_) * refinementFactor_ ||
+            checksEvaluated_ != settings_.checks_.size())
         {
             throw std::runtime_error("The run did not reach the source duration or all source checkpoints.");
         }
         std::ofstream summary(outputDirectory_ / "summary.txt");
         summary << std::setprecision(std::numeric_limits<Real>::max_digits10)
                 << "Case: " << caseId_ << '\n'
-                << "Family: " << settings_.family << '\n'
-                << "Historical Beta outcome: " << settings_.historicalOutcome << '\n'
+                << "Family: " << settings_.family_ << '\n'
+                << "Historical Beta outcome: " << settings_.historicalOutcome_ << '\n'
                 << "Native backend: cpu\n"
                 << "Refinement factor: " << refinementFactor_ << '\n'
-                << "Time step [s]: " << settings_.timeStep / refinementFactor_ << '\n'
+                << "Time step [s]: " << settings_.timeStep_ / refinementFactor_ << '\n'
                 << "Completed steps: " << stepIndex() << '\n'
                 << "Completed time [s]: " << time() << '\n'
                 << "Configured checks evaluated: " << checksEvaluated_ << '\n'
@@ -175,11 +175,11 @@ namespace fundem::validation
 
     const RigidBody& ComparisonSolver::particle(const Body& body) const
     {
-        if (body.sphere)
+        if (body.sphere_)
         {
-            return spheres().host(body.index);
+            return spheres().host(body.index_);
         }
-        return levelSetParticles().host(body.index);
+        return levelSetParticles().host(body.index_);
     }
 
     void ComparisonSolver::applyExternalLoadsCpu(
@@ -192,13 +192,13 @@ namespace fundem::validation
     {
         if (dragRate_ != 0)
         {
-            for (std::size_t row = 0; row < sphereStates.size; ++row)
+            for (std::size_t row = 0; row < sphereStates.size_; ++row)
             {
                 const Real inverseMass = spheres().host(row).inverseMass();
                 if (inverseMass > 0)
                 {
                     const auto sphere = sphereStates[row];
-                    sphere.force -= (dragRate_ / inverseMass) * sphere.velocity;
+                    sphere.force_ -= (dragRate_ / inverseMass) * sphere.velocity_;
                 }
             }
         }
@@ -210,14 +210,14 @@ namespace fundem::validation
         }
 
         const Real sampleTime = time();
-        const Real halfTimeStep = (0.5 * settings_.timeStep) / refinementFactor_;
+        const Real halfTimeStep = (0.5 * settings_.timeStep_) / refinementFactor_;
         Real translationalEnergy{0};
         Real momentumX{0};
         for (auto& body : bodies_)
         {
             const auto& state = particle(body);
-            body.completedVelocity = state.velocity();
-            body.completedAngularVelocity = state.angularVelocity();
+            body.completedVelocity_ = state.velocity();
+            body.completedAngularVelocity_ = state.angularVelocity();
             const Real inverseMass = state.inverseMass();
             Real kineticEnergy{0};
             if (inverseMass > 0)
@@ -226,26 +226,26 @@ namespace fundem::validation
                 {
                     // The load callback sees the half-step velocities. Finish the kick on the sampled copies.
                     integrateLinearVelocity(
-                        body.completedVelocity, state.force(), settings_.gravity, inverseMass, halfTimeStep);
+                        body.completedVelocity_, state.force(), settings_.gravity_, inverseMass, halfTimeStep);
                     integrateAngularVelocity(
-                        body.completedAngularVelocity, state.torque(), state.orientation(), state.inertiaTensor(),
+                        body.completedAngularVelocity_, state.torque(), state.orientation(), state.inertiaTensor(),
                         state.inverseInertiaTensor(), halfTimeStep);
                 }
-                kineticEnergy = 0.5 * normSquared(body.completedVelocity) / inverseMass;
-                momentumX += body.completedVelocity.x / inverseMass;
+                kineticEnergy = 0.5 * normSquared(body.completedVelocity_) / inverseMass;
+                momentumX += body.completedVelocity_.x / inverseMass;
             }
-            if (!isFinite(state.position()) || !isFinite(body.completedVelocity) ||
-                !isFinite(body.completedAngularVelocity) || !isFinite(state.force()) ||
+            if (!isFinite(state.position()) || !isFinite(body.completedVelocity_) ||
+                !isFinite(body.completedAngularVelocity_) || !isFinite(state.force()) ||
                 !isFinite(state.torque()) || !isFinite(kineticEnergy))
             {
                 throw std::runtime_error("Non-finite validation state at step " + std::to_string(evaluationStep));
             }
             translationalEnergy += kineticEnergy;
-            trajectory_ << evaluationStep << ',' << sampleTime << ',' << body.id << ','
-                        << (body.sphere ? "sphere" : "wall");
+            trajectory_ << evaluationStep << ',' << sampleTime << ',' << body.id_ << ','
+                        << (body.sphere_ ? "sphere" : "wall");
             writeVector(trajectory_, state.position());
-            writeVector(trajectory_, body.completedVelocity);
-            writeVector(trajectory_, body.completedAngularVelocity);
+            writeVector(trajectory_, body.completedVelocity_);
+            writeVector(trajectory_, body.completedAngularVelocity_);
             writeVector(trajectory_, state.force());
             writeVector(trajectory_, state.torque());
             trajectory_ << ',' << kineticEnergy << '\n';
@@ -281,59 +281,59 @@ namespace fundem::validation
         collectContacts(sphereSphere, "sphere-sphere");
         collectContacts(sphereLevelSet, "sphere-LS");
 
-        for (const auto& check : settings_.checks)
+        for (const auto& check : settings_.checks_)
         {
-            if (static_cast<std::size_t>(check.step) * refinementFactor_ != evaluationStep)
+            if (static_cast<std::size_t>(check.step_) * refinementFactor_ != evaluationStep)
             {
                 continue;
             }
             const Real actual = measure(
                 check, normalForce, maximumOverlap, translationalEnergy + elasticEnergy, momentumX);
-            Real error = std::abs(actual - check.expected);
-            if (check.errorKind == "relative")
+            Real error = std::abs(actual - check.expected_);
+            if (check.errorKind_ == "relative")
             {
-                if (check.expected == 0)
+                if (check.expected_ == 0)
                 {
                     throw std::runtime_error("A relative checkpoint requires a nonzero reference.");
                 }
-                error /= std::abs(check.expected);
+                error /= std::abs(check.expected_);
             }
-            const bool passed = isFinite(actual) && error <= check.tolerance;
+            const bool passed = isFinite(actual) && error <= check.tolerance_;
             ++checksEvaluated_;
             checksPassed_ += passed;
-            comparisons_ << evaluationStep << ',' << sampleTime << ',' << check.metric << ',' << check.target << ','
-                         << check.expected << ',' << actual << ',' << check.errorKind << ',' << error << ','
-                         << check.tolerance << ',' << (passed ? "true" : "false") << '\n';
+            comparisons_ << evaluationStep << ',' << sampleTime << ',' << check.metric_ << ',' << check.target_ << ','
+                         << check.expected_ << ',' << actual << ',' << check.errorKind_ << ',' << error << ','
+                         << check.tolerance_ << ',' << (passed ? "true" : "false") << '\n';
         }
     }
 
     Real ComparisonSolver::measure(
         const Check& check, Real normalForce, Real overlap, Real energy, Real momentumX) const
     {
-        if (check.metric == "normal_force")
+        if (check.metric_ == "normal_force")
         {
             return normalForce;
         }
-        if (check.metric == "overlap")
+        if (check.metric_ == "overlap")
         {
             return overlap;
         }
-        if (check.metric == "translational_plus_contact_energy")
+        if (check.metric_ == "translational_plus_contact_energy")
         {
             return energy;
         }
-        if (check.metric == "momentum_x")
+        if (check.metric_ == "momentum_x")
         {
             return momentumX;
         }
 
-        if (check.metric == "restitution")
+        if (check.metric_ == "restitution")
         {
             std::array<const Body*, 2> movingSpheres{};
             std::size_t count{0};
             for (const auto& body : bodies_)
             {
-                if (body.sphere && count < movingSpheres.size())
+                if (body.sphere_ && count < movingSpheres.size())
                 {
                     movingSpheres[count++] = &body;
                 }
@@ -346,59 +346,59 @@ namespace fundem::validation
             if (count == 2)
             {
                 const auto& second = *movingSpheres[1];
-                const Vec3 normal = normalizedOrZero(second.initialPosition - first.initialPosition);
-                const Real approachSpeed = dot(first.initialVelocity - second.initialVelocity, normal);
+                const Vec3 normal = normalizedOrZero(second.initialPosition_ - first.initialPosition_);
+                const Real approachSpeed = dot(first.initialVelocity_ - second.initialVelocity_, normal);
                 if (approachSpeed <= 0)
                 {
                     throw std::runtime_error("A restitution checkpoint requires a positive approach speed.");
                 }
-                return dot(second.completedVelocity - first.completedVelocity, normal) / approachSpeed;
+                return dot(second.completedVelocity_ - first.completedVelocity_, normal) / approachSpeed;
             }
-            const Real approachSpeedSquared = normSquared(first.initialVelocity);
+            const Real approachSpeedSquared = normSquared(first.initialVelocity_);
             if (approachSpeedSquared == 0)
             {
                 throw std::runtime_error("A wall restitution checkpoint requires a moving sphere.");
             }
-            return -dot(first.completedVelocity, first.initialVelocity) / approachSpeedSquared;
+            return -dot(first.completedVelocity_, first.initialVelocity_) / approachSpeedSquared;
         }
 
         const auto target = std::find_if(bodies_.begin(), bodies_.end(), [&](const Body& body)
         {
-            return body.id == check.target;
+            return body.id_ == check.target_;
         });
         if (target == bodies_.end())
         {
-            throw std::runtime_error("Unknown checkpoint body: " + check.target);
+            throw std::runtime_error("Unknown checkpoint body: " + check.target_);
         }
-        if (check.metric == "x")
+        if (check.metric_ == "x")
         {
             return particle(*target).position().x;
         }
-        if (check.metric == "z")
+        if (check.metric_ == "z")
         {
             return particle(*target).position().z;
         }
-        if (check.metric == "vx")
+        if (check.metric_ == "vx")
         {
-            return target->completedVelocity.x;
+            return target->completedVelocity_.x;
         }
-        if (check.metric == "vy")
+        if (check.metric_ == "vy")
         {
-            return target->completedVelocity.y;
+            return target->completedVelocity_.y;
         }
-        if (check.metric == "vz")
+        if (check.metric_ == "vz")
         {
-            return target->completedVelocity.z;
+            return target->completedVelocity_.z;
         }
-        if (check.metric == "wy")
+        if (check.metric_ == "wy")
         {
-            return target->completedAngularVelocity.y;
+            return target->completedAngularVelocity_.y;
         }
-        if (check.metric == "wz")
+        if (check.metric_ == "wz")
         {
-            return target->completedAngularVelocity.z;
+            return target->completedAngularVelocity_.z;
         }
-        throw std::runtime_error("Unknown checkpoint observable: " + check.metric);
+        throw std::runtime_error("Unknown checkpoint observable: " + check.metric_);
     }
 } // namespace fundem::validation
 

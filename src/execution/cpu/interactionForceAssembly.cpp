@@ -85,7 +85,8 @@ namespace fundem
                                 if (currentMaster != nullptr)
                                 {
                                     // Another worker may also load this master, including as its slave.
-                                    addParticleLoadAtomically(*currentMaster, forceOnCurrentMaster, torqueOnCurrentMaster);
+                                    addParticleLoadAtomically(
+                                        *currentMaster, forceOnCurrentMaster, torqueOnCurrentMaster);
                                 }
                                 currentMaster = &master;
                                 forceOnCurrentMaster = forceOnMaster;
@@ -132,7 +133,7 @@ namespace fundem
         /// @tparam t_accumulate Callback that adds both endpoint loads.
         /// @param[in,out] master Particle receiving the contact force and the given direct torque.
         /// @param[in,out] slave Particle receiving their opposites.
-        /// @param slaveContactPosition Slave center expressed in the contact point's coordinates [m].
+        /// @param slaveImagePosition Slave center expressed in the contact point's coordinates [m].
         /// @param directTorque Direct contact torque on the master, excluding the force lever arm [N·m].
         /// @param accumulateLoads Endpoint accumulator selected for the row loop.
         template <class t_accumulate>
@@ -140,7 +141,7 @@ namespace fundem
             RigidBody& master,
             RigidBody& slave,
             const Contact& contact,
-            const Vec3& slaveContactPosition,
+            const Vec3& slaveImagePosition,
             const Vec3& directTorque,
             const t_accumulate& accumulateLoads)
         {
@@ -149,7 +150,7 @@ namespace fundem
                 contact.point() - master.position(),
                 forceOnMaster, directTorque);
             const Vec3 slaveTorque = computeTorqueAtParticleCenter(
-                contact.point() - slaveContactPosition,
+                contact.point() - slaveImagePosition,
                 -forceOnMaster, -directTorque);
             accumulateLoads(master, slave, forceOnMaster, masterTorque, slaveTorque);
         }
@@ -207,18 +208,18 @@ namespace fundem
                     contact.effectiveRadius(), contact.overlap(), contact.effectiveMass(),
                     contactMaterial.dissipationCoefficient());
 
-                Vec3 slaveContactPosition = slave.position();
+                Vec3 slaveImagePosition = slave.position();
                 if (usesPeriodicBoundaries)
                 {
                     FixedArray<int, 3> slaveImageIndex;
-                    slaveContactPosition = computePeriodicSlavePosition(
+                    slaveImagePosition = computePeriodicSlavePosition(
                         slaveImageIndex, master.position(), slave.position(),
                         minimumBoundary, domainLength, periodicAxes);
                 }
                 const Vec3 relativeContactVelocity = computeRelativeContactVelocity(
                     contact.point(),
                     master.position(), master.velocity(), master.angularVelocity(),
-                    slaveContactPosition, slave.velocity(), slave.angularVelocity());
+                    slaveImagePosition, slave.velocity(), slave.angularVelocity());
                 const Vec3 forceOnMaster = updateContactForceAndEnergies(
                     contact.*SphereRelatedContact::k_slidingSpringDeformationMember,
                     contact.*Contact::k_normalForceMagnitudeMember,
@@ -242,7 +243,7 @@ namespace fundem
                     contactMaterial.rollingFrictionCoefficient(), contactMaterial.torsionalFrictionCoefficient(),
                     timeStep);
                 contact.setTorque(directTorque);
-                assembleContactLoad(master, slave, contact, slaveContactPosition, contact.torque(), accumulateLoads);
+                assembleContactLoad(master, slave, contact, slaveImagePosition, contact.torque(), accumulateLoads);
             }, contactCount);
         }
 
@@ -362,9 +363,9 @@ namespace fundem
         launchClearParticleLoads<SphereStorage>(spheres);
     }
 
-    void launchClearParticleLoads(LevelSetParticleStorage& levelSets)
+    void launchClearParticleLoads(LevelSetParticleStorage& levelSetParticles)
     {
-        launchClearParticleLoads<LevelSetParticleStorage>(levelSets);
+        launchClearParticleLoads<LevelSetParticleStorage>(levelSetParticles);
     }
 
     void launchAssembleInteractionForces(
@@ -401,7 +402,7 @@ namespace fundem
 
     void launchAssembleInteractionForces(
         SphereStorage& spheres,
-        LevelSetParticleStorage& levelSets,
+        LevelSetParticleStorage& levelSetParticles,
         SphereRelatedInteractionStorage& interactions,
         const ParticleMaterialStorage& particleMaterials,
         const LinearContactMaterialStorage& contactMaterials,
@@ -409,13 +410,13 @@ namespace fundem
         Real timeStep)
     {
         launchAssembleInteractionForces(
-            spheres, levelSets, interactions, particleMaterials, contactMaterials, bondMaterials,
+            spheres, levelSetParticles, interactions, particleMaterials, contactMaterials, bondMaterials,
             {}, {}, {}, timeStep);
     }
 
     void launchAssembleInteractionForces(
         SphereStorage& spheres,
-        LevelSetParticleStorage& levelSets,
+        LevelSetParticleStorage& levelSetParticles,
         SphereRelatedInteractionStorage& interactions,
         const ParticleMaterialStorage& particleMaterials,
         const LinearContactMaterialStorage& contactMaterials,
@@ -426,27 +427,27 @@ namespace fundem
         Real timeStep)
     {
         launchAssembleSphereRelatedContacts(
-            spheres, levelSets,
+            spheres, levelSetParticles,
             interactions,
             particleMaterials, contactMaterials,
             minimumBoundary, domainLength, periodicAxes, timeStep);
-        launchAssembleBondForces(spheres, levelSets, interactions.bonds(), bondMaterials);
+        launchAssembleBondForces(spheres, levelSetParticles, interactions.bonds(), bondMaterials);
     }
 
     void launchAssembleInteractionForces(
-        LevelSetParticleStorage& levelSets,
+        LevelSetParticleStorage& levelSetParticles,
         LevelSetInteractionStorage& interactions,
         const LevelSetContactMaterialStorage& contactMaterials,
         const BondMaterialStorage& bondMaterials,
         Real timeStep)
     {
         launchAssembleInteractionForces(
-            levelSets, interactions, contactMaterials, bondMaterials,
+            levelSetParticles, interactions, contactMaterials, bondMaterials,
             {}, {}, {}, timeStep);
     }
 
     void launchAssembleInteractionForces(
-        LevelSetParticleStorage& levelSets,
+        LevelSetParticleStorage& levelSetParticles,
         LevelSetInteractionStorage& interactions,
         const LevelSetContactMaterialStorage& contactMaterials,
         const BondMaterialStorage& bondMaterials,
@@ -461,8 +462,8 @@ namespace fundem
         launchAssembleRows<true>([&](int contactIndex, const auto& accumulateLoads)
         {
             auto& contact = contacts.host(contactIndex);
-            auto& master = levelSets.host(contact.masterParticleIndex());
-            auto& slave = levelSets.host(contact.slaveParticleIndex());
+            auto& master = levelSetParticles.host(contact.masterParticleIndex());
+            auto& slave = levelSetParticles.host(contact.slaveParticleIndex());
             const auto contactMaterialIndex = unorderedPairIndex(
                 master.particleMaterialIndex(), slave.particleMaterialIndex());
             const auto& contactMaterial = contactMaterials.host(contactMaterialIndex);
@@ -477,29 +478,30 @@ namespace fundem
                 master.inverseMass(), slave.inverseMass(),
                 contactMaterial.isDashpotDampingEnabled(), contactMaterial.dissipationCoefficient());
 
-            Vec3 slaveContactPosition = slave.position();
+            Vec3 slaveImagePosition = slave.position();
             if (usesPeriodicBoundaries)
             {
                 FixedArray<int, 3> slaveImageIndex;
-                slaveContactPosition = computePeriodicSlavePosition(
+                slaveImagePosition = computePeriodicSlavePosition(
                     slaveImageIndex, master.position(), slave.position(), minimumBoundary, domainLength, periodicAxes);
             }
             const Vec3 relativeContactVelocity = computeRelativeContactVelocity(
                 contact.point(),
                 master.position(), master.velocity(), master.angularVelocity(),
-                slaveContactPosition, slave.velocity(), slave.angularVelocity());
+                slaveImagePosition, slave.velocity(), slave.angularVelocity());
             const Vec3 forceOnMaster = updateContactForceAndEnergies(
                 contact.*LevelSetContact::k_tangentialSpringDeformationMember,
                 contact.*Contact::k_normalForceMagnitudeMember,
-                contact.*Contact::k_normalElasticEnergyMember, contact.*LevelSetContact::k_tangentialElasticEnergyMember,
+                contact.*Contact::k_normalElasticEnergyMember,
+                contact.*LevelSetContact::k_tangentialElasticEnergyMember,
                 contact.normal(), relativeContactVelocity, contact.overlap(),
                 normalStiffness, tangentialStiffness,
                 normalDamping, tangentialDamping,
                 contactMaterial.tangentialFrictionCoefficient(),
                 false, timeStep);
             contact.setForce(forceOnMaster);
-            assembleContactLoad(master, slave, contact, slaveContactPosition, Vec3::zero(), accumulateLoads);
+            assembleContactLoad(master, slave, contact, slaveImagePosition, Vec3::zero(), accumulateLoads);
         }, contactCount);
-        launchAssembleBondForces(levelSets, levelSets, interactions.bonds(), bondMaterials);
+        launchAssembleBondForces(levelSetParticles, levelSetParticles, interactions.bonds(), bondMaterials);
     }
 } // namespace fundem

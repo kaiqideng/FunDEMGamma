@@ -31,8 +31,8 @@ namespace fundem
         /// One matching DEM and SPH filename and the time recorded by the DEM frame.
         struct FramePair
         {
-            std::string name; ///< Filename shared by both frame files.
-            double time{}; ///< Saved DEM time [s].
+            std::string name_; ///< Filename shared by both frame files.
+            double time_{}; ///< Saved DEM time [s].
         };
 
         /// Recognizes the zero-padded filenames produced by the DEM animation writer.
@@ -95,12 +95,12 @@ namespace fundem
                       pairs.end(),
                       [](const FramePair& first, const FramePair& second)
                       {
-                          return first.name.size() == second.name.size() ? first.name < second.name
-                                                                         : first.name.size() < second.name.size();
+                          return first.name_.size() == second.name_.size() ? first.name_ < second.name_
+                                                                         : first.name_.size() < second.name_.size();
                       });
             for (std::size_t index = 1; index < pairs.size(); ++index)
             {
-                if (!(pairs[index].time > pairs[index - 1].time))
+                if (!(pairs[index].time_ > pairs[index - 1].time_))
                 {
                     throw std::runtime_error("DEM animation frame times must increase in global step order.");
                 }
@@ -122,7 +122,7 @@ namespace fundem
             {
                 const auto& pair = pairs[index];
                 // The validated frame names contain fixed ASCII text and decimal digits only.
-                series << "    { \"name\": \"" << prefix << pair.name << "\", \"time\": " << pair.time << " }"
+                series << "    { \"name\": \"" << prefix << pair.name_ << "\", \"time\": " << pair.time_ << " }"
                        << (index + 1 == pairs.size() ? "\n" : ",\n");
             }
             series << "  ]\n}\n";

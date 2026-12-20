@@ -124,7 +124,7 @@ namespace fundem
 
     } // namespace detail
 
-    /// Returns the torque about the particle centre from a force at a world-space lever arm and a direct couple [N·m].
+    /// Returns the torque about the particle centre from a force at a world-space lever arm and a direct torque [N·m].
     FUNDEM_MATH_HD constexpr Vec3 computeTorqueAtParticleCenter(
         const Vec3& leverArm,
         const Vec3& force,
@@ -135,7 +135,7 @@ namespace fundem
 
     /// Returns the master's velocity minus the slave's at their common world contact point [m/s].
     FUNDEM_MATH_HD inline Vec3 computeRelativeContactVelocity(
-        const Vec3& point,
+        const Vec3& contactPoint,
         const Vec3& masterPosition,
         const Vec3& masterVelocity,
         const Vec3& masterAngularVelocity,
@@ -144,8 +144,8 @@ namespace fundem
         const Vec3& slaveAngularVelocity) noexcept
     {
         const Vec3 relativeCenterVelocity = masterVelocity - slaveVelocity;
-        const Vec3 masterRotationVelocity = cross(masterAngularVelocity, point - masterPosition);
-        const Vec3 slaveRotationVelocity = cross(slaveAngularVelocity, point - slavePosition);
+        const Vec3 masterRotationVelocity = cross(masterAngularVelocity, contactPoint - masterPosition);
+        const Vec3 slaveRotationVelocity = cross(slaveAngularVelocity, contactPoint - slavePosition);
         return relativeCenterVelocity + (masterRotationVelocity - slaveRotationVelocity);
     }
 

@@ -3,7 +3,6 @@
 #include "data/HostDeviceStorage.h"
 #include "geometry/storage/GeometryStorage.h"
 #include "geometry/types/GeometryInput.h"
-#include "geometry/types/SignedDistance.h"
 #include "material/storage/ParticleMaterialStorage.h"
 #include "material/types/ParticleMaterial.h"
 #include "math/Constants.h"
@@ -29,7 +28,7 @@ namespace
     __global__ void checkLevelSetFieldsKernel(LevelSetStorage::DeviceView fields)
     {
         const std::size_t particleIndex = threadIdx.x;
-        if (particleIndex >= fields.size)
+        if (particleIndex >= fields.size_)
         {
             return;
         }
@@ -48,7 +47,7 @@ namespace
         geometryInput.setGrid({}, {2, 2, 2}, 1);
         geometryInput.setVolume(2);
         geometryInput.setUnitDensityInertiaTensor(Mat3::diagonal({2, 3, 4}));
-        geometryInput.setSignedDistances(std::vector<SignedDistance>(8));
+        geometryInput.setSignedDistances(std::vector<Real>(8));
         GeometryStorage geometries;
         const int geometryIndex = geometries.add(geometryInput);
         ParticleMaterialStorage particleMaterials(4);
@@ -94,7 +93,7 @@ namespace
     __global__ void checkSphereFieldsKernel(Storage::DeviceView fields)
     {
         const std::size_t sphereIndex = blockIdx.x * blockDim.x + threadIdx.x;
-        if (sphereIndex >= fields.size)
+        if (sphereIndex >= fields.size_)
         {
             return;
         }
@@ -116,7 +115,7 @@ namespace
             fields.get<Sphere::RadiusField>(sphereIndex) == expectedRadius &&
             fields.get<Sphere::ParticleMaterialIndexField>(sphereIndex) == static_cast<int>(sphereIndex);
         fields.get<Sphere::ParticleMaterialIndexField>(sphereIndex) =
-            fieldsMatchExpectedValues ? static_cast<int>((sphereIndex + 1) % fields.size) : -1;
+            fieldsMatchExpectedValues ? static_cast<int>((sphereIndex + 1) % fields.size_) : -1;
     }
 
     // Corrupt one field in each of the first four rows. Row 4 is the valid control.

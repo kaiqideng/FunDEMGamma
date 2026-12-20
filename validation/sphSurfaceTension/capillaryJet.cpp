@@ -126,12 +126,12 @@ namespace
         void sample()
         {
             const auto& state = result();
-            const Real t = state.positionCommitTime / k_tau;
+            const Real t = state.positionCommitTime_ / k_tau;
             if (t <= lastTime_)
             {
                 return;
             }
-            if (state.fluid.size() != count_)
+            if (state.fluid_.size() != count_)
             {
                 throw std::runtime_error("Particle count changed in a closed jet.");
             }
@@ -140,21 +140,21 @@ namespace
             Vec3 velocitySum;
             std::vector<Real> x;
             x.reserve(count_);
-            for (const auto& row : state.fluid)
+            for (const auto& row : state.fluid_)
             {
-                if (!isFinite(row.position) || !isFinite(row.velocity) || !isFinite(row.pressure) ||
-                    !isFinite(row.density) || row.density <= 0)
+                if (!isFinite(row.position_) || !isFinite(row.velocity_) || !isFinite(row.pressure_) ||
+                    !isFinite(row.density_) || row.density_ <= 0)
                 {
                     throw std::runtime_error("Invalid fluid state in jet.");
                 }
-                x.push_back(row.position.x);
-                velocitySum += row.velocity;
-                maxSpeed = std::max(maxSpeed, norm(row.velocity));
-                densityError = std::max(densityError, std::abs(row.density / k_density - 1));
+                x.push_back(row.position_.x);
+                velocitySum += row.velocity_;
+                maxSpeed = std::max(maxSpeed, norm(row.velocity_));
+                densityError = std::max(densityError, std::abs(row.density_ / k_density - 1));
 
                 // Hann-weight the central two wavelengths. A neck at the origin has positive mode.
                 // Equal particle masses make the small-amplitude moment approximately delta R / R.
-                const Real distance = std::abs(row.position.x);
+                const Real distance = std::abs(row.position_.x);
                 if (distance < wavelength_)
                 {
                     const Real phase = k_pi * distance / wavelength_;
@@ -203,10 +203,11 @@ namespace
                 splitTime_ = onset_;
             }
             maxGap_ = std::max(maxGap_, gap / spacing_);
-            trace_ << state.positionCommitTime << ',' << t << ',' << state.acceptedTime << ',' << count_ << ',' << mode_
-                   << ',' << centerRadius / k_radius << ',' << gap / spacing_ << ',' << midpoint / k_radius << ','
-                   << left << ',' << 1 - left << ',' << x.front() / k_radius << ',' << x.back() / k_radius << ','
-                   << maxSpeed << ',' << densityError << ',' << norm(velocitySum) / count_ << ',' << split << '\n';
+            trace_ << state.positionCommitTime_ << ',' << t << ',' << state.acceptedTime_ << ',' << count_ << ','
+                   << mode_ << ',' << centerRadius / k_radius << ',' << gap / spacing_ << ',' << midpoint / k_radius
+                   << ',' << left << ',' << 1 - left << ',' << x.front() / k_radius << ',' << x.back() / k_radius
+                   << ',' << maxSpeed << ',' << densityError << ',' << norm(velocitySum) / count_ << ',' << split
+                   << '\n';
         }
 
         Real spacing_, h_, wavelength_, sigma_;

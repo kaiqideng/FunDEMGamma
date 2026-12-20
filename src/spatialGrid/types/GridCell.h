@@ -29,7 +29,7 @@ namespace fundem
         }
 
         /// Sets the linear cell index within its grid level.
-        void setCellHash(std::int64_t cellHash) noexcept;
+        void setCellHash(std::int64_t spatialCellHash) noexcept;
         /// Sets the first sorted particle row in this cell.
         void setSortedParticleRowBegin(int sortedParticleRowBegin) noexcept;
         /// Sets the one past the last sorted particle row in this cell.

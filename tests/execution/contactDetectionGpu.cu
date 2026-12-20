@@ -13,26 +13,32 @@ namespace
     __global__ void checkDetectionKernel(GeometryStorage::DeviceView storage, int* results)
     {
         results[0] = test::checkSphereDetection();
-        results[1] = test::checkCellBoundaries();
+        results[1] = test::checkSdfCellBoundaries();
         results[2] = test::checkLevelSetDetection();
-        const auto grid = storage.geometries.row(1);
-        int corners[8]{};
-        Vec3 nodeOffset;
-        const Real inverseSpacing = grid.get<LevelSetGeometry::InverseGridSpacingField>();
-        if (!findLevelSetCell(corners, nodeOffset, {2.625, -2.75, 5.125}, grid.get<LevelSetGeometry::GridOriginField>(),
-                              grid.get<LevelSetGeometry::GridNodeCountsPerAxisField>(),
-                              grid.get<LevelSetGeometry::GridSpacingField>(), inverseSpacing))
+        const auto sampledGeometry = storage.geometries_.row(1);
+        int sdfCornerNodeIndices[8]{};
+        Vec3 nearestSdfGridNodeOffset;
+        const Real inverseSdfGridSpacing = sampledGeometry.get<LevelSetGeometry::InverseGridSpacingField>();
+        if (!findSdfInterpolationCell(sdfCornerNodeIndices,
+                                      nearestSdfGridNodeOffset,
+                                      {2.625, -2.75, 5.125},
+                                      sampledGeometry.get<LevelSetGeometry::GridOriginField>(),
+                                      sampledGeometry.get<LevelSetGeometry::GridNodeCountsPerAxisField>(),
+                                      sampledGeometry.get<LevelSetGeometry::GridSpacingField>(),
+                                      inverseSdfGridSpacing))
         {
             results[3] = __LINE__;
             return;
         }
-        Real distances[8];
-        const int offset = grid.get<LevelSetGeometry::SignedDistanceOffsetField>();
-        for (int cornerIndex = 0; cornerIndex < 8; ++cornerIndex)
+        Real sdfCornerSignedDistances[8];
+        const int signedDistanceOffset = sampledGeometry.get<LevelSetGeometry::SignedDistanceOffsetField>();
+        for (int sdfCornerIndex = 0; sdfCornerIndex < 8; ++sdfCornerIndex)
         {
-            distances[cornerIndex] = storage.signedDistances.get<SignedDistance::ValueField>(offset + corners[cornerIndex]);
+            sdfCornerSignedDistances[sdfCornerIndex] =
+                storage.signedDistances_.data_[signedDistanceOffset + sdfCornerNodeIndices[sdfCornerIndex]];
         }
-        results[3] = test::checkTrilinearContact(nodeOffset, distances, inverseSpacing);
+        results[3] =
+            test::checkTrilinearContact(nearestSdfGridNodeOffset, sdfCornerSignedDistances, inverseSdfGridSpacing);
     }
 
     void requireCuda(cudaError_t status)
@@ -50,7 +56,7 @@ int main()
     const test::CudaTestStream testStream;
     const cudaStream_t stream = testStream.get();
     GeometryStorage storage;
-    test::addDetectionGrids(storage);
+    test::addDetectionSdfGrids(storage);
     storage.upload(stream);
 
     int results[4]{};

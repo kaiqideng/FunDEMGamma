@@ -16,8 +16,8 @@ namespace fundem
     void launchClearParticleLoads(SphereStorage& spheres);
 
     /// Clears accumulated world force and torque on every host level-set particle, including fixed particles.
-    /// @param[in,out] levelSets Particle table whose accumulated loads are reset.
-    void launchClearParticleLoads(LevelSetParticleStorage& levelSets);
+    /// @param[in,out] levelSetParticles Particle table whose accumulated loads are reset.
+    void launchClearParticleLoads(LevelSetParticleStorage& levelSetParticles);
 
     /// Evaluates sphere-sphere contacts and bonds and adds their current loads to both spheres.
     /// @param[in,out] spheres Sphere poses and velocities supply the response and their loads accumulate this step.
@@ -48,12 +48,12 @@ namespace fundem
 
     /// Evaluates mixed contacts and bonds and adds their current loads to the spheres and level-set particles.
     /// @param[in,out] spheres Sphere poses and velocities supply the response and their loads accumulate this step.
-    /// @param[in,out] levelSets Level-set particle states and their accumulated force and torque.
+    /// @param[in,out] levelSetParticles Level-set particle states and their accumulated force and torque.
     /// @param[in,out] interactions Current contact and bond responses, including their histories.
     /// @param timeStep Integration interval [s].
     void launchAssembleInteractionForces(
         SphereStorage& spheres,
-        LevelSetParticleStorage& levelSets,
+        LevelSetParticleStorage& levelSetParticles,
         SphereRelatedInteractionStorage& interactions,
         const ParticleMaterialStorage& particleMaterials,
         const LinearContactMaterialStorage& contactMaterials,
@@ -66,7 +66,7 @@ namespace fundem
     /// @param periodicAxes Periodic axes in x, y, z order.
     void launchAssembleInteractionForces(
         SphereStorage& spheres,
-        LevelSetParticleStorage& levelSets,
+        LevelSetParticleStorage& levelSetParticles,
         SphereRelatedInteractionStorage& interactions,
         const ParticleMaterialStorage& particleMaterials,
         const LinearContactMaterialStorage& contactMaterials,
@@ -77,11 +77,11 @@ namespace fundem
         Real timeStep);
 
     /// Evaluates nodal contacts and particle bonds and adds their current loads to both level-set particles.
-    /// @param[in,out] levelSets Level-set particle states and their accumulated force and torque.
+    /// @param[in,out] levelSetParticles Level-set particle states and their accumulated force and torque.
     /// @param[in,out] interactions Current contact and bond responses, including their histories.
     /// @param timeStep Integration interval [s].
     void launchAssembleInteractionForces(
-        LevelSetParticleStorage& levelSets,
+        LevelSetParticleStorage& levelSetParticles,
         LevelSetInteractionStorage& interactions,
         const LevelSetContactMaterialStorage& contactMaterials,
         const BondMaterialStorage& bondMaterials,
@@ -92,7 +92,7 @@ namespace fundem
     /// @param domainLength Domain lengths [m].
     /// @param periodicAxes Periodic axes in x, y, z order.
     void launchAssembleInteractionForces(
-        LevelSetParticleStorage& levelSets,
+        LevelSetParticleStorage& levelSetParticles,
         LevelSetInteractionStorage& interactions,
         const LevelSetContactMaterialStorage& contactMaterials,
         const BondMaterialStorage& bondMaterials,

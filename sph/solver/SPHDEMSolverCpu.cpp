@@ -25,10 +25,10 @@ namespace fundem
         // The backend starts with no loads and publishes one per configured wall owner.
         for (std::size_t owner = 0; owner < loads.size(); ++owner)
         {
-            const auto row = states[wallBindings_[owner].levelSetRow];
+            const auto row = states[wallBindings_[owner].levelSetRow_];
             const auto& load = loads[owner];
-            row.force += load.force;
-            row.torque += load.torque + cross(load.torqueCenter - row.position, load.force);
+            row.force_ += load.force_;
+            row.torque_ += load.torque_ + cross(load.torqueCenter_ - row.position_, load.force_);
         }
     }
 } // namespace fundem

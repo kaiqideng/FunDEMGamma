@@ -36,10 +36,10 @@ namespace
     constexpr Real k_torsionalStiffness = 4;
     struct CouplingLoads
     {
-        Vec3 externalForce;
-        Vec3 externalTorque;
-        Vec3 couplingForce;
-        Vec3 couplingTorque;
+        Vec3 externalForce_;
+        Vec3 externalTorque_;
+        Vec3 couplingForce_;
+        Vec3 couplingTorque_;
     };
 
     constexpr CouplingLoads k_levelSetLoads{{1000, 0, 0}, {0, 0, 4000}, {3000, 0, 0}, {0, 0, 8000}};
@@ -65,19 +65,19 @@ namespace
     {
     public:
         TemporaryDirectory()
-            : path(fs::temp_directory_path() /
+            : path_(fs::temp_directory_path() /
                   ("fundemgamma-dem-solver-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())))
         {
-            require(fs::create_directory(path), "Could not create the DEMSolver test directory.");
+            require(fs::create_directory(path_), "Could not create the DEMSolver test directory.");
         }
 
         ~TemporaryDirectory()
         {
             std::error_code error;
-            fs::remove_all(path, error);
+            fs::remove_all(path_, error);
         }
 
-        const fs::path path;
+        const fs::path path_;
     };
 
     /// Builds a small contact model through the normal DEMSolver configuration interface.
@@ -162,7 +162,7 @@ namespace
             geometry.setGrid({-0.5, -0.5, -0.5}, {2, 2, 2}, 1);
             geometry.setVolume(1);
             geometry.setUnitDensityInertiaTensor(Mat3::diagonal({2, 3, 4}));
-            geometry.setSignedDistances(std::vector<SignedDistance>(8));
+            geometry.setSignedDistances(std::vector<Real>(8));
             std::vector<SurfaceNode> nodes(3);
             nodes[0].setLocalPosition({-0.5, -0.5, 0});
             nodes[1].setLocalPosition({0.5, -0.5, 0});
@@ -250,14 +250,14 @@ namespace
             addBox({0.65, 3, 0}, true);
         }
 
-        std::vector<std::size_t> evaluatedSteps;
-        std::vector<std::size_t> levelSetCoupledSteps;
-        std::vector<std::size_t> sphereCoupledSteps;
-        bool probeCouplingLoads{false};
-        fs::path initialFrameBlocker;
-        std::size_t failingStep{std::numeric_limits<std::size_t>::max()};
-        PrescribedMotion prescribedMotion{PrescribedMotion::None};
-        int initialSphereContacts{-1};
+        std::vector<std::size_t> evaluatedSteps_;
+        std::vector<std::size_t> levelSetCoupledSteps_;
+        std::vector<std::size_t> sphereCoupledSteps_;
+        bool probeCouplingLoads_{false};
+        fs::path initialFrameBlocker_;
+        std::size_t failingStep_{std::numeric_limits<std::size_t>::max()};
+        PrescribedMotion prescribedMotion_{PrescribedMotion::None};
+        int initialSphereContacts_{-1};
 
     private:
         /// Applies the selected sphere motion before the CPU contact search.
@@ -265,21 +265,21 @@ namespace
             const DEMParticleMotionHost<Sphere>& spheres, const DEMParticleMotionHost<LevelSetParticle>&,
             std::size_t evaluationStep) override
         {
-            if (prescribedMotion == PrescribedMotion::SeparateSpheres && evaluationStep == 0)
+            if (prescribedMotion_ == PrescribedMotion::SeparateSpheres && evaluationStep == 0)
             {
-                spheres[1].position = separatedPosition_;
+                spheres[1].position_ = separatedPosition_;
             }
-            if (prescribedMotion == PrescribedMotion::RotateContactNormal)
+            if (prescribedMotion_ == PrescribedMotion::RotateContactNormal)
             {
                 if (evaluationStep == 0)
                 {
-                    spheres[0].velocity = spheres[1].velocity = Vec3::zero();
-                    spheres[0].angularVelocity = initialSpin_;
+                    spheres[0].velocity_ = spheres[1].velocity_ = Vec3::zero();
+                    spheres[0].angularVelocity_ = initialSpin_;
                 }
                 else if (evaluationStep == 2)
                 {
-                    spheres[1].position = rotatedPosition_;
-                    spheres[0].angularVelocity = Vec3::zero();
+                    spheres[1].position_ = rotatedPosition_;
+                    spheres[0].angularVelocity_ = Vec3::zero();
                 }
             }
         }
@@ -292,17 +292,17 @@ namespace
         {
             auto* positions = spheres.fieldData<PointMass::PositionField>();
             auto* angularVelocities = spheres.fieldData<RigidBody::AngularVelocityField>();
-            if (prescribedMotion == PrescribedMotion::SeparateSpheres && evaluationStep == 0)
+            if (prescribedMotion_ == PrescribedMotion::SeparateSpheres && evaluationStep == 0)
             {
                 throwOnCudaError(cudaMemcpyAsync(positions + 1, &separatedPosition_, sizeof(Vec3),
                                                  cudaMemcpyHostToDevice, stream));
             }
-            if (prescribedMotion == PrescribedMotion::RotateContactNormal)
+            if (prescribedMotion_ == PrescribedMotion::RotateContactNormal)
             {
                 if (evaluationStep == 0)
                 {
                     throwOnCudaError(cudaMemsetAsync(
-                        spheres.fieldData<PointMass::VelocityField>(), 0, spheres.size * sizeof(Vec3), stream));
+                        spheres.fieldData<PointMass::VelocityField>(), 0, spheres.size_ * sizeof(Vec3), stream));
                     throwOnCudaError(cudaMemcpyAsync(angularVelocities, &initialSpin_, sizeof(Vec3),
                                                      cudaMemcpyHostToDevice, stream));
                 }
@@ -332,13 +332,13 @@ namespace
         {
             if (evaluationStep == 0)
             {
-                initialSphereContacts = sphereInteractions.contactCount();
+                initialSphereContacts_ = sphereInteractions.contactCount();
             }
-            if (prescribedMotion == PrescribedMotion::RotateContactNormal)
+            if (prescribedMotion_ == PrescribedMotion::RotateContactNormal)
             {
-                for (std::size_t row = 0; row < spheres.size; ++row)
+                for (std::size_t row = 0; row < spheres.size_; ++row)
                 {
-                    spheres[row].force = spheres[row].torque = Vec3::zero();
+                    spheres[row].force_ = spheres[row].torque_ = Vec3::zero();
                 }
             }
             setExternalCouplingLoadsHost(spheres, k_sphereLoads, evaluationStep);
@@ -351,18 +351,18 @@ namespace
             const DEMParticleStatesHost<Sphere>& spheres,
             const DEMParticleStatesHost<LevelSetParticle>& levelSets) override
         {
-            if (probeCouplingLoads)
+            if (probeCouplingLoads_)
             {
                 const bool hasHostSpheres = mode_ == DEMExecutionMode::Cpu;
-                require(mode_ != DEMExecutionMode::Gpu && levelSets.size == 1 &&
-                            spheres.size == (hasHostSpheres ? 1 : 0),
+                require(mode_ != DEMExecutionMode::Gpu && levelSets.size_ == 1 &&
+                            spheres.size_ == (hasHostSpheres ? 1 : 0),
                         "The host coupling hook received the wrong backend or particle rows.");
                 const auto row = levelSets[0];
-                addProbedCouplingLoads(row.force, row.torque, levelSetCoupledSteps, k_levelSetLoads);
+                addProbedCouplingLoads(row.force_, row.torque_, levelSetCoupledSteps_, k_levelSetLoads);
                 if (hasHostSpheres)
                 {
                     const auto sphere = spheres[0];
-                    addProbedCouplingLoads(sphere.force, sphere.torque, sphereCoupledSteps, k_sphereLoads);
+                    addProbedCouplingLoads(sphere.force_, sphere.torque_, sphereCoupledSteps_, k_sphereLoads);
                 }
             }
         }
@@ -375,12 +375,12 @@ namespace
             const SphereRelatedInteractionStorage&, const SphereRelatedInteractionStorage&,
             const LevelSetInteractionStorage&, std::size_t evaluationStep, cudaStream_t stream) override
         {
-            if (prescribedMotion == PrescribedMotion::RotateContactNormal)
+            if (prescribedMotion_ == PrescribedMotion::RotateContactNormal)
             {
                 throwOnCudaError(cudaMemsetAsync(
-                    spheres.fieldData<PointMass::ForceField>(), 0, spheres.size * sizeof(Vec3), stream));
+                    spheres.fieldData<PointMass::ForceField>(), 0, spheres.size_ * sizeof(Vec3), stream));
                 throwOnCudaError(cudaMemsetAsync(
-                    spheres.fieldData<RigidBody::TorqueField>(), 0, spheres.size * sizeof(Vec3), stream));
+                    spheres.fieldData<RigidBody::TorqueField>(), 0, spheres.size_ * sizeof(Vec3), stream));
             }
             setExternalCouplingLoadsDevice(spheres, k_sphereLoads, evaluationStep, stream);
             setExternalCouplingLoadsDevice(levelSets, k_levelSetLoads, evaluationStep, stream);
@@ -393,12 +393,12 @@ namespace
             const SphereRelatedInteractionStorage&, const SphereRelatedInteractionStorage&,
             const LevelSetInteractionStorage::ConstHostView&, std::size_t evaluationStep, cudaStream_t stream) override
         {
-            if (prescribedMotion == PrescribedMotion::RotateContactNormal)
+            if (prescribedMotion_ == PrescribedMotion::RotateContactNormal)
             {
                 throwOnCudaError(cudaMemsetAsync(
-                    spheres.fieldData<PointMass::ForceField>(), 0, spheres.size * sizeof(Vec3), stream));
+                    spheres.fieldData<PointMass::ForceField>(), 0, spheres.size_ * sizeof(Vec3), stream));
                 throwOnCudaError(cudaMemsetAsync(
-                    spheres.fieldData<RigidBody::TorqueField>(), 0, spheres.size * sizeof(Vec3), stream));
+                    spheres.fieldData<RigidBody::TorqueField>(), 0, spheres.size_ * sizeof(Vec3), stream));
             }
             setExternalCouplingLoadsDevice(spheres, k_sphereLoads, evaluationStep, stream);
             setExternalCouplingLoadsHost(levelSets, k_levelSetLoads, evaluationStep);
@@ -411,17 +411,17 @@ namespace
             const DEMParticleStatesDevice<LevelSetParticleStorage>& levelSets,
             cudaStream_t stream) override
         {
-            if (probeCouplingLoads)
+            if (probeCouplingLoads_)
             {
                 const bool hasDeviceLevelSets = mode_ == DEMExecutionMode::Gpu;
-                require(mode_ != DEMExecutionMode::Cpu && spheres.size == 1 &&
-                            levelSets.size == (hasDeviceLevelSets ? 1 : 0),
+                require(mode_ != DEMExecutionMode::Cpu && spheres.size_ == 1 &&
+                            levelSets.size_ == (hasDeviceLevelSets ? 1 : 0),
                         "The device coupling hook received the wrong backend or particle rows.");
                 if (hasDeviceLevelSets)
                 {
-                    addProbedCouplingLoadsDevice(levelSetCoupledSteps, levelSets, k_levelSetLoads, stream);
+                    addProbedCouplingLoadsDevice(levelSetCoupledSteps_, levelSets, k_levelSetLoads, stream);
                 }
-                addProbedCouplingLoadsDevice(sphereCoupledSteps, spheres, k_sphereLoads, stream);
+                addProbedCouplingLoadsDevice(sphereCoupledSteps_, spheres, k_sphereLoads, stream);
             }
         }
 
@@ -430,11 +430,12 @@ namespace
         void setExternalCouplingLoadsDevice(const DEMParticleStatesDevice<t_storage>& particles,
                                             const CouplingLoads& loads, std::size_t evaluationStep, cudaStream_t stream)
         {
-            if (probeCouplingLoads)
+            if (probeCouplingLoads_)
             {
-                require(particles.size == 1, "The external load hook did not receive its device fixture row.");
+                require(particles.size_ == 1, "The external load hook did not receive its device fixture row.");
                 const Real scale = 1 + static_cast<Real>(evaluationStep);
-                writeCouplingLoadsDevice(particles, scale * loads.externalForce, scale * loads.externalTorque, stream);
+                writeCouplingLoadsDevice(
+                    particles, scale * loads.externalForce_, scale * loads.externalTorque_, stream);
             }
         }
 
@@ -475,13 +476,13 @@ namespace
         void setExternalCouplingLoadsHost(const DEMParticleStatesHost<t_particle>& particles,
                                           const CouplingLoads& loads, std::size_t evaluationStep)
         {
-            if (probeCouplingLoads)
+            if (probeCouplingLoads_)
             {
-                require(particles.size == 1, "The external load hook did not receive its host fixture row.");
+                require(particles.size_ == 1, "The external load hook did not receive its host fixture row.");
                 const Real scale = 1 + static_cast<Real>(evaluationStep);
                 const auto row = particles[0];
-                row.force = scale * loads.externalForce;
-                row.torque = scale * loads.externalTorque;
+                row.force_ = scale * loads.externalForce_;
+                row.torque_ = scale * loads.externalTorque_;
             }
         }
 
@@ -493,28 +494,28 @@ namespace
             const CouplingLoads& loads)
         {
             const std::size_t evaluationStep = stepIndex();
-            require(evaluatedSteps.size() == coupledSteps.size() + 1 && evaluatedSteps.back() == evaluationStep,
+            require(evaluatedSteps_.size() == coupledSteps.size() + 1 && evaluatedSteps_.back() == evaluationStep,
                     "The coupling hook must follow exactly one external load evaluation at the same step.");
             const Real scale = 1 + static_cast<Real>(evaluationStep);
-            require(force == scale * loads.externalForce && torque == scale * loads.externalTorque,
+            require(force == scale * loads.externalForce_ && torque == scale * loads.externalTorque_,
                     "The coupling hook must see the external force and torque for the current step.");
-            force += scale * loads.couplingForce;
-            torque += scale * loads.couplingTorque;
+            force += scale * loads.couplingForce_;
+            torque += scale * loads.couplingTorque_;
             coupledSteps.push_back(evaluationStep);
         }
 
         /// Records a force dispatch and applies the requested failure fixture.
         void recordLoadEvaluation(std::size_t step)
         {
-            evaluatedSteps.push_back(step);
-            if (step == 0 && !initialFrameBlocker.empty())
+            evaluatedSteps_.push_back(step);
+            if (step == 0 && !initialFrameBlocker_.empty())
             {
-                fs::create_directories(initialFrameBlocker.parent_path());
-                std::ofstream(initialFrameBlocker) << "Intentional frame collision.";
-                require(fs::is_regular_file(initialFrameBlocker), "Could not block the initial animation frame.");
-                initialFrameBlocker.clear();
+                fs::create_directories(initialFrameBlocker_.parent_path());
+                std::ofstream(initialFrameBlocker_) << "Intentional frame collision.";
+                require(fs::is_regular_file(initialFrameBlocker_), "Could not block the initial animation frame.");
+                initialFrameBlocker_.clear();
             }
-            if (step == failingStep)
+            if (step == failingStep_)
             {
                 throw std::runtime_error("Intentional load calculation error.");
             }
@@ -536,12 +537,12 @@ namespace
         solver.run();
         require(solver.state() == DEMSolverState::Configurating && solver.stepIndex() == 0 && solver.time() == 0,
                 "A run without steps changed the DEMSolver state or clock.");
-        require(solver.evaluatedSteps.empty() && !fs::exists(root), "A run without steps did work.");
+        require(solver.evaluatedSteps_.empty() && !fs::exists(root), "A run without steps did work.");
         solver.setAnimationOutputIntervalSteps(3);
     }
 
     /// Checks strict radius clearance using a face node and a smaller interior distance.
-    void checkLevelSetGridBoundaryClearance(const fs::path& root)
+    void checkSdfGridBoundaryClearance(const fs::path& root)
     {
         for (const Real boundaryDistance : {-k_sphereRadius, Real{0}, 0.5 * k_sphereRadius,
                                            k_sphereRadius, 2 * k_sphereRadius})
@@ -552,9 +553,9 @@ namespace
 
             GeometryInput geometry;
             geometry.setGrid({-1, -1, -1}, {3, 3, 3}, 1);
-            std::vector<SignedDistance> distances(27);
-            distances[4].setValue(boundaryDistance);
-            distances[13].setValue(0.25 * k_sphereRadius);
+            std::vector<Real> distances(27);
+            distances[4] = boundaryDistance;
+            distances[13] = 0.25 * k_sphereRadius;
             geometry.setSignedDistances(std::move(distances));
             solver.add(geometry);
 
@@ -639,7 +640,7 @@ namespace
         solver.run();
         require(solver.stepIndex() == 2 && solver.state() == DEMSolverState::Configurating,
                 "The modified model did not advance one step.");
-        require(solver.evaluatedSteps == std::vector<std::size_t>{0, 1, 1, 2},
+        require(solver.evaluatedSteps_ == std::vector<std::size_t>{0, 1, 1, 2},
                 "The continuation did not evaluate loads at its starting step.");
         const auto& sphere = solver.spheres().host(0);
         require(isNearlyEqual(sphere.position().x, firstPosition + expectedVelocity * k_timeStep, 1.e-12, 0),
@@ -651,8 +652,8 @@ namespace
                                      const Vec3& initialVelocity, const CouplingLoads& loads)
     {
         const Real halfTimeStep = 0.5 * k_timeStep;
-        const Vec3 initialForce = loads.externalForce + loads.couplingForce;
-        const Vec3 initialTorque = loads.externalTorque + loads.couplingTorque;
+        const Vec3 initialForce = loads.externalForce_ + loads.couplingForce_;
+        const Vec3 initialTorque = loads.externalTorque_ + loads.couplingTorque_;
         const Vec3 finalForce = 2 * initialForce;
         const Vec3 finalTorque = 2 * initialTorque;
         const Vec3 driftVelocity = initialVelocity + halfTimeStep * particle.inverseMass() * initialForce;
@@ -677,21 +678,21 @@ namespace
         DEMSolverProbe solver(root, mode);
         solver.configure();
         solver.addMovingLevelSet();
-        solver.probeCouplingLoads = true;
+        solver.probeCouplingLoads_ = true;
         solver.addSteps(1);
         solver.initialize();
 
         const std::vector<std::size_t> initialEvaluations{0};
-        require(solver.evaluatedSteps == initialEvaluations &&
-                solver.levelSetCoupledSteps == initialEvaluations && solver.sphereCoupledSteps == initialEvaluations,
+        require(solver.evaluatedSteps_ == initialEvaluations &&
+                solver.levelSetCoupledSteps_ == initialEvaluations && solver.sphereCoupledSteps_ == initialEvaluations,
                 "Initialization did not evaluate the external and coupling loads at step zero.");
 
         solver.step();
         solver.finalize();
         const std::vector<std::size_t> completedEvaluations{0, 1};
-        require(solver.evaluatedSteps == completedEvaluations &&
-                solver.levelSetCoupledSteps == completedEvaluations &&
-                solver.sphereCoupledSteps == completedEvaluations,
+        require(solver.evaluatedSteps_ == completedEvaluations &&
+                solver.levelSetCoupledSteps_ == completedEvaluations &&
+                solver.sphereCoupledSteps_ == completedEvaluations,
                 "The completed step must evaluate external loads and both coupling hooks once.");
         checkIntegratedCouplingLoads(solver.spheres().host(0), {-0.25, 0, 0}, {0, 1, 0}, k_sphereLoads);
         checkIntegratedCouplingLoads(solver.levelSetParticles().host(0), {0, 3, 0}, {0, 2, 0}, k_levelSetLoads);
@@ -735,14 +736,14 @@ namespace
         DEMSolverProbe solver(root, mode);
         solver.configure();
         solver.addSphere(0.25);
-        solver.prescribedMotion = PrescribedMotion::SeparateSpheres;
+        solver.prescribedMotion_ = PrescribedMotion::SeparateSpheres;
         solver.addSteps(1);
         solver.run();
         require(isNearlyEqual(solver.spheres().host(1).position().x, 3),
                 "The prescribed step-zero sphere position was not applied.");
         if (mode == DEMExecutionMode::Cpu)
         {
-            require(solver.initialSphereContacts == 0, "The initial loads saw contacts from the unmodified pose.");
+            require(solver.initialSphereContacts_ == 0, "The initial loads saw contacts from the unmodified pose.");
         }
     }
 
@@ -786,7 +787,7 @@ namespace
         solver.configure();
         solver.addSteps(1);
         solver.run();
-        solver.failingStep = 2;
+        solver.failingStep_ = 2;
         solver.addSteps(1);
         bool failed = false;
         try
@@ -800,7 +801,7 @@ namespace
             failed = true;
         }
         require(failed && solver.state() == DEMSolverState::Stepping, "A partial step entered output recovery.");
-        require(solver.evaluatedSteps == std::vector<std::size_t>{0, 1, 1, 2},
+        require(solver.evaluatedSteps_ == std::vector<std::size_t>{0, 1, 1, 2},
                 "A continuation without model edits did not reevaluate its starting loads.");
         require(solver.stepIndex() == 1 && solver.time() == k_timeStep, "A failed calculation changed step and time.");
         require(!fs::exists(root / "animation/frame_step_000000000002.vtkhdf"), "A partial step was written.");
@@ -872,12 +873,12 @@ namespace
         DEMSolverProbe solver(root, mode);
         solver.configure();
         solver.addSphere(0.25);
-        solver.prescribedMotion = PrescribedMotion::RotateContactNormal;
+        solver.prescribedMotion_ = PrescribedMotion::RotateContactNormal;
         solver.setAnimationOutputIntervalSteps(1);
         AnimationOutputFields fields;
-        fields.sphereRelatedContacts.add<SphereRelatedContact::TorsionalSpringDeformationField>("twist");
-        fields.sphereRelatedContacts.add<SphereRelatedContact::TorsionalElasticEnergyField>("twist_energy");
-        fields.sphereRelatedContacts.add<SphereRelatedContact::TorqueField>("torque");
+        fields.sphereRelatedContacts_.add<SphereRelatedContact::TorsionalSpringDeformationField>("twist");
+        fields.sphereRelatedContacts_.add<SphereRelatedContact::TorsionalElasticEnergyField>("twist_energy");
+        fields.sphereRelatedContacts_.add<SphereRelatedContact::TorqueField>("torque");
         solver.setAnimationOutputFields(fields);
         solver.addSteps(1);
         solver.run();
@@ -908,13 +909,13 @@ namespace
     void checkFastStart(const fs::path& root, DEMExecutionMode mode)
     {
         AnimationOutputFields fields;
-        fields.sphereRelatedContacts.add<SphereRelatedContact::TorsionalSpringDeformationField>("twist");
+        fields.sphereRelatedContacts_.add<SphereRelatedContact::TorsionalSpringDeformationField>("twist");
         const auto configureModel = [&](DEMSolverProbe& solver)
         {
             solver.configure();
             solver.addSphere(0.25);
             solver.addMovingLevelSet({1, 2, 3});
-            solver.prescribedMotion = PrescribedMotion::RotateContactNormal;
+            solver.prescribedMotion_ = PrescribedMotion::RotateContactNormal;
             solver.setAnimationOutputIntervalSteps(1);
             solver.setAnimationOutputFields(fields);
         };
@@ -923,7 +924,7 @@ namespace
         configureModel(continuous);
         continuous.addSteps(1);
         continuous.run();
-        continuous.prescribedMotion = PrescribedMotion::None;
+        continuous.prescribedMotion_ = PrescribedMotion::None;
         continuous.addSteps(1);
         continuous.run();
 
@@ -954,14 +955,14 @@ namespace
                     "Loading fast start changed an archived particle state.");
         }
         restored.run();
-        require(!fs::exists(restoredDirectory) && restored.evaluatedSteps.empty() &&
+        require(!fs::exists(restoredDirectory) && restored.evaluatedSteps_.empty() &&
                 restored.stepIndex() == 0 && restored.time() == 0,
                 "A loaded model advanced or generated output before the caller scheduled new steps.");
         restored.addSteps(1);
         restored.run();
         checkFastStartClock(restoredDirectory / "restart.fstart", 1);
         const auto initialFrame = restoredDirectory / "animation/frame_step_000000000000.vtkhdf";
-        require(restored.evaluatedSteps == std::vector<std::size_t>{0, 1} &&
+        require(restored.evaluatedSteps_ == std::vector<std::size_t>{0, 1} &&
                 readAttribute(initialFrame, "/ONDEM/Scene", "iteration") == 0 &&
                 readAttribute(initialFrame, "/ONDEM/Scene", "time") == 0,
                 "A loaded model must evaluate and write its first frame at step and time zero.");
@@ -990,15 +991,15 @@ namespace
         DEMSolverProbe refreshed(loadSourceDirectory, mode);
         refreshed.configureExecution();
         refreshed.loadFastStart(loadSourceDirectory / "restart.fstart");
-        refreshed.probeCouplingLoads = true;
+        refreshed.probeCouplingLoads_ = true;
         refreshed.addSteps(1);
         refreshed.initialize();
         refreshed.finalize();
         const auto& refreshedBody = refreshed.levelSetParticles().host(0);
         require(refreshed.stepIndex() == 0 && refreshed.time() == 0 &&
-                refreshed.evaluatedSteps == std::vector<std::size_t>{0} &&
-                refreshedBody.force() == k_levelSetLoads.externalForce + k_levelSetLoads.couplingForce &&
-                refreshedBody.torque() == k_levelSetLoads.externalTorque + k_levelSetLoads.couplingTorque,
+                refreshed.evaluatedSteps_ == std::vector<std::size_t>{0} &&
+                refreshedBody.force() == k_levelSetLoads.externalForce_ + k_levelSetLoads.couplingForce_ &&
+                refreshedBody.torque() == k_levelSetLoads.externalTorque_ + k_levelSetLoads.couplingTorque_,
                 "Checkpoint initialization did not apply the new loads at zero time.");
         const auto levelSetPositions = readValues(
             loadSourceDirectory / "animation/frame_step_000000000000.vtkhdf", "/VTKHDF/level_sets/Points");
@@ -1017,11 +1018,13 @@ namespace
         continuous.run();
 
         AnimationOutputFields contactFields;
-        contactFields.sphereRelatedContacts.add<Contact::ForceField>("force");
-        contactFields.sphereRelatedContacts.add<SphereRelatedContact::TorqueField>("torque");
-        contactFields.sphereRelatedContacts.add<SphereRelatedContact::SlidingSpringDeformationField>("sliding_spring_deformation");
-        contactFields.levelSetContacts.add<Contact::ForceField>("force");
-        contactFields.levelSetContacts.add<LevelSetContact::TangentialSpringDeformationField>("tangential_spring_deformation");
+        contactFields.sphereRelatedContacts_.add<Contact::ForceField>("force");
+        contactFields.sphereRelatedContacts_.add<SphereRelatedContact::TorqueField>("torque");
+        contactFields.sphereRelatedContacts_.add<SphereRelatedContact::SlidingSpringDeformationField>(
+            "sliding_spring_deformation");
+        contactFields.levelSetContacts_.add<Contact::ForceField>("force");
+        contactFields.levelSetContacts_.add<LevelSetContact::TangentialSpringDeformationField>(
+            "tangential_spring_deformation");
 
         DEMSolverProbe split(root / "split", mode);
         split.configureContactArchive();
@@ -1070,10 +1073,21 @@ namespace
         copy.configureExecution();
         copy.setAnimationOutputFields(contactFields);
         copy.loadFastStart(source);
+        const auto savedDistances = readValues(source, "/model/geometries/0/signed_distances/value");
+        require(!savedDistances.empty() && savedDistances.size() == split.geometries().signedDistanceCount(0) &&
+                    savedDistances.size() == copy.geometries().signedDistanceCount(0),
+                "Fast-start signed-distance array size changed.");
+        for (std::size_t sdfNodeIndex = 0; sdfNodeIndex < savedDistances.size(); ++sdfNodeIndex)
+        {
+            const Real originalDistance = split.geometries().signedDistance(0, sdfNodeIndex);
+            require(savedDistances[sdfNodeIndex] == originalDistance &&
+                        copy.geometries().signedDistance(0, sdfNodeIndex) == originalDistance,
+                    "Fast-start changed a signed-distance sample.");
+        }
         copy.initialize();
         copy.finalize();
         copy.writeAnimationFrame();
-        require(copy.stepIndex() == 0 && copy.time() == 0 && copy.evaluatedSteps == std::vector<std::size_t>{0},
+        require(copy.stepIndex() == 0 && copy.time() == 0 && copy.evaluatedSteps_ == std::vector<std::size_t>{0},
                 "Inspecting restored active contacts must evaluate loads once at the new starting clock.");
 
         const auto restoredDirectory = root / "restored";
@@ -1082,7 +1096,8 @@ namespace
         restored.loadFastStart(source);
         restored.addSteps(1);
         restored.run();
-        require(restored.evaluatedSteps == std::vector<std::size_t>{0, 1}, "Continuation did not evaluate loads from step zero.");
+        require(restored.evaluatedSteps_ == std::vector<std::size_t>{0, 1},
+                "Continuation did not evaluate loads from step zero.");
 
         const auto expected = root / "continuous/restart.fstart";
         const auto actual = restoredDirectory / "restart.fstart";
@@ -1204,12 +1219,12 @@ namespace
                     fs::is_regular_file(initializationOnly / "animation/geometry.vtkhdf") &&
                     !fs::exists(initializationOnly / "animation/frame_step_000000000000.vtkhdf"),
                     "Initialization with no remaining steps must write only the animation geometry.");
-            require(solver.evaluatedSteps == std::vector<std::size_t>{0},
+            require(solver.evaluatedSteps_ == std::vector<std::size_t>{0},
                     "Explicit initialization with no remaining steps did not evaluate loads.");
             solver.finalize();
             solver.addSteps(1);
             solver.run();
-            require(solver.evaluatedSteps == std::vector<std::size_t>{0, 0, 1} &&
+            require(solver.evaluatedSteps_ == std::vector<std::size_t>{0, 0, 1} &&
                     fs::is_regular_file(initializationOnly / "animation/frame_step_000000000000.vtkhdf"),
                     "Preparing without steps prevented the first run from evaluating or recording its initial state.");
         }
@@ -1221,17 +1236,17 @@ namespace
             solver.addSteps(2);
             solver.initialize();
             const auto animation = initializationOutput / "animation";
-            require(solver.stepIndex() == 0 && solver.evaluatedSteps == std::vector<std::size_t>{0} &&
+            require(solver.stepIndex() == 0 && solver.evaluatedSteps_ == std::vector<std::size_t>{0} &&
                     !fs::exists(initializationOutput / "restart.fstart") &&
                     fs::is_regular_file(animation / "frame_step_000000000000.vtkhdf"),
                     "Initialization did not evaluate and publish the initial frame before stepping.");
             solver.finalize();
             solver.initialize();
-            require(solver.evaluatedSteps == std::vector<std::size_t>{0, 0},
+            require(solver.evaluatedSteps_ == std::vector<std::size_t>{0, 0},
                     "Repeated initialization did not evaluate the initial loads again.");
 
             solver.step();
-            require(solver.evaluatedSteps == std::vector<std::size_t>{0, 0, 1} &&
+            require(solver.evaluatedSteps_ == std::vector<std::size_t>{0, 0, 1} &&
                     readAnimationScene(animation).find("frame_step_000000000000.vtkhdf") != std::string::npos,
                     "The first step did not reuse the loads evaluated during initialization.");
             solver.finalize();
@@ -1262,7 +1277,7 @@ namespace
             solver.configure();
             solver.setAnimationOutputIntervalSteps(1);
             solver.addSteps(2);
-            solver.failingStep = 2;
+            solver.failingStep_ = 2;
             try
             {
                 solver.run();
@@ -1298,7 +1313,7 @@ namespace
         solver.addMovingLevelSet();
         solver.setAnimationOutputIntervalSteps(3);
         AnimationOutputFields fields;
-        fields.spheres.add<PointMass::InverseMassField>("inverse_mass");
+        fields.spheres_.add<PointMass::InverseMassField>("inverse_mass");
         solver.setAnimationOutputFields(fields);
         solver.addSteps(4);
         solver.run();
@@ -1375,7 +1390,7 @@ namespace
             DEMSolverProbe solver(initialOutput, mode);
             solver.configure();
             solver.setAnimationOutputIntervalSteps(1);
-            solver.initialFrameBlocker = blocker;
+            solver.initialFrameBlocker_ = blocker;
             solver.addSteps(1);
 
             bool failed = false;
@@ -1449,12 +1464,12 @@ namespace
         require(solver.spheres().size() == 3, "Finalizing an output failure did not unlock model additions.");
         require(!fs::exists(frame), "The failed animation frame was published.");
         checkFastStartClock(archive, 1);
-        const auto evaluations = solver.evaluatedSteps;
+        const auto evaluations = solver.evaluatedSteps_;
         require(fs::remove(blocker), "Could not remove the output blocker.");
         solver.addSteps(0);
         solver.run();
         require(solver.state() == DEMSolverState::Configurating && solver.stepIndex() == 2 &&
-                solver.evaluatedSteps == evaluations && !fs::exists(frame),
+                solver.evaluatedSteps_ == evaluations && !fs::exists(frame),
                 "A run with no remaining steps attempted to replay the failed output.");
         checkFastStartClock(archive, 1);
 
@@ -1473,11 +1488,11 @@ int main(int argc, char** argv)
     const TemporaryDirectory temporary;
     if (argc == 1)
     {
-        checkEmptyRun(temporary.path / "empty", DEMExecutionMode::Cpu);
+        checkEmptyRun(temporary.path_ / "empty", DEMExecutionMode::Cpu);
 #if !FUNDEMGAMMA_HAS_CUDA
         for (const auto mode : {DEMExecutionMode::Gpu, DEMExecutionMode::Hybrid})
         {
-            DEMSolverProbe unsupported(temporary.path / "unsupported_backend", mode);
+            DEMSolverProbe unsupported(temporary.path_ / "unsupported_backend", mode);
             bool rejected = false;
             try
             {
@@ -1490,14 +1505,14 @@ int main(int argc, char** argv)
             require(rejected, "A CPU-only DEMSolver must reject CUDA execution modes.");
         }
 #endif
-        checkLevelSetGridBoundaryClearance(temporary.path / "boundary_clearance");
-        checkLevelSetOverlapForces(temporary.path / "level_set_overlap", DEMExecutionMode::Cpu);
-        checkNewModelForces(temporary.path / "new_model", DEMExecutionMode::Cpu);
-        checkCouplingLoads(temporary.path / "coupling_loads", DEMExecutionMode::Cpu);
-        checkBondMaterial(temporary.path / "bond_material");
-        checkPrescribedMotion(temporary.path / "prescribed_motion", DEMExecutionMode::Cpu);
-        checkTorqueFreeRotation(temporary.path / "torque_free", DEMExecutionMode::Cpu);
-        checkCalculationFailure(temporary.path / "calculation_failure", DEMExecutionMode::Cpu);
+        checkSdfGridBoundaryClearance(temporary.path_ / "boundary_clearance");
+        checkLevelSetOverlapForces(temporary.path_ / "level_set_overlap", DEMExecutionMode::Cpu);
+        checkNewModelForces(temporary.path_ / "new_model", DEMExecutionMode::Cpu);
+        checkCouplingLoads(temporary.path_ / "coupling_loads", DEMExecutionMode::Cpu);
+        checkBondMaterial(temporary.path_ / "bond_material");
+        checkPrescribedMotion(temporary.path_ / "prescribed_motion", DEMExecutionMode::Cpu);
+        checkTorqueFreeRotation(temporary.path_ / "torque_free", DEMExecutionMode::Cpu);
+        checkCalculationFailure(temporary.path_ / "calculation_failure", DEMExecutionMode::Cpu);
         return 0;
     }
 
@@ -1509,24 +1524,24 @@ int main(int argc, char** argv)
     if (argc == 3)
     {
         require(std::string_view(argv[2]) == "coupling", "Unknown DEMSolver test group.");
-        checkLevelSetOverlapForces(temporary.path / "level_set_overlap", mode);
-        checkCouplingLoads(temporary.path / "coupling_loads", mode);
+        checkLevelSetOverlapForces(temporary.path_ / "level_set_overlap", mode);
+        checkCouplingLoads(temporary.path_ / "coupling_loads", mode);
         return 0;
     }
 
 #if defined(FUNDEMGAMMA_TEST_HAS_HDF5)
     H5Eset_auto2(H5E_DEFAULT, nullptr, nullptr);
-    checkEmptyRun(temporary.path / "empty", mode);
-    checkScheduledOutputs(temporary.path / "scheduled", mode);
-    checkNewModelForces(temporary.path / "new_model", mode);
-    checkPrescribedMotion(temporary.path / "prescribed_motion", mode);
-    checkPrescribedMotionOutput(temporary.path / "prescribed_motion");
-    checkTorqueFreeRotation(temporary.path / "torque_free", mode);
-    checkTorsionHistory(temporary.path / "torsion_history", mode);
-    checkFastStart(temporary.path / "fast_start", mode);
-    checkActiveContactFastStart(temporary.path / "active_contact_fast_start", mode);
-    checkOutputFailure(temporary.path / "output_failure", mode);
-    checkCalculationFailure(temporary.path / "calculation_failure", mode);
+    checkEmptyRun(temporary.path_ / "empty", mode);
+    checkScheduledOutputs(temporary.path_ / "scheduled", mode);
+    checkNewModelForces(temporary.path_ / "new_model", mode);
+    checkPrescribedMotion(temporary.path_ / "prescribed_motion", mode);
+    checkPrescribedMotionOutput(temporary.path_ / "prescribed_motion");
+    checkTorqueFreeRotation(temporary.path_ / "torque_free", mode);
+    checkTorsionHistory(temporary.path_ / "torsion_history", mode);
+    checkFastStart(temporary.path_ / "fast_start", mode);
+    checkActiveContactFastStart(temporary.path_ / "active_contact_fast_start", mode);
+    checkOutputFailure(temporary.path_ / "output_failure", mode);
+    checkCalculationFailure(temporary.path_ / "calculation_failure", mode);
 #else
     require(false, "This DEMSolver test was compiled without HDF5.");
 #endif

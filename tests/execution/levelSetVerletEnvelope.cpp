@@ -31,10 +31,10 @@ namespace
 
     struct StepObservation
     {
-        std::map<ContactKey, LevelSetContact> contacts;
-        Vec3 wallTorque{};
-        LevelSetParticleVerletReferencePose particleReferencePose{};
-        LevelSetParticleVerletReferencePose nodeReferencePose{};
+        std::map<ContactKey, LevelSetContact> contacts_;
+        Vec3 wallTorque_{};
+        LevelSetParticleVerletReferencePose particleReferencePose_{};
+        LevelSetParticleVerletReferencePose nodeReferencePose_{};
     };
 
     void require(bool condition, const char* message)
@@ -79,8 +79,8 @@ namespace
         particles.host(k_wall).setInfiniteMass();
         particles.host(k_wall).setAngularVelocity(Vec3::unitX());
 
-        SpatialGridStorage grid;
-        grid.build(particles, geometries, {-3, -3, -3}, {3, 3, 3});
+        SpatialGridStorage levelSetParticleSpatialGrid;
+        levelSetParticleSpatialGrid.build(particles, geometries, {-3, -3, -3}, {3, 3, 3});
         LevelSetInteractionStorage interactions;
         interactions.build(particles, geometries);
         const BondMaterialStorage bondMaterials;
@@ -88,12 +88,14 @@ namespace
 #if FUNDEMGAMMA_HAS_CUDA
         const auto searchAndAssembleDevice = [&](cudaStream_t stream)
         {
-            launchUpdateParticleGridCellMapping(grid, particles, stream);
+            launchUpdateParticleGridCellMapping(levelSetParticleSpatialGrid, particles, stream);
             interactions.captureContactHistory(stream);
-            const int contactCount = useEnvelope
-                ? launchSearchLevelSetParticleVerletContacts(
-                      interactions, particles, geometries, grid, {}, {}, 0.06, 0.03, stream)
-                : launchSearchLevelSetLevelSetContacts(interactions, particles, geometries, grid, stream);
+            const int contactCount =
+                useEnvelope
+                    ? launchSearchLevelSetParticleVerletContacts(
+                          interactions, particles, geometries, levelSetParticleSpatialGrid, {}, {}, 0.06, 0.03, stream)
+                    : launchSearchLevelSetLevelSetContacts(
+                          interactions, particles, geometries, levelSetParticleSpatialGrid, stream);
             launchAssembleInteractionForces(
                 particles, interactions, laws, bondMaterials, contactCount, k_timeStep, stream);
             interactions.contacts().download(stream);
@@ -113,7 +115,7 @@ namespace
             geometries.upload(stream);
             laws.upload(stream);
             particles.upload(stream);
-            grid.upload(stream);
+            levelSetParticleSpatialGrid.upload(stream);
             interactions.upload(stream);
         }
 #else
@@ -148,27 +150,29 @@ namespace
             else
 #endif
             {
-                launchUpdateParticleGridCellMapping(grid, particles);
+                launchUpdateParticleGridCellMapping(levelSetParticleSpatialGrid, particles);
                 interactions.captureContactHistory();
-                contactCount = useEnvelope
-                    ? launchSearchLevelSetParticleVerletContacts(
-                          interactions, particles, geometries, grid, {}, {}, 0.06, 0.03)
-                    : launchSearchLevelSetLevelSetContacts(interactions, particles, geometries, grid);
+                contactCount =
+                    useEnvelope
+                        ? launchSearchLevelSetParticleVerletContacts(
+                              interactions, particles, geometries, levelSetParticleSpatialGrid, {}, {}, 0.06, 0.03)
+                        : launchSearchLevelSetLevelSetContacts(
+                              interactions, particles, geometries, levelSetParticleSpatialGrid);
                 launchAssembleInteractionForces(particles, interactions, laws, bondMaterials, k_timeStep);
             }
             auto& observation = observations.emplace_back();
             for (int row = 0; row < contactCount; ++row)
             {
                 const auto& contact = interactions.contacts().host(row);
-                observation.contacts.emplace(ContactKey{
+                observation.contacts_.emplace(ContactKey{
                     contact.masterParticleIndex(), contact.globalSurfaceNodeIndex(),
                     contact.slaveParticleIndex()}, contact);
             }
-            observation.wallTorque = particles.host(k_wall).torque();
+            observation.wallTorque_ = particles.host(k_wall).torque();
             if (useEnvelope)
             {
-                observation.particleReferencePose = interactions.particleNeighborReferencePoses().host(k_wall);
-                observation.nodeReferencePose = interactions.surfaceNodeNeighborReferencePoses().host(k_wall);
+                observation.particleReferencePose_ = interactions.particleNeighborReferencePoses().host(k_wall);
+                observation.nodeReferencePose_ = interactions.surfaceNodeNeighborReferencePoses().host(k_wall);
             }
         }
         return observations;
@@ -214,8 +218,8 @@ namespace
         {
             spheres.host(i).setRadiusAndParticleMaterialIndex(materials, i < 2 ? 0.1875 : 0.125, 0);
         }
-        SpatialGridStorage grid;
-        grid.build(walls, geometries, {-2, -2, -2}, {2, 2, 2});
+        SpatialGridStorage levelSetParticleSpatialGrid;
+        levelSetParticleSpatialGrid.build(walls, geometries, {-2, -2, -2}, {2, 2, 2});
         SphereRelatedInteractionStorage interactions;
         interactions.build(spheres);
 #if FUNDEMGAMMA_HAS_CUDA
@@ -226,7 +230,7 @@ namespace
             const auto stream = deviceStream->get();
             spheres.upload(stream);
             geometries.upload(stream);
-            grid.upload(stream);
+            levelSetParticleSpatialGrid.upload(stream);
             interactions.upload(stream);
         }
 #else
@@ -245,15 +249,17 @@ namespace
             {
                 const auto stream = deviceStream->get();
                 walls.upload(stream);
-                launchUpdateParticleGridCellMapping(grid, walls, stream);
-                contactCount = launchSearchSphereLevelSetContacts(interactions, spheres, walls, geometries, grid, stream);
+                launchUpdateParticleGridCellMapping(levelSetParticleSpatialGrid, walls, stream);
+                contactCount = launchSearchSphereLevelSetContacts(
+                    interactions, spheres, walls, geometries, levelSetParticleSpatialGrid, stream);
                 interactions.contacts().download(stream);
             }
             else
 #endif
             {
-                launchUpdateParticleGridCellMapping(grid, walls);
-                contactCount = launchSearchSphereLevelSetContacts(interactions, spheres, walls, geometries, grid);
+                launchUpdateParticleGridCellMapping(levelSetParticleSpatialGrid, walls);
+                contactCount = launchSearchSphereLevelSetContacts(
+                    interactions, spheres, walls, geometries, levelSetParticleSpatialGrid);
             }
             auto& contacts = result.emplace_back();
             for (int row = 0; row < contactCount; ++row)
@@ -305,13 +311,13 @@ namespace
         {
             const auto& expected = reference[step];
             const auto& actual = cached[step];
-            hasContacts |= !expected.contacts.empty();
-            hasNonzeroTorque |= norm(expected.wallTorque) > 1e-8;
-            require(expected.contacts.size() == actual.contacts.size(), "Envelope changed the exact contact count.");
-            for (const auto& [key, contact] : expected.contacts)
+            hasContacts |= !expected.contacts_.empty();
+            hasNonzeroTorque |= norm(expected.wallTorque_) > 1e-8;
+            require(expected.contacts_.size() == actual.contacts_.size(), "Envelope changed the exact contact count.");
+            for (const auto& [key, contact] : expected.contacts_)
             {
-                const auto found = actual.contacts.find(key);
-                require(found != actual.contacts.end(), "Envelope dropped an exact node-wall contact.");
+                const auto found = actual.contacts_.find(key);
+                require(found != actual.contacts_.end(), "Envelope dropped an exact node-wall contact.");
                 const auto& other = found->second;
                 require(isNearlyEqual(contact.overlap(), other.overlap()) &&
                         isNearlyEqual(contact.normal(), other.normal()) &&
@@ -319,28 +325,31 @@ namespace
                         isNearlyEqual(contact.tangentialSpringDeformation(), other.tangentialSpringDeformation()),
                         "Envelope changed the exact contact or its friction history.");
             }
-            require(isNearlyEqual(expected.wallTorque, actual.wallTorque), "Envelope changed the rotating wall torque.");
+            require(isNearlyEqual(expected.wallTorque_, actual.wallTorque_),
+                    "Envelope changed the rotating wall torque.");
             if (step <= k_rotationSteps)
             {
-                require(actual.particleReferencePose.orientation == cached.front().particleReferencePose.orientation &&
-                        actual.nodeReferencePose.orientation == cached.front().nodeReferencePose.orientation,
+                require(actual.particleReferencePose_.orientation_ ==
+                                cached.front().particleReferencePose_.orientation_ &&
+                            actual.nodeReferencePose_.orientation_ == cached.front().nodeReferencePose_.orientation_,
                         "Pure spin caused one of the candidate tables to rebuild.");
             }
             else if (step == k_rotationSteps + 1)
             {
-                require(actual.particleReferencePose.position != cached[step - 1].particleReferencePose.position &&
-                        actual.nodeReferencePose.position != cached[step - 1].nodeReferencePose.position,
+                require(actual.particleReferencePose_.position_ != cached[step - 1].particleReferencePose_.position_ &&
+                        actual.nodeReferencePose_.position_ != cached[step - 1].nodeReferencePose_.position_,
                         "Translation past the buffer did not refresh both candidate tables.");
             }
             else
             {
-                require(actual.particleReferencePose.orientation != cached[step - 1].particleReferencePose.orientation &&
-                        actual.nodeReferencePose.orientation != cached[step - 1].nodeReferencePose.orientation,
+                require(actual.particleReferencePose_.orientation_ !=
+                                cached[step - 1].particleReferencePose_.orientation_ &&
+                            actual.nodeReferencePose_.orientation_ != cached[step - 1].nodeReferencePose_.orientation_,
                         "Tilt past the buffer did not refresh both candidate tables.");
             }
         }
         require(hasContacts, "The sweep must produce some contacts.");
-        require(reference.front().contacts.empty(), "The narrow starting orientation must have no contact.");
+        require(reference.front().contacts_.empty(), "The narrow starting orientation must have no contact.");
         require(hasNonzeroTorque, "The sweep must generate a nonzero reaction torque.");
     }
 }

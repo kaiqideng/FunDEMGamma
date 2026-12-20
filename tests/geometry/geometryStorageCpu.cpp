@@ -1,7 +1,6 @@
 /// @file geometryStorageCpu.cpp
 #include "geometry/storage/GeometryStorage.h"
 #include "geometry/types/GeometryInput.h"
-#include "geometry/types/SignedDistance.h"
 #include "geometry/types/SurfaceNode.h"
 #include "geometry/types/SurfaceTriangle.h"
 #include "math/Constants.h"
@@ -32,11 +31,11 @@ namespace
         GeometryStorage storage;
         GeometryInput shape;
         shape.setGrid({3, 0, 0}, {2, 2, 2}, 1);
-        std::vector<SignedDistance> samples(8);
+        std::vector<Real> samples(8);
         for (int sampleIndex = 0; sampleIndex < 8; ++sampleIndex)
         {
             const Vec3 position{3.0 + sampleIndex % 2, static_cast<Real>((sampleIndex / 2) % 2), static_cast<Real>(sampleIndex / 4)};
-            samples[sampleIndex].setValue(norm(position) - 1.0);
+            samples[sampleIndex] = norm(position) - 1.0;
         }
         // This crop of a unit-sphere SDF is wholly positive. A large sphere can still make contact in it.
         shape.setSignedDistances(samples);
@@ -48,7 +47,7 @@ namespace
         const Real farthestCorner = norm(Vec3{4, 1, 1});
         for (auto& sample : samples)
         {
-            sample.setValue(-10);
+            sample = -10;
         }
         shape.setSignedDistances(samples);
         const int negativeIndex = storage.add(shape);
@@ -58,12 +57,12 @@ namespace
 
         for (auto& sample : samples)
         {
-            sample.setValue(10);
+            sample = 10;
         }
         shape.setSignedDistances(samples);
         const int emptyIndex = storage.add(shape);
         require(storage.geometry(emptyIndex).searchBoundingRadius() == 0, "distant positive field with zero lower bound");
-        samples.back().setValue(0);
+        samples.back() = 0;
         shape.setSignedDistances(samples);
         const int zeroIndex = storage.add(shape);
         const Real zeroRadius = storage.geometry(zeroIndex).searchBoundingRadius();
@@ -75,9 +74,9 @@ namespace
         samples.resize(20);
         for (auto& sample : samples)
         {
-            sample.setValue(1);
+            sample = 1;
         }
-        samples[3].setValue(0);
+        samples[3] = 0;
         shape.setSignedDistances(samples);
         const int translatedIndex = storage.add(shape);
         require(storage.geometry(translatedIndex).searchBoundingRadius() >= 0x1p-55,
@@ -116,8 +115,8 @@ int main()
     shape.setGrid({10, 0, 0}, {2, 2, 2}, 0.5);
     shape.setVolume(2);
     shape.setUnitDensityInertiaTensor(Mat3::diagonal({4, 5, 6}));
-    std::vector<SignedDistance> samples(8);
-    samples.back().setValue(-4);
+    std::vector<Real> samples(8);
+    samples.back() = -4;
     std::vector<SurfaceNode> nodes(3);
     for (auto& node : nodes)
     {
@@ -139,11 +138,16 @@ int main()
             firstShape.volume() == 2 && firstShape.unitDensityInertiaTensor() == Mat3::diagonal({4, 5, 6}),
             "convert physical spacing and derive the largest local node distance");
 
-    GeometryInput gridOnlyShape;
-    gridOnlyShape.setGrid({}, {2, 3, 2}, 1);
-    gridOnlyShape.setSignedDistances(std::vector<SignedDistance>(12));
-    require(storage.add(gridOnlyShape) == 1 && storage.geometry(1).boundingRadius() == 0, "empty surface radius");
-    samples.back().setValue(-8);
+    GeometryInput sdfGridOnlyShape;
+    sdfGridOnlyShape.setGrid({}, {2, 3, 2}, 1);
+    sdfGridOnlyShape.setSignedDistances(std::vector<Real>(12));
+    require(storage.add(sdfGridOnlyShape) == 1 && storage.geometry(1).boundingRadius() == 0, "empty surface radius");
+    require(storage.signedDistanceData(1)[0] == 0 && storage.signedDistance(1, 11) == 0,
+            "default signed distances remain zero");
+    const unsigned char* sdfCellFlags = storage.sdfCellContactFlagData(1);
+    require(sdfCellFlags[0] == 1 && sdfCellFlags[2] == 1 && sdfCellFlags[1] == 0 && sdfCellFlags[11] == 0,
+            "surface cells are flagged and unused upper faces default to zero");
+    samples.back() = -8;
     nodes.back().setArea(3);
     nodes.back().setLocalPosition({0, 6, 8});
     shape.setSignedDistances(samples);
@@ -161,7 +165,7 @@ int main()
             storage.signedDistanceCount(2) == 8 && storage.surfaceNodeCount(2) == 3 &&
             storage.surfaceTriangleCount(2) == 1, "middle and final geometry ranges");
     const auto& localTriangleNodes = storage.surfaceTriangle(2, 0).nodeIndices();
-    require(storage.signedDistance(0, 7).value() == -4 && storage.signedDistance(2, 7).value() == -8 &&
+    require(storage.signedDistance(0, 7) == -4 && storage.signedDistance(2, 7) == -8 &&
             localTriangleNodes[0] == 2 && localTriangleNodes[1] == 0 && localTriangleNodes[2] == 1 &&
             storage.surfaceNode(2, localTriangleNodes[0]).area() == 3 && storage.surfaceNode(0, 2).area() == 1,
             "local data and triangle connectivity for two geometries");
@@ -190,11 +194,11 @@ int main()
                 storage.add(invalidShape);
             }, description);
     };
-    const Real invalidSpacings[]{0, -1, std::numeric_limits<Real>::infinity(),
+    const Real invalidSdfGridSpacings[]{0, -1, std::numeric_limits<Real>::infinity(),
                                  std::numeric_limits<Real>::quiet_NaN()};
-    for (const Real spacing : invalidSpacings)
+    for (const Real sdfGridSpacing : invalidSdfGridSpacings)
     {
-        invalidShape.setGrid({}, {2, 2, 2}, spacing);
+        invalidShape.setGrid({}, {2, 2, 2}, sdfGridSpacing);
         rejectInvalidShape("invalid grid spacing");
     }
     invalidShape.setGrid({}, {2, 0, 2}, 1);
@@ -210,9 +214,15 @@ int main()
     invalidShape = shape;
     invalidShape.setSignedDistances({});
     rejectInvalidShape("wrong grid size");
-    samples[2].setValue(std::numeric_limits<Real>::quiet_NaN());
-    invalidShape.setSignedDistances(samples);
-    rejectInvalidShape("invalid sample");
+    const Real invalidSignedDistances[]{std::numeric_limits<Real>::quiet_NaN(),
+                                        std::numeric_limits<Real>::infinity(),
+                                        -std::numeric_limits<Real>::infinity()};
+    for (const Real invalidDistance : invalidSignedDistances)
+    {
+        samples[2] = invalidDistance;
+        invalidShape.setSignedDistances(samples);
+        rejectInvalidShape("nonfinite signed distance");
+    }
     invalidShape = shape;
     invalidShape.setSurfaceNodes({SurfaceNode{}});
     rejectInvalidShape("invalid node");
@@ -231,6 +241,6 @@ int main()
         },
                                         "grid product exceeds the supported index range");
     require(storage.size() == 3 && storage.signedDistanceCount(2) == 8 && storage.surfaceNodeCount(2) == 3 &&
-            storage.surfaceTriangleCount(2) == 1 && storage.signedDistance(2, 7).value() == -8,
+            storage.surfaceTriangleCount(2) == 1 && storage.signedDistance(2, 7) == -8,
             "rejected geometries preserve existing rows and payloads");
 }

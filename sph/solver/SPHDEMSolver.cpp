@@ -146,7 +146,7 @@ namespace fundem
                         wallBindings_.end(),
                         [levelSetRow](const SPHFastStartBinding& binding)
                         {
-                            return binding.levelSetRow == levelSetRow;
+                            return binding.levelSetRow_ == levelSetRow;
                         }))
         {
             throw std::invalid_argument("The DEM level-set row is already bound as an SPH wall.");
@@ -172,7 +172,7 @@ namespace fundem
     {
         if (stagedFastStart_)
         {
-            stagedFastStart_->wallLoadOutputEnabled = enabled;
+            stagedFastStart_->wallLoadOutputEnabled_ = enabled;
             return;
         }
         requireConfigurableCoupling();
@@ -195,67 +195,67 @@ namespace fundem
 
         SPHFastStartData data;
         readSPHFastStart(data, file);
-        SPHBackend::validateFastStart(data.backend);
+        SPHBackend::validateFastStart(data.backend_);
 
-        const auto ownerCount = data.wallBindings.size();
-        if (data.previousWallMotions.size() != ownerCount || data.backend.initialWallMotions.size() != ownerCount ||
-            data.previousDEMTime != DEMData.time || data.backend.gravity != DEMData.gravity ||
-            data.backend.published.DEMEndpointTime > DEMData.time ||
-            (data.backend.pending && data.backend.pending->endTime <= DEMData.time) ||
-            data.cpuThreadCount < 0 || !isFinite(data.wallLatticeOrigin) ||
-            (!data.wallBindings.empty() && !data.wallSpacing) ||
-            (data.wallSpacing && (!isFinite(*data.wallSpacing) || *data.wallSpacing <= 0)))
+        const auto ownerCount = data.wallBindings_.size();
+        if (data.previousWallMotions_.size() != ownerCount || data.backend_.initialWallMotions_.size() != ownerCount ||
+            data.previousDEMTime_ != DEMData.time_ || data.backend_.gravity_ != DEMData.gravity_ ||
+            data.backend_.published_.DEMEndpointTime_ > DEMData.time_ ||
+            (data.backend_.pending_ && data.backend_.pending_->endTime_ <= DEMData.time_) ||
+            data.cpuThreadCount_ < 0 || !isFinite(data.wallLatticeOrigin_) ||
+            (!data.wallBindings_.empty() && !data.wallSpacing_) ||
+            (data.wallSpacing_ && (!isFinite(*data.wallSpacing_) || *data.wallSpacing_ <= 0)))
         {
             throw std::invalid_argument("The coupled fast-start metadata does not match its DEM endpoint.");
         }
 
-        std::vector<bool> boundRows(DEMData.levelSetParticles.size());
+        std::vector<bool> boundRows(DEMData.levelSetParticles_.size());
         for (std::size_t index = 0; index < ownerCount; ++index)
         {
-            const auto& binding = data.wallBindings[index];
-            const auto& motion = data.previousWallMotions[index];
-            if (binding.levelSetRow >= boundRows.size() || boundRows[binding.levelSetRow] ||
-                binding.geometryIndex != DEMData.levelSetParticles[binding.levelSetRow].geometryIndex() ||
-                (!binding.moving && DEMData.levelSetParticles[binding.levelSetRow].inverseMass() != 0))
+            const auto& binding = data.wallBindings_[index];
+            const auto& motion = data.previousWallMotions_[index];
+            if (binding.levelSetRow_ >= boundRows.size() || boundRows[binding.levelSetRow_] ||
+                binding.geometryIndex_ != DEMData.levelSetParticles_[binding.levelSetRow_].geometryIndex() ||
+                (!binding.moving_ && DEMData.levelSetParticles_[binding.levelSetRow_].inverseMass() != 0))
             {
                 throw std::invalid_argument("The coupled fast-start wall bindings do not match the saved DEM model.");
             }
-            boundRows[binding.levelSetRow] = true;
+            boundRows[binding.levelSetRow_] = true;
 
-            const Real orientationNorm = normSquared(motion.orientation);
-            if (!isFinite(motion.position) || !isFinite(orientationNorm) || std::abs(orientationNorm - 1) > 1e-8 ||
-                !isFinite(motion.linearVelocity) || !isFinite(motion.angularVelocity) ||
-                !isFinite(motion.linearAcceleration) || !isFinite(motion.angularAcceleration))
+            const Real orientationNorm = normSquared(motion.orientation_);
+            if (!isFinite(motion.position_) || !isFinite(orientationNorm) || std::abs(orientationNorm - 1) > 1e-8 ||
+                !isFinite(motion.linearVelocity_) || !isFinite(motion.angularVelocity_) ||
+                !isFinite(motion.linearAcceleration_) || !isFinite(motion.angularAcceleration_))
             {
                 throw std::invalid_argument("The coupled fast-start wall history contains invalid motion.");
             }
         }
-        for (const auto& sample : data.backend.wallSamples)
+        for (const auto& sample : data.backend_.wallSamples_)
         {
-            if (sample.ownerIndex >= ownerCount || sample.moving != data.wallBindings[sample.ownerIndex].moving)
+            if (sample.ownerIndex_ >= ownerCount || sample.moving_ != data.wallBindings_[sample.ownerIndex_].moving_)
             {
                 throw std::invalid_argument("A coupled fast-start sample does not match its saved DEM wall binding.");
             }
         }
 
         // Keep the fluid phase and wall loads relative to the new DEM time origin.
-        const Real savedDEMTime = data.previousDEMTime;
-        auto& published = data.backend.published;
-        published.DEMEndpointTime -= savedDEMTime;
-        published.acceptedTime -= savedDEMTime;
-        published.positionCommitTime -= savedDEMTime;
-        for (auto& load : published.wallLoads)
+        const Real savedDEMTime = data.previousDEMTime_;
+        auto& published = data.backend_.published_;
+        published.DEMEndpointTime_ -= savedDEMTime;
+        published.acceptedTime_ -= savedDEMTime;
+        published.positionCommitTime_ -= savedDEMTime;
+        for (auto& load : published.wallLoads_)
         {
-            load.sampleTime -= savedDEMTime;
-            load.wallMotionTime -= savedDEMTime;
+            load.sampleTime_ -= savedDEMTime;
+            load.wallMotionTime_ -= savedDEMTime;
         }
-        if (data.backend.pending)
+        if (data.backend_.pending_)
         {
-            auto& step = *data.backend.pending;
-            step.startTime = published.acceptedTime;
-            step.endTime = step.startTime + step.dt;
+            auto& step = *data.backend_.pending_;
+            step.startTime_ = published.acceptedTime_;
+            step.endTime_ = step.startTime_ + step.dt_;
         }
-        data.previousDEMTime = 0;
+        data.previousDEMTime_ = 0;
         stagedFastStart_.emplace(std::move(data));
 #else
         (void)file;
@@ -269,14 +269,14 @@ namespace fundem
 #if defined(FUNDEMGAMMA_SPH_HAS_HDF5)
         requireHealthyCoupling();
         SPHFastStartData data;
-        backend_.captureFastStart(data.backend);
-        data.wallBindings = wallBindings_;
-        data.previousWallMotions = previousWallMotions_;
-        data.previousDEMTime = previousDEMTime_.value();
-        data.wallSpacing = wallSpacing_;
-        data.wallLatticeOrigin = wallLatticeOrigin_;
-        data.wallLoadOutputEnabled = wallLoadOutputEnabled_;
-        data.cpuThreadCount = cpuThreadCount_;
+        backend_.captureFastStart(data.backend_);
+        data.wallBindings_ = wallBindings_;
+        data.previousWallMotions_ = previousWallMotions_;
+        data.previousDEMTime_ = previousDEMTime_.value();
+        data.wallSpacing_ = wallSpacing_;
+        data.wallLatticeOrigin_ = wallLatticeOrigin_;
+        data.wallLoadOutputEnabled_ = wallLoadOutputEnabled_;
+        data.cpuThreadCount_ = cpuThreadCount_;
         writeSPHFastStart(file, data);
 #else
         (void)file;
@@ -287,16 +287,16 @@ namespace fundem
     void SPHDEMSolver::restoreCoupling()
     {
         auto& data = *stagedFastStart_;
-        const int threadCount = cpuThreadCount_ == 0 ? data.cpuThreadCount : cpuThreadCount_;
-        backend_.restoreFastStart(data.backend, threadCount);
+        const int threadCount = cpuThreadCount_ == 0 ? data.cpuThreadCount_ : cpuThreadCount_;
+        backend_.restoreFastStart(data.backend_, threadCount);
         cpuThreadCount_ = threadCount;
-        fluidConfig_ = data.backend.config;
-        wallBindings_.swap(data.wallBindings);
-        previousWallMotions_.swap(data.previousWallMotions);
-        previousDEMTime_ = data.previousDEMTime;
-        wallSpacing_ = data.wallSpacing;
-        wallLatticeOrigin_ = data.wallLatticeOrigin;
-        wallLoadOutputEnabled_ = data.wallLoadOutputEnabled;
+        fluidConfig_ = data.backend_.config_;
+        wallBindings_.swap(data.wallBindings_);
+        previousWallMotions_.swap(data.previousWallMotions_);
+        previousDEMTime_ = data.previousDEMTime_;
+        wallSpacing_ = data.wallSpacing_;
+        wallLatticeOrigin_ = data.wallLatticeOrigin_;
+        wallLoadOutputEnabled_ = data.wallLoadOutputEnabled_;
         stagedFastStart_.reset();
     }
 
@@ -342,7 +342,7 @@ namespace fundem
                 levelSetRows.reserve(loads.size());
                 for (std::size_t owner = 0; owner < loads.size(); ++owner)
                 {
-                    levelSetRows.push_back(wallBindings_[owner].levelSetRow);
+                    levelSetRows.push_back(wallBindings_[owner].levelSetRow_);
                 }
                 writeSPHWallLoads(
                     std::filesystem::path(outputDirectory()) / "diagnostics" / "wall_loads.csv",
@@ -411,22 +411,22 @@ namespace fundem
         movingWalls.reserve(wallBindings_.size());
         for (const auto& binding : wallBindings_)
         {
-            movingWalls.push_back(binding.moving);
-            normalShapes.push_back(findSPHWallBox(geometries(), static_cast<std::size_t>(binding.geometryIndex)));
+            movingWalls.push_back(binding.moving_);
+            normalShapes.push_back(findSPHWallBox(geometries(), static_cast<std::size_t>(binding.geometryIndex_)));
         }
         connectSPHWallBoxes(normalShapes, currentWallMotions_, movingWalls);
 
         // SPHinXsys pads its input domain by four reference fluid spacings.
-        const auto fluidProperties = fluidInputs_.empty() ? fluidConfig_->defaultProperties :
-            fluidInputs_.front().properties.value_or(fluidConfig_->defaultProperties);
-        const Vec3 sphinxsysLatticeOrigin = fluidConfig_->domainMinimum - Vec3{4 * fluidProperties.spacing};
+        const auto fluidProperties = fluidInputs_.empty() ? fluidConfig_->defaultProperties_ :
+            fluidInputs_.front().properties_.value_or(fluidConfig_->defaultProperties_);
+        const Vec3 sphinxsysLatticeOrigin = fluidConfig_->domainMinimum_ - Vec3{4 * fluidProperties.spacing_};
         std::vector<WallSample> samples;
         for (std::size_t owner = 0; owner < wallBindings_.size(); ++owner)
         {
             const auto& binding = wallBindings_[owner];
             sampleLevelSetWall(
                 samples, geometries(), currentWallMotions_[owner], wallLatticeOrigin_,
-                binding.geometryIndex, *wallSpacing_, owner, movingWalls[owner],
+                binding.geometryIndex_, *wallSpacing_, owner, movingWalls[owner],
                 normalShapes[owner] ? &*normalShapes[owner] : nullptr, &sphinxsysLatticeOrigin);
         }
         backend_.initialize(*fluidConfig_,
@@ -447,34 +447,34 @@ namespace fundem
         if (duration > 0 && !backend_.wallLoads().empty())
         {
             const auto& previousLoad = backend_.wallLoads().front();
-            previousDuration = previousLoad.sampleTime - previousLoad.wallMotionTime;
+            previousDuration = previousLoad.sampleTime_ - previousLoad.wallMotionTime_;
         }
         const Real midpointSpacing = 0.5 * (previousDuration + duration);
         currentWallMotions_.resize(wallBindings_.size());
         for (std::size_t owner = 0; owner < wallBindings_.size(); ++owner)
         {
             const auto& binding = wallBindings_[owner];
-            const auto row = states[binding.levelSetRow];
-            WallMotion motion{row.position, row.orientation, row.velocity, row.angularVelocity};
-            if (duration > 0 && binding.moving)
+            const auto row = states[binding.levelSetRow_];
+            WallMotion motion{row.position_, row.orientation_, row.velocity_, row.angularVelocity_};
+            if (duration > 0 && binding.moving_)
             {
                 // DEM velocities at the force callback are staggered. Use the full pose increment instead.
                 const auto& previous = previousWallMotions_[owner];
-                motion.linearVelocity = (motion.position - previous.position) / duration;
-                Quaternion rotation = motion.orientation * conjugate(previous.orientation);
+                motion.linearVelocity_ = (motion.position_ - previous.position_) / duration;
+                Quaternion rotation = motion.orientation_ * conjugate(previous.orientation_);
                 if (rotation.w < 0)
                 {
                     rotation = -rotation;
                 }
                 const Vec3 axis{rotation.x, rotation.y, rotation.z};
                 const Real sine = norm(axis);
-                motion.angularVelocity = sine > 0
+                motion.angularVelocity_ = sine > 0
                                              ? axis * (2 * std::atan2(sine, rotation.w) / (sine * duration))
                                              : Vec3{};
 
                 // The initial velocity is instantaneous. Later averages are separated by two half intervals.
-                motion.linearAcceleration = (motion.linearVelocity - previous.linearVelocity) / midpointSpacing;
-                motion.angularAcceleration = (motion.angularVelocity - previous.angularVelocity) / midpointSpacing;
+                motion.linearAcceleration_ = (motion.linearVelocity_ - previous.linearVelocity_) / midpointSpacing;
+                motion.angularAcceleration_ = (motion.angularVelocity_ - previous.angularVelocity_) / midpointSpacing;
             }
             currentWallMotions_[owner] = motion;
         }
@@ -485,12 +485,13 @@ namespace fundem
         auto sampled = currentWallMotions_;
         for (std::size_t owner = 0; owner < wallBindings_.size(); ++owner)
         {
-            if (wallBindings_[owner].moving)
+            if (wallBindings_[owner].moving_)
             {
                 const auto& first = previousWallMotions_[owner];
                 const auto& last = currentWallMotions_[owner];
-                sampled[owner].position = lerp(first.position, last.position, fraction);
-                sampled[owner].orientation = interpolateWallOrientation(first.orientation, last.orientation, fraction);
+                sampled[owner].position_ = lerp(first.position_, last.position_, fraction);
+                sampled[owner].orientation_ =
+                    interpolateWallOrientation(first.orientation_, last.orientation_, fraction);
             }
         }
         return sampled;
@@ -518,9 +519,9 @@ namespace fundem
                 averageLoads.resize(loads.size());
                 for (std::size_t owner = 0; owner < loads.size(); ++owner)
                 {
-                    averageLoads[owner].torqueCenter = loads[owner].torqueCenter;
-                    averageLoads[owner].wallMotionTime = startTime;
-                    averageLoads[owner].sampleTime = DEMTime;
+                    averageLoads[owner].torqueCenter_ = loads[owner].torqueCenter_;
+                    averageLoads[owner].wallMotionTime_ = startTime;
+                    averageLoads[owner].sampleTime_ = DEMTime;
                 }
             }
             // Sum each impulse about one reference point before applying it at the DEM center.
@@ -529,8 +530,9 @@ namespace fundem
             {
                 const auto& load = loads[owner];
                 auto& average = averageLoads[owner];
-                average.force += weight * load.force;
-                average.torque += weight * (load.torque + cross(load.torqueCenter - average.torqueCenter, load.force));
+                average.force_ += weight * load.force_;
+                average.torque_ +=
+                    weight * (load.torque_ + cross(load.torqueCenter_ - average.torqueCenter_, load.force_));
             }
             substepStart = substepEnd;
             if (substepStart < DEMTime)
@@ -566,12 +568,12 @@ namespace fundem
         }
         for (const auto& binding : wallBindings_)
         {
-            if (binding.levelSetRow >= levelSetParticles().size() ||
-                levelSetParticles().host(binding.levelSetRow).geometryIndex() != binding.geometryIndex)
+            if (binding.levelSetRow_ >= levelSetParticles().size() ||
+                levelSetParticles().host(binding.levelSetRow_).geometryIndex() != binding.geometryIndex_)
             {
                 throw std::invalid_argument("An SPH wall binding no longer matches its native level-set geometry.");
             }
-            if (binding.geometryIndex < 0 || static_cast<std::size_t>(binding.geometryIndex) >= geometries().size())
+            if (binding.geometryIndex_ < 0 || static_cast<std::size_t>(binding.geometryIndex_) >= geometries().size())
             {
                 throw std::invalid_argument("An SPH wall binding references an invalid level-set geometry.");
             }

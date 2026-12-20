@@ -3,7 +3,6 @@ add_library(
     storage/GeometryStorage.cpp
     types/GeometryInput.cpp
     types/LevelSetGeometry.cpp
-    types/SignedDistance.cpp
     types/SurfaceNode.cpp
     types/SurfaceTriangle.cpp
     types/myLevelsetGeometry.cpp
@@ -21,7 +20,6 @@ target_sources(
             types/GeometryInput.h
             types/LevelSetGeometry.h
             types/LevelSetVerletEnvelope.h
-            types/SignedDistance.h
             types/SurfaceNode.h
             types/SurfaceTriangle.h
             types/myLevelsetGeometry.h

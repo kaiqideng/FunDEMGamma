@@ -35,18 +35,18 @@ namespace
     {
     public:
         TemporaryDirectory()
-            : path(fs::temp_directory_path() / ("fundemgamma-periodic-" +
+            : path_(fs::temp_directory_path() / ("fundemgamma-periodic-" +
                    std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())))
         {
-            require(fs::create_directory(path), "Could not create the periodic DEMSolver test directory.");
+            require(fs::create_directory(path_), "Could not create the periodic DEMSolver test directory.");
         }
         ~TemporaryDirectory()
         {
             std::error_code error;
-            fs::remove_all(path, error);
+            fs::remove_all(path_, error);
         }
 
-        const fs::path path;
+        const fs::path path_;
     };
 
 #if FUNDEMGAMMA_HAS_CUDA
@@ -54,12 +54,12 @@ namespace
     int countDevice(const NeighborRangeStorage& ranges, cudaStream_t stream)
     {
         const auto ends = ranges.device<NeighborRange::EndOffsetField>();
-        if (ends.size == 0)
+        if (ends.size_ == 0)
         {
             return 0;
         }
         int count;
-        throwOnCudaError(cudaMemcpyAsync(&count, ends.data + ends.size - 1, sizeof(count),
+        throwOnCudaError(cudaMemcpyAsync(&count, ends.data_ + ends.size_ - 1, sizeof(count),
                                          cudaMemcpyDeviceToHost, stream));
         throwOnCudaError(cudaStreamSynchronize(stream));
         return count;
@@ -68,16 +68,41 @@ namespace
 
     enum class Scene
     {
-        MixedContacts, CoarseGrid
+        MixedContacts, CoarseSpatialGrid, MovingWalls, SeparatingNodes, ApproachingSpheres,
+        UnequalSpheres, UnequalLevelSets
     };
 
     class PeriodicSolver final : public DEMSolver
     {
     public:
         PeriodicSolver(DEMExecutionMode mode, Scene scene, bool periodic, fs::path directory)
-            : mode_(mode), scene_(scene), periodic_(periodic), length_(scene == Scene::CoarseGrid ? 2.0 : 8.0),
-              directory_(std::move(directory))
+            : mode_(mode), scene_(scene), periodic_(periodic), length_(8.0), directory_(std::move(directory))
         {
+            if (scene == Scene::CoarseSpatialGrid)
+            {
+                length_ = 2.0;
+            }
+            else if (scene == Scene::UnequalSpheres)
+            {
+                length_ = 0.7;
+            }
+            else if (scene == Scene::UnequalLevelSets)
+            {
+                length_ = 1.24;
+            }
+        }
+
+        using DEMSolver::setSphereLevelSetVerletSkin;
+        using DEMSolver::setSphereSphereVerletSkin;
+        bool failNextInitialLoad_{false};
+
+        /// Forces both shared-grid rebuild orders, including a stale device mapping during Hybrid search.
+        void enableNeighborCaches()
+        {
+            const bool shortPeriod = scene_ == Scene::CoarseSpatialGrid || scene_ == Scene::UnequalSpheres;
+            setSphereSphereVerletSkin(shortPeriod ? 0.01 : 0.08);
+            setSphereLevelSetVerletSkin(0.08);
+            setLevelSetParticleVerletSkin(1.e-5, 5.e-6);
         }
 
         void configure() override
@@ -109,7 +134,7 @@ namespace
             linear.setSlidingFrictionCoefficient(0.8);
             add(linear);
 
-            if (scene_ == Scene::CoarseGrid)
+            if (scene_ == Scene::CoarseSpatialGrid)
             {
                 // L=2 gives the mobile level two x cells (diameter 0.75) and the fixed level one (1.2).
                 // One mobile–fixed pair and one mobile–mobile pair straddle the x seam at separate y positions.
@@ -123,12 +148,65 @@ namespace
                 return;
             }
 
+            if (scene_ == Scene::UnequalSpheres)
+            {
+                // Only the two distinct radii fit inside half a period, even with a small search buffer.
+                addSphere({0.15, 0, 0}, 0.10, {});
+                addSphere({-0.14, 0, 0}, 0.20, {});
+                return;
+            }
+            if (scene_ == Scene::ApproachingSpheres)
+            {
+                // Equal largest displacements must count twice. One half-skin alone cannot reach this pair.
+                addSphere({0.31, 0, 0}, 0.25, {-700, 0, 0});
+                addSphere({-0.31, 0, 0}, 0.25, {700, 0, 0});
+                return;
+            }
+
             LevelSetContactMaterial nodeLaw;
             nodeLaw.setParticleMaterialIndices(particleMaterials(), 0, 0);
             nodeLaw.setNormalStiffnessPerUnitArea(1200);
             nodeLaw.setTangentialStiffnessPerUnitArea(400);
             nodeLaw.setTangentialFrictionCoefficient(0.8);
             add(nodeLaw);
+
+            if (scene_ == Scene::UnequalLevelSets)
+            {
+                levelset::BoxParticle smallBox({0.2, 0.2, 0.2});
+                levelset::BoxParticle largeBox({0.4, 0.4, 0.4});
+                smallBox.setTargetSurfaceSpacing(0.05);
+                largeBox.setTargetSurfaceSpacing(0.05);
+                smallBox.buildLevelsetGrid(0.025, 3);
+                largeBox.buildLevelsetGrid(0.025, 3);
+                addLevelSet({0.09, 0.018, 0.011}, add(smallBox), {});
+                addLevelSet({-0.19, 0, 0}, add(largeBox), {});
+                return;
+            }
+            if (scene_ == Scene::MovingWalls)
+            {
+                // The second wall starts outside the buffered sphere and reaches it on step two.
+                // Both walls have infinite mass, so there can be no level-set pair or sphere pair.
+                addSphere({0.19, 0.08, 0.02}, 0.25, {0, 0.5, 0});
+                levelset::BoxWall wall({0.5, 0.6, 0.6});
+                wall.buildLevelsetGrid(0.0625, 5);
+                const int wallIndex = add(wall);
+                addLevelSet({-0.2, 0, -0.02}, wallIndex, {});
+                addLevelSet({-1.31, 0, -0.02}, wallIndex, {6000, 0, 0});
+                return;
+            }
+            if (scene_ == Scene::SeparatingNodes)
+            {
+                // A previously active node set must leave no stale count after the moving wall departs.
+                levelset::BoxParticle box({0.4, 0.42, 0.38});
+                box.setTargetSurfaceSpacing(0.025);
+                box.buildLevelsetGrid(0.0625, 5);
+                // A small patch exercises the compact scan before the active set becomes empty.
+                levelset::BoxWall wall({0.5, 0.136, 0.118});
+                wall.buildLevelsetGrid(0.0125, 5);
+                addLevelSet({0.19, 0.115, 0.035}, add(box), {});
+                addLevelSet({-0.2, 0.125, 0.045}, add(wall), {-12000, 0, 0});
+                return;
+            }
 
             // Distinct y bands isolate sphere–sphere, sphere–level-set and level-set–level-set contacts.
             addSphere({0.19, -3.9, 0.07}, 0.30, {0, 0.75, 0});
@@ -163,9 +241,33 @@ namespace
                             << ", expected " << expected[0] << ", " << expected[1] << ", " << expected[2];
                     throw std::runtime_error(message.str());
                 }
-                if (scene_ == Scene::CoarseGrid)
+                if (scene_ == Scene::CoarseSpatialGrid)
                 {
                     require(counts == std::array<int, 3>{2, 0, 0}, label + " must contain exactly two sphere pairs.");
+                }
+                else if (scene_ == Scene::MovingWalls)
+                {
+                    require(counts == std::array<int, 3>{0, step == 2 ? 2 : 1, 0},
+                            label + " missed a moving infinite-mass boundary.");
+                }
+                else if (scene_ == Scene::SeparatingNodes)
+                {
+                    require(counts[0] == 0 && counts[1] == 0 && (step == 0 ? counts[2] > 0 : counts[2] == 0),
+                            label + " retained a stale node range after separation.");
+                }
+                else if (scene_ == Scene::UnequalSpheres)
+                {
+                    require(counts == std::array<int, 3>{1, 0, 0}, label + " must count one unequal sphere pair.");
+                }
+                else if (scene_ == Scene::UnequalLevelSets)
+                {
+                    require(counts[0] == 0 && counts[1] == 0 && counts[2] > 0,
+                            label + " missed an unequal level-set pair.");
+                }
+                else if (scene_ == Scene::ApproachingSpheres)
+                {
+                    require(counts == std::array<int, 3>{step == 0 ? 0 : 1, 0, 0},
+                            label + " missed a pair of equally fast spheres.");
                 }
                 else
                 {
@@ -215,6 +317,7 @@ namespace
             configureExecution();
             setOutputDirectory(directory_.string());
             loadFastStart(checkpoint);
+            enableNeighborCaches();
             require(minimumBoundary() == Vec3{0, -6, 0} && maximumBoundary() == Vec3{length_, 6, 4},
                     "Loading a checkpoint did not restore the saved domain bounds.");
             require(stepIndex() == 0 && time() == 0, "Checkpoint import did not reset the solver clock.");
@@ -319,12 +422,23 @@ namespace
             add(particle);
         }
 
+        /// Fails once after search has populated the ranges, then records the retried run as usual.
+        void recordContactCounts(const std::array<int, 3>& counts, std::size_t step)
+        {
+            if (failNextInitialLoad_ && step == 0)
+            {
+                failNextInitialLoad_ = false;
+                throw std::runtime_error("Injected initial load failure.");
+            }
+            contactCounts_.at(step) = counts;
+        }
+
         void applyExternalLoadsCpu(
             const DEMParticleStatesHost<Sphere>&, const DEMParticleStatesHost<LevelSetParticle>&,
             const SphereRelatedInteractionStorage& ss, const SphereRelatedInteractionStorage& sl,
             const LevelSetInteractionStorage& ll, std::size_t step) override
         {
-            contactCounts_.at(step) = {ss.contactCount(), sl.contactCount(), ll.contactCount()};
+            recordContactCounts({ss.contactCount(), sl.contactCount(), ll.contactCount()}, step);
         }
 
 #if FUNDEMGAMMA_HAS_CUDA
@@ -333,8 +447,8 @@ namespace
             const SphereRelatedInteractionStorage& ss, const SphereRelatedInteractionStorage& sl,
             const LevelSetInteractionStorage& ll, std::size_t step, cudaStream_t stream) override
         {
-            contactCounts_.at(step) = {countDevice(ss.contactRanges(), stream), countDevice(sl.contactRanges(), stream),
-                                       countDevice(ll.nodeContactRanges(), stream)};
+            recordContactCounts({countDevice(ss.contactRanges(), stream), countDevice(sl.contactRanges(), stream),
+                                       countDevice(ll.nodeContactRanges(), stream)}, step);
         }
 
         void applyExternalLoadsHybrid(
@@ -342,8 +456,8 @@ namespace
             const SphereRelatedInteractionStorage& ss, const SphereRelatedInteractionStorage& sl,
             const LevelSetInteractionStorage::ConstHostView& ll, std::size_t step, cudaStream_t stream) override
         {
-            contactCounts_.at(step) = {countDevice(ss.contactRanges(), stream), countDevice(sl.contactRanges(), stream),
-                                       ll.contactCount()};
+            recordContactCounts({countDevice(ss.contactRanges(), stream), countDevice(sl.contactRanges(), stream),
+                                       ll.contactCount()}, step);
         }
 #endif
 
@@ -367,25 +481,89 @@ int main(int argc, char** argv)
         const DEMExecutionMode mode = backend == "cpu" ? DEMExecutionMode::Cpu :
             (backend == "gpu" ? DEMExecutionMode::Gpu : DEMExecutionMode::Hybrid);
         const TemporaryDirectory temporary;
-        for (const Scene scene : {Scene::MixedContacts, Scene::CoarseGrid})
+        for (const Scene scene : {Scene::MixedContacts, Scene::CoarseSpatialGrid, Scene::MovingWalls,
+                                  Scene::SeparatingNodes, Scene::ApproachingSpheres,
+                                  Scene::UnequalSpheres, Scene::UnequalLevelSets})
         {
-            const char* label = scene == Scene::MixedContacts ? "mixed" : "coarse";
-            PeriodicSolver ordinary(mode, scene, false, temporary.path / label / "ordinary");
+            const auto label = std::to_string(static_cast<int>(scene));
+            PeriodicSolver ordinary(mode, scene, false, temporary.path_ / label / "ordinary");
             ordinary.configure();
             ordinary.run();
-            PeriodicSolver periodic(mode, scene, true, temporary.path / label / "periodic");
+            PeriodicSolver periodic(mode, scene, true, temporary.path_ / label / "periodic");
             periodic.configure();
             periodic.run();
             periodic.compareWith(ordinary);
+            PeriodicSolver cached(mode, scene, true, temporary.path_ / label / "cached");
+            cached.configure();
+            cached.enableNeighborCaches();
+            cached.run();
+            cached.compareWith(ordinary);
+            if (scene == Scene::UnequalSpheres)
+            {
+                PeriodicSolver oversized(mode, scene, true, temporary.path_ / label / "oversized");
+                oversized.configure();
+                oversized.setSphereSphereVerletSkin(0.06);
+                bool rejected = false;
+                try
+                {
+                    oversized.initialize();
+                }
+                catch (const std::invalid_argument&)
+                {
+                    rejected = true;
+                }
+                require(rejected, "A real sphere pair plus its buffer exceeded half the period.");
+            }
             if (scene == Scene::MixedContacts)
             {
-                const auto checkpoint = temporary.path / label / "periodic" / "restart.fstart";
+                PeriodicSolver retry(mode, scene, true, temporary.path_ / label / "retry");
+                retry.configure();
+                retry.enableNeighborCaches();
+                retry.failNextInitialLoad_ = true;
+                bool failedAsRequested = false;
+                try
+                {
+                    retry.initialize();
+                }
+                catch (const std::runtime_error& error)
+                {
+                    failedAsRequested = std::string_view(error.what()) == "Injected initial load failure.";
+                }
+                require(failedAsRequested, "The initial callback exception was lost.");
+                retry.run();
+                retry.compareWith(ordinary);
+
+                const auto checkpoint = temporary.path_ / label / "periodic" / "restart.fstart";
                 if (fs::is_regular_file(checkpoint))
                 {
-                    PeriodicSolver restored(mode, scene, true, temporary.path / label / "restored");
+                    PeriodicSolver restored(mode, scene, true, temporary.path_ / label / "restored");
                     restored.checkRestoredBoundary(checkpoint);
                 }
                 periodic.checkLockedBoundary();
+
+                PeriodicSolver oversized(mode, scene, true, temporary.path_ / label / "oversized");
+                oversized.configure();
+                bool rejected = false;
+                try
+                {
+                    oversized.setSphereLevelSetVerletSkin(-0.01);
+                }
+                catch (const std::invalid_argument&)
+                {
+                    rejected = true;
+                }
+                require(rejected, "The mixed search accepted a negative skin.");
+                oversized.setSphereLevelSetVerletSkin(2);
+                rejected = false;
+                try
+                {
+                    oversized.initialize();
+                }
+                catch (const std::invalid_argument&)
+                {
+                    rejected = true;
+                }
+                require(rejected, "The mixed search buffer exceeded half the period.");
             }
         }
     }

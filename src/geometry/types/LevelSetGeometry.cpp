@@ -12,35 +12,39 @@ namespace fundem
 {
     namespace
     {
-        /// Checks that at least one interpolation cell fits along each grid axis.
-        bool hasGridCells(const FixedArray<int, 3>& gridNodeCountsPerAxis) noexcept
+        /// Checks that at least one interpolation cell fits along each SDF grid axis.
+        bool hasSdfGridCells(const FixedArray<int, 3>& sdfGridNodeCountsPerAxis) noexcept
         {
-            return gridNodeCountsPerAxis[0] >= 2 && gridNodeCountsPerAxis[1] >= 2 && gridNodeCountsPerAxis[2] >= 2;
+            return sdfGridNodeCountsPerAxis[0] >= 2 && sdfGridNodeCountsPerAxis[1] >= 2 &&
+                   sdfGridNodeCountsPerAxis[2] >= 2;
         }
     } // namespace
 
     void LevelSetGeometry::setGrid(
-        const Vec3& gridOrigin,
-        const FixedArray<int, 3>& gridNodeCountsPerAxis,
-        Real gridSpacing) noexcept
+        const Vec3& sdfGridOrigin,
+        const FixedArray<int, 3>& sdfGridNodeCountsPerAxis,
+        Real sdfGridSpacing) noexcept
     {
-        gridOrigin_ = gridOrigin;
-        gridNodeCountsPerAxis_ = gridNodeCountsPerAxis;
-        gridSpacing_ = gridSpacing;
+        sdfGridOrigin_ = sdfGridOrigin;
+        sdfGridNodeCountsPerAxis_ = sdfGridNodeCountsPerAxis;
+        sdfGridSpacing_ = sdfGridSpacing;
         // A zero spacing has an infinite reciprocal, which isValid() rejects.
-        inverseGridSpacing_ = gridSpacing == 0 ? std::copysign(std::numeric_limits<Real>::infinity(), gridSpacing) : 1 / gridSpacing;
+        inverseSdfGridSpacing_ = sdfGridSpacing == 0
+                                     ? std::copysign(std::numeric_limits<Real>::infinity(), sdfGridSpacing)
+                                     : 1 / sdfGridSpacing;
 
-        Vec3 farthestCorner;
+        Vec3 farthestSdfGridCorner;
         for (int axis = 0; axis < 3; ++axis)
         {
-            const Real lastNodeIndex = static_cast<Real>(gridNodeCountsPerAxis[axis]) - 1;
-            const Real lastNodePosition = std::fma(lastNodeIndex, gridSpacing, gridOrigin[axis]);
-            farthestCorner[axis] = detail::max(std::abs(gridOrigin[axis]), std::abs(lastNodePosition));
+            const Real lastSdfGridNodeIndex = static_cast<Real>(sdfGridNodeCountsPerAxis[axis]) - 1;
+            const Real lastSdfGridNodePosition = std::fma(lastSdfGridNodeIndex, sdfGridSpacing, sdfGridOrigin[axis]);
+            farthestSdfGridCorner[axis] = detail::max(std::abs(sdfGridOrigin[axis]), std::abs(lastSdfGridNodePosition));
         }
-        // Use the physical grid faces and pad their enclosing radius for rounding.
-        const Real gridRadius = std::hypot(farthestCorner.x, farthestCorner.y, farthestCorner.z);
-        constexpr Real k_gridRadiusRoundoff = 16 * std::numeric_limits<Real>::epsilon();
-        gridBoundingRadius_ = gridRadius * (1 + k_gridRadiusRoundoff);
+        // Use the physical SDF grid faces and pad their enclosing radius for rounding.
+        const Real sdfGridRadius =
+            std::hypot(farthestSdfGridCorner.x, farthestSdfGridCorner.y, farthestSdfGridCorner.z);
+        constexpr Real k_sdfGridRadiusRoundoff = 16 * std::numeric_limits<Real>::epsilon();
+        sdfGridBoundingRadius_ = sdfGridRadius * (1 + k_sdfGridRadiusRoundoff);
     }
 
     void LevelSetGeometry::setSignedDistanceOffset(int signedDistanceOffset) noexcept
@@ -58,9 +62,9 @@ namespace fundem
         surfaceTriangleOffset_ = surfaceTriangleOffset;
     }
 
-    void LevelSetGeometry::setBoundingRadius(Real boundingRadius) noexcept
+    void LevelSetGeometry::setBoundingRadius(Real surfaceNodeBoundingRadius) noexcept
     {
-        boundingRadius_ = boundingRadius;
+        surfaceNodeBoundingRadius_ = surfaceNodeBoundingRadius;
     }
 
     void LevelSetGeometry::setSearchBoundingRadius(Real searchBoundingRadius) noexcept
@@ -68,17 +72,19 @@ namespace fundem
         searchBoundingRadius_ = searchBoundingRadius;
     }
 
-    void LevelSetGeometry::setVerletEnvelope(
-        const FixedArray<Real, 4>& bounds, LevelSetVerletEnvelopeAxis axis, Real boundingRadius) noexcept
+    void LevelSetGeometry::setVerletEnvelope(const FixedArray<Real, 4>& envelopeBounds,
+                                             LevelSetVerletEnvelopeAxis envelopeAxis,
+                                             Real envelopeBoundingRadius) noexcept
     {
-        verletEnvelopeAxis_ = axis;
-        verletEnvelopeBounds_ = axis == LevelSetVerletEnvelopeAxis::None ? FixedArray<Real, 4>{} : bounds;
-        verletEnvelopeBoundingRadius_ = axis == LevelSetVerletEnvelopeAxis::None ? 0 : boundingRadius;
+        verletEnvelopeAxis_ = envelopeAxis;
+        verletEnvelopeBounds_ =
+            envelopeAxis == LevelSetVerletEnvelopeAxis::None ? FixedArray<Real, 4>{} : envelopeBounds;
+        verletEnvelopeBoundingRadius_ = envelopeAxis == LevelSetVerletEnvelopeAxis::None ? 0 : envelopeBoundingRadius;
     }
 
-    void LevelSetGeometry::setSphereContactEnvelopeBounds(const FixedArray<Real, 4>& bounds) noexcept
+    void LevelSetGeometry::setSphereContactEnvelopeBounds(const FixedArray<Real, 4>& envelopeBounds) noexcept
     {
-        sphereContactEnvelopeBounds_ = bounds;
+        sphereContactEnvelopeBounds_ = envelopeBounds;
     }
 
     void LevelSetGeometry::setVolume(Real volume) noexcept
@@ -93,33 +99,37 @@ namespace fundem
 
     bool LevelSetGeometry::isValid() const noexcept
     {
-        if (!isFinite(gridOrigin_) || !hasGridCells(gridNodeCountsPerAxis_) ||
-            !isFinite(gridSpacing_) || gridSpacing_ <= 0 || !isFinite(inverseGridSpacing_) || inverseGridSpacing_ <= 0 ||
+        if (!isFinite(sdfGridOrigin_) || !hasSdfGridCells(sdfGridNodeCountsPerAxis_) || !isFinite(sdfGridSpacing_) ||
+            sdfGridSpacing_ <= 0 || !isFinite(inverseSdfGridSpacing_) || inverseSdfGridSpacing_ <= 0 ||
             signedDistanceOffset_ < 0 || surfaceNodeOffset_ < 0 || surfaceTriangleOffset_ < 0 ||
-            !isFinite(boundingRadius_) || boundingRadius_ < 0 || !isFinite(searchBoundingRadius_) || searchBoundingRadius_ < 0 ||
-            !isFinite(gridBoundingRadius_) || gridBoundingRadius_ < 0 ||
-            !isValidLevelSetVerletEnvelopeAxis(verletEnvelopeAxis_))
+            !isFinite(surfaceNodeBoundingRadius_) || surfaceNodeBoundingRadius_ < 0 ||
+            !isFinite(searchBoundingRadius_) || searchBoundingRadius_ < 0 || !isFinite(sdfGridBoundingRadius_) ||
+            sdfGridBoundingRadius_ < 0 || !isValidLevelSetVerletEnvelopeAxis(verletEnvelopeAxis_))
         {
             return false;
         }
         if (verletEnvelopeAxis_ != LevelSetVerletEnvelopeAxis::None)
         {
-            const auto& bounds = verletEnvelopeBounds_;
-            const Real maximumAxialDistance = detail::max(detail::abs(bounds[2]), detail::abs(bounds[3]));
-            if (!isFinite(bounds[0]) || !isFinite(bounds[1]) || !isFinite(bounds[2]) || !isFinite(bounds[3]) ||
-                bounds[0] < 0 || bounds[0] > bounds[1] || bounds[2] > bounds[3] ||
-                !isFinite(verletEnvelopeBoundingRadius_) ||
-                verletEnvelopeBoundingRadius_ < std::hypot(bounds[1], maximumAxialDistance))
+            const auto& verletEnvelopeBounds = verletEnvelopeBounds_;
+            const Real maximumAxialDistance =
+                detail::max(detail::abs(verletEnvelopeBounds[2]), detail::abs(verletEnvelopeBounds[3]));
+            if (!isFinite(verletEnvelopeBounds[0]) || !isFinite(verletEnvelopeBounds[1]) ||
+                !isFinite(verletEnvelopeBounds[2]) || !isFinite(verletEnvelopeBounds[3]) ||
+                verletEnvelopeBounds[0] < 0 || verletEnvelopeBounds[0] > verletEnvelopeBounds[1] ||
+                verletEnvelopeBounds[2] > verletEnvelopeBounds[3] || !isFinite(verletEnvelopeBoundingRadius_) ||
+                verletEnvelopeBoundingRadius_ < std::hypot(verletEnvelopeBounds[1], maximumAxialDistance))
             {
                 return false;
             }
         }
         if (sphereContactEnvelopeBounds_ != k_emptyLevelSetVerletEnvelopeBounds)
         {
-            const auto& bounds = sphereContactEnvelopeBounds_;
-            if (verletEnvelopeAxis_ == LevelSetVerletEnvelopeAxis::None ||
-                !isFinite(bounds[0]) || !isFinite(bounds[1]) || !isFinite(bounds[2]) || !isFinite(bounds[3]) ||
-                bounds[0] < 0 || bounds[0] > bounds[1] || bounds[2] > bounds[3])
+            const auto& sphereContactEnvelopeBounds = sphereContactEnvelopeBounds_;
+            if (verletEnvelopeAxis_ == LevelSetVerletEnvelopeAxis::None || !isFinite(sphereContactEnvelopeBounds[0]) ||
+                !isFinite(sphereContactEnvelopeBounds[1]) || !isFinite(sphereContactEnvelopeBounds[2]) ||
+                !isFinite(sphereContactEnvelopeBounds[3]) || sphereContactEnvelopeBounds[0] < 0 ||
+                sphereContactEnvelopeBounds[0] > sphereContactEnvelopeBounds[1] ||
+                sphereContactEnvelopeBounds[2] > sphereContactEnvelopeBounds[3])
             {
                 return false;
             }

@@ -18,17 +18,16 @@ namespace
 
     __global__ void captureHistoryEndsKernel(
         NeighborRangeStorage::ConstDeviceView ranges,
-        ContactHistoryRangeStorage::DeviceView histories)
+        ContactHistoryRangeStorage::DeviceView historyRanges)
     {
         const std::size_t ownerIndex = threadIdx.x;
-        histories.get<ContactHistoryRange::EndOffsetField>(ownerIndex) =
-            ranges.get<NeighborRange::EndOffsetField>(ownerIndex);
+        historyRanges.data_[ownerIndex] = ranges.get<NeighborRange::EndOffsetField>(ownerIndex);
     }
 
     __global__ void assignCountsKernelDevice(NeighborRangeStorage::DeviceView ranges)
     {
         const std::size_t ownerIndex = blockIdx.x * blockDim.x + threadIdx.x;
-        if (ownerIndex < ranges.size)
+        if (ownerIndex < ranges.size_)
         {
             ranges.get<NeighborRange::CountField>(ownerIndex) = static_cast<int>(ownerIndex % 5);
         }
@@ -39,7 +38,7 @@ namespace
         NeighborRangeStorage empty;
         empty.upload(stream);
         NeighborRange::launchComputePrefixSumOnDevice(empty, stream);
-        if (empty.device<NeighborRange::EndOffsetField>().size != 0)
+        if (empty.device<NeighborRange::EndOffsetField>().size_ != 0)
         {
             return false;
         }
@@ -131,31 +130,31 @@ int main()
     const std::array<int, 3> previousEnds{0, 3, 4};
     const std::array<int, 3> expectedEnds{2, 2, 5};
     NeighborRangeStorage ranges(currentCounts.size());
-    ContactHistoryRangeStorage histories(currentCounts.size());
+    ContactHistoryRangeStorage historyRanges(currentCounts.size());
     for (std::size_t ownerIndex = 0; ownerIndex < ranges.size(); ++ownerIndex)
     {
         ranges.host(ownerIndex).setEndOffset(previousEnds[ownerIndex]);
     }
     ranges.upload(stream);
-    histories.upload(stream);
+    historyRanges.upload(stream);
     for (std::size_t ownerIndex = 0; ownerIndex < ranges.size(); ++ownerIndex)
     {
         ranges.host(ownerIndex).setCount(currentCounts[ownerIndex]);
         ranges.host(ownerIndex).setEndOffset(0);
     }
     ranges.upload<NeighborRange::CountField>(stream);
-    captureHistoryEndsKernel<<<1, 3, 0, stream>>>(ranges.readOnlyDevice(), histories.device());
+    captureHistoryEndsKernel<<<1, 3, 0, stream>>>(ranges.readOnlyDevice(), historyRanges.device());
     if (cudaGetLastError() != cudaSuccess)
     {
         return 1;
     }
     NeighborRange::launchComputePrefixSumOnDevice(ranges, stream);
     ranges.download<NeighborRange::EndOffsetField>(stream);
-    histories.download(stream);
+    historyRanges.download(stream);
     for (std::size_t ownerIndex = 0; ownerIndex < ranges.size(); ++ownerIndex)
     {
         if (ranges.host(ownerIndex).endOffset() != expectedEnds[ownerIndex] ||
-            histories.host(ownerIndex).endOffset() != previousEnds[ownerIndex])
+            historyRanges.host(ownerIndex) != previousEnds[ownerIndex])
         {
             std::fprintf(stderr, "Current or previous end offset failed for owner %zu\n", ownerIndex);
             return 1;

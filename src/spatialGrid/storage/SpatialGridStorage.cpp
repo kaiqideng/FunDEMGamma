@@ -28,17 +28,18 @@ namespace fundem
         }
 
         /// Converts a particle bounding radius to a grid diameter [m].
-        Real getParticleDiameter(Real radius)
+        Real computeParticleBoundingDiameter(Real particleBoundingRadius)
         {
-            if (!isFinite(radius) || radius < 0)
+            if (!isFinite(particleBoundingRadius) || particleBoundingRadius < 0)
             {
                 throw std::invalid_argument("Spatial-grid particle radius must be finite and nonnegative.");
             }
-            return 2 * radius;
+            return 2 * particleBoundingRadius;
         }
 
         /// Expands zero-width axes so particle coordinates can be mapped to a nonempty grid.
-        Vec3 expandCollapsedGridAxes(const Vec3& minimumBoundary, Vec3 maximumBoundary, Real maximumDiameter)
+        Vec3
+        expandCollapsedSpatialGridAxes(const Vec3& minimumBoundary, Vec3 maximumBoundary, Real maximumParticleDiameter)
         {
             if (!isFinite(minimumBoundary) || !isFinite(maximumBoundary))
             {
@@ -53,14 +54,15 @@ namespace fundem
                 if (maximumBoundary[axis] == minimumBoundary[axis])
                 {
                     // A collapsed axis with no positive particle diameter still needs a positive extent.
-                    maximumBoundary[axis] = minimumBoundary[axis] + (maximumDiameter > 0 ? maximumDiameter : 1);
+                    maximumBoundary[axis] =
+                        minimumBoundary[axis] + (maximumParticleDiameter > 0 ? maximumParticleDiameter : 1);
                     if (maximumBoundary[axis] == minimumBoundary[axis])
                     {
                         maximumBoundary[axis] = std::nextafter(minimumBoundary[axis], std::numeric_limits<Real>::infinity());
                     }
                 }
-                const Real extent = maximumBoundary[axis] - minimumBoundary[axis];
-                if (!isFinite(extent) || extent <= 0)
+                const Real axisExtent = maximumBoundary[axis] - minimumBoundary[axis];
+                if (!isFinite(axisExtent) || axisExtent <= 0)
                 {
                     throw std::invalid_argument("Spatial-grid extents must be finite and positive.");
                 }
@@ -69,26 +71,29 @@ namespace fundem
         }
 
         /// Configures cell counts and inverse cell widths along each axis.
-        void configureGridLevelCells(
-            SpatialGridStorage::GridLevel& gridLevel,
-            const Vec3& domainExtent,
-            const Vec3& gridExtent)
+        void configureSpatialGridLevelCells(
+            SpatialGridStorage::GridLevel& spatialGridLevel,
+            const Vec3& initialDomainExtent,
+            const Vec3& expandedSpatialGridExtent)
         {
             for (int axis = 0; axis < 3; ++axis)
             {
-                int axisCellCount = 1;
+                int spatialCellCountOnAxis = 1;
                 // A domain axis shorter than a cell, including a collapsed axis, occupies one cell on every level.
-                if (gridLevel.maximumParticleDiameter > 0 && domainExtent[axis] > gridLevel.maximumParticleDiameter)
+                if (spatialGridLevel.maximumParticleDiameter_ > 0 &&
+                    initialDomainExtent[axis] > spatialGridLevel.maximumParticleDiameter_)
                 {
-                    const Real extentToDiameterRatio = domainExtent[axis] / gridLevel.maximumParticleDiameter;
-                    axisCellCount = static_cast<int>(std::min<Real>(
+                    const Real extentToDiameterRatio =
+                        initialDomainExtent[axis] / spatialGridLevel.maximumParticleDiameter_;
+                    spatialCellCountOnAxis = static_cast<int>(std::min<Real>(
                         extentToDiameterRatio, SpatialGridStorage::k_maximumGridCellCountPerAxis));
                 }
-                gridLevel.cellCountsPerAxis[axis] = axisCellCount;
-                // expandCollapsedGridAxes gives even a collapsed axis a positive width for coordinate mapping.
-                gridLevel.inverseCellSize[axis] = static_cast<Real>(axisCellCount) / gridExtent[axis];
+                spatialGridLevel.cellCountsPerAxis_[axis] = spatialCellCountOnAxis;
+                // expandCollapsedSpatialGridAxes gives even a collapsed axis a positive width for coordinate mapping.
+                spatialGridLevel.inverseCellSize_[axis] =
+                    static_cast<Real>(spatialCellCountOnAxis) / expandedSpatialGridExtent[axis];
             }
-            if (!isFinite(gridLevel.inverseCellSize))
+            if (!isFinite(spatialGridLevel.inverseCellSize_))
             {
                 throw std::invalid_argument("Spatial-grid reciprocal cell dimensions must be finite.");
             }
@@ -100,11 +105,11 @@ namespace fundem
     {
         cells_.upload(stream);
         sortedParticles_.upload(stream);
-        for (int gridLevelIndex = 0; gridLevelIndex < gridLevelCount_; ++gridLevelIndex)
+        for (int spatialGridLevelIndex = 0; spatialGridLevelIndex < gridLevelCount_; ++spatialGridLevelIndex)
         {
-            gridLevels_[gridLevelIndex].cellRowEnd = cellRowEndHost(gridLevelIndex);
+            gridLevels_[spatialGridLevelIndex].cellRowEnd_ = cellRowEndHost(spatialGridLevelIndex);
         }
-        particleIndicesByGridLevel_.upload(stream);
+        particleIndicesInSpatialGridLevelOrder_.upload(stream);
     }
 #endif
 
@@ -128,13 +133,13 @@ namespace fundem
         return maximumBoundary_;
     }
 
-    const SpatialGridStorage::GridLevel& SpatialGridStorage::gridLevel(int gridLevelIndex) const
+    const SpatialGridStorage::GridLevel& SpatialGridStorage::gridLevel(int spatialGridLevelIndex) const
     {
-        if (gridLevelIndex < 0 || gridLevelIndex >= gridLevelCount_)
+        if (spatialGridLevelIndex < 0 || spatialGridLevelIndex >= gridLevelCount_)
         {
             throw std::out_of_range("Spatial-grid level index is outside the configured grid levels.");
         }
-        return gridLevels_[gridLevelIndex];
+        return gridLevels_[spatialGridLevelIndex];
     }
 
     void SpatialGridStorage::build(
@@ -142,7 +147,7 @@ namespace fundem
         const Vec3& minimumBoundary,
         const Vec3& maximumBoundary)
     {
-        buildAdaptiveGridLevels(spheres, minimumBoundary, maximumBoundary, [](const Sphere& sphere)
+        buildAdaptiveSpatialGridLevels(spheres, minimumBoundary, maximumBoundary, [](const Sphere& sphere)
         {
             return std::pair{sphere.radius(), sphere.radius()};
         });
@@ -154,11 +159,14 @@ namespace fundem
         const Vec3& minimumBoundary,
         const Vec3& maximumBoundary)
     {
-        buildAdaptiveGridLevels(levelSetParticles, minimumBoundary, maximumBoundary, [&](const LevelSetParticle& particle)
-        {
-            const auto& geometry = geometries.geometry(particle.geometryIndex());
-            return std::pair{geometry.boundingRadius(), geometry.searchBoundingRadius()};
-        });
+        buildAdaptiveSpatialGridLevels(levelSetParticles,
+                                       minimumBoundary,
+                                       maximumBoundary,
+                                       [&](const LevelSetParticle& particle)
+                                       {
+                                           const auto& geometry = geometries.geometry(particle.geometryIndex());
+                                           return std::pair{geometry.boundingRadius(), geometry.searchBoundingRadius()};
+                                       });
     }
 
     int SpatialGridStorage::gridLevelCount() const noexcept
@@ -171,65 +179,69 @@ namespace fundem
         return sortedParticles_.size();
     }
 
-    int SpatialGridStorage::particleCount(int gridLevelIndex) const
+    int SpatialGridStorage::particleCount(int spatialGridLevelIndex) const
     {
-        const GridLevel& selectedGridLevel = gridLevel(gridLevelIndex);
-        return selectedGridLevel.sortedParticleRowEnd - selectedGridLevel.sortedParticleRowBegin;
+        const GridLevel& selectedSpatialGridLevel = gridLevel(spatialGridLevelIndex);
+        return selectedSpatialGridLevel.sortedParticleRowEnd_ - selectedSpatialGridLevel.sortedParticleRowBegin_;
     }
 
     int SpatialGridStorage::cellCount() const noexcept
     {
-        int cellCount = 0;
-        for (int gridLevelIndex = 0; gridLevelIndex < gridLevelCount_; ++gridLevelIndex)
+        int occupiedSpatialCellCount = 0;
+        for (int spatialGridLevelIndex = 0; spatialGridLevelIndex < gridLevelCount_; ++spatialGridLevelIndex)
         {
-            cellCount += gridLevels_[gridLevelIndex].cellRowEnd - gridLevels_[gridLevelIndex].cellRowBegin;
+            occupiedSpatialCellCount +=
+                gridLevels_[spatialGridLevelIndex].cellRowEnd_ - gridLevels_[spatialGridLevelIndex].cellRowBegin_;
         }
-        return cellCount;
+        return occupiedSpatialCellCount;
     }
 
-    int SpatialGridStorage::cellCount(int gridLevelIndex) const
+    int SpatialGridStorage::cellCount(int spatialGridLevelIndex) const
     {
-        const GridLevel& selectedGridLevel = gridLevel(gridLevelIndex);
-        return selectedGridLevel.cellRowEnd - selectedGridLevel.cellRowBegin;
+        const GridLevel& selectedSpatialGridLevel = gridLevel(spatialGridLevelIndex);
+        return selectedSpatialGridLevel.cellRowEnd_ - selectedSpatialGridLevel.cellRowBegin_;
     }
 
-    int SpatialGridStorage::cellRowEndHost(int gridLevelIndex) const
+    int SpatialGridStorage::cellRowEndHost(int spatialGridLevelIndex) const
     {
-        const auto& gridLevel = this->gridLevel(gridLevelIndex);
-        if (gridLevel.sortedParticleRowBegin == gridLevel.sortedParticleRowEnd)
+        const auto& spatialGridLevel = this->gridLevel(spatialGridLevelIndex);
+        if (spatialGridLevel.sortedParticleRowBegin_ == spatialGridLevel.sortedParticleRowEnd_)
         {
-            return gridLevel.cellRowBegin;
+            return spatialGridLevel.cellRowBegin_;
         }
         // The host occupied prefix remains available even after a GPU mapping update.
-        const auto* firstGridCell = &cells_.host(gridLevel.cellRowBegin);
-        const auto* reservedCellsEnd = firstGridCell + (gridLevel.sortedParticleRowEnd - gridLevel.sortedParticleRowBegin);
-        const auto* occupiedCellsEnd = std::partition_point(firstGridCell, reservedCellsEnd, [](const GridCell& cell)
-        {
-            return cell.cellHash() >= 0;
-        });
-        return gridLevel.cellRowBegin + static_cast<int>(occupiedCellsEnd - firstGridCell);
+        const auto* firstSpatialCell = &cells_.host(spatialGridLevel.cellRowBegin_);
+        const auto* reservedSpatialCellsEnd =
+            firstSpatialCell + (spatialGridLevel.sortedParticleRowEnd_ - spatialGridLevel.sortedParticleRowBegin_);
+        const auto* occupiedSpatialCellsEnd = std::partition_point(firstSpatialCell,
+                                                                   reservedSpatialCellsEnd,
+                                                                   [](const GridCell& spatialCell)
+                                                                   {
+                                                                       return spatialCell.cellHash() >= 0;
+                                                                   });
+        return spatialGridLevel.cellRowBegin_ + static_cast<int>(occupiedSpatialCellsEnd - firstSpatialCell);
     }
 
 #if FUNDEMGAMMA_HAS_CUDA
     SpatialGridStorage::SpatialGridView SpatialGridStorage::readOnlyDevice() const
     {
-        SpatialGridView view{cells_.readOnlyDevice(), sortedParticles_.readOnlyDevice(),
+        SpatialGridView spatialGridView{cells_.readOnlyDevice(), sortedParticles_.readOnlyDevice(),
                              minimumBoundary_, {}, gridLevelCount_};
-        std::copy_n(gridLevels_, gridLevelCount_, view.gridLevels);
-        return view;
+        std::copy_n(gridLevels_, gridLevelCount_, spatialGridView.gridLevels_);
+        return spatialGridView;
     }
 #endif
 
     template <class t_particleStorage, class t_readParticleRadii>
-    void SpatialGridStorage::buildAdaptiveGridLevels(
+    void SpatialGridStorage::buildAdaptiveSpatialGridLevels(
         const t_particleStorage& particles,
         const Vec3& minimumBoundary,
         const Vec3& maximumBoundary,
         t_readParticleRadii readParticleRadii)
     {
         const int particleCount = convertParticleCountToInt(particles.size());
-        Real minimumFiniteDiameter = std::numeric_limits<Real>::infinity();
-        Real maximumFiniteDiameter = 0;
+        Real minimumMobileDiameter = std::numeric_limits<Real>::infinity();
+        Real maximumMobileDiameter = 0;
         Real maximumFixedDiameter = 0;
         bool containsMobileParticles = false;
         bool containsFixedParticles = false;
@@ -237,7 +249,7 @@ namespace fundem
         {
             const auto& particle = particles.host(particleIndex);
             const Real boundingRadius = readParticleRadii(particle).first;
-            const Real diameter = getParticleDiameter(boundingRadius);
+            const Real particleDiameter = computeParticleBoundingDiameter(boundingRadius);
             const Real inverseMass = particle.inverseMass();
             if (!isFinite(inverseMass) || inverseMass < 0)
             {
@@ -246,94 +258,99 @@ namespace fundem
             if (inverseMass == 0)
             {
                 containsFixedParticles = true;
-                maximumFixedDiameter = std::max(maximumFixedDiameter, diameter);
+                maximumFixedDiameter = std::max(maximumFixedDiameter, particleDiameter);
             }
             else
             {
                 containsMobileParticles = true;
-                maximumFiniteDiameter = std::max(maximumFiniteDiameter, diameter);
-                if (diameter > 0)
+                maximumMobileDiameter = std::max(maximumMobileDiameter, particleDiameter);
+                if (particleDiameter > 0)
                 {
-                    minimumFiniteDiameter = std::min(minimumFiniteDiameter, diameter);
+                    minimumMobileDiameter = std::min(minimumMobileDiameter, particleDiameter);
                 }
             }
         }
 
-        GridLevel gridLevels[k_maximumGridLevelCount]{};
-        int finiteMassGridLevelCount = containsMobileParticles ? 1 : 0;
+        GridLevel spatialGridLevels[k_maximumGridLevelCount]{};
+        int mobileSpatialGridLevelCount = containsMobileParticles ? 1 : 0;
         // Band limits assign particles to levels before the actual maximum diameter sizes each level.
-        std::array<Real, k_maximumGridLevelCount> upperBandDiameters{};
-        if (maximumFiniteDiameter > 0)
+        std::array<Real, k_maximumGridLevelCount> upperDiameterByLevel{};
+        if (maximumMobileDiameter > 0)
         {
             // Only positive diameters enter the minimum.
-            const Real diameterRatio = maximumFiniteDiameter / minimumFiniteDiameter;
-            finiteMassGridLevelCount = diameterRatio <= 4 ? 1 : (diameterRatio <= 16 ? 2 : 3);
-            if (finiteMassGridLevelCount == 2)
+            const Real diameterRatio = maximumMobileDiameter / minimumMobileDiameter;
+            mobileSpatialGridLevelCount = diameterRatio <= 4 ? 1 : (diameterRatio <= 16 ? 2 : 3);
+            if (mobileSpatialGridLevelCount == 2)
             {
-                upperBandDiameters[0] = minimumFiniteDiameter * std::sqrt(diameterRatio);
+                upperDiameterByLevel[0] = minimumMobileDiameter * std::sqrt(diameterRatio);
             }
-            else if (finiteMassGridLevelCount == 3)
+            else if (mobileSpatialGridLevelCount == 3)
             {
                 // Three levels require a diameter ratio above 16, so its cube root is positive.
                 const Real bandRatio = std::cbrt(diameterRatio);
-                upperBandDiameters[0] = minimumFiniteDiameter * bandRatio;
-                upperBandDiameters[1] = maximumFiniteDiameter / bandRatio;
+                upperDiameterByLevel[0] = minimumMobileDiameter * bandRatio;
+                upperDiameterByLevel[1] = maximumMobileDiameter / bandRatio;
             }
         }
         if (containsFixedParticles)
         {
-            gridLevels[finiteMassGridLevelCount].isFixedParticleGridLevel = true;
+            spatialGridLevels[mobileSpatialGridLevelCount].isFixedParticleGridLevel_ = true;
         }
-        const int gridLevelCount = std::max(1, finiteMassGridLevelCount + static_cast<int>(containsFixedParticles));
-        const Vec3 expandedMaximumBoundary = expandCollapsedGridAxes(
-            minimumBoundary, maximumBoundary, std::max(maximumFiniteDiameter, maximumFixedDiameter));
-        const Vec3 domainExtent = maximumBoundary - minimumBoundary;
-        const Vec3 gridExtent = expandedMaximumBoundary - minimumBoundary;
-        std::array<std::vector<int>, k_maximumGridLevelCount> particleIndicesByGridLevel;
+        const int spatialGridLevelCount =
+            std::max(1, mobileSpatialGridLevelCount + static_cast<int>(containsFixedParticles));
+        const Vec3 expandedMaximumBoundary = expandCollapsedSpatialGridAxes(
+            minimumBoundary, maximumBoundary, std::max(maximumMobileDiameter, maximumFixedDiameter));
+        const Vec3 initialDomainExtent = maximumBoundary - minimumBoundary;
+        const Vec3 expandedSpatialGridExtent = expandedMaximumBoundary - minimumBoundary;
+        std::array<std::vector<int>, k_maximumGridLevelCount> particleIndicesBySpatialGridLevel;
         for (int particleIndex = 0; particleIndex < particleCount; ++particleIndex)
         {
             const auto& particle = particles.host(particleIndex);
-            const auto [particleRadius, searchRadius] = readParticleRadii(particle);
-            const Real diameter = 2 * particleRadius;
-            int gridLevelIndex = finiteMassGridLevelCount;
+            const auto [particleBoundingRadius, particleSearchRadius] = readParticleRadii(particle);
+            const Real particleDiameter = 2 * particleBoundingRadius;
+            int spatialGridLevelIndex = mobileSpatialGridLevelCount;
             if (particle.inverseMass() != 0)
             {
-                gridLevelIndex = 0;
-                while (gridLevelIndex + 1 < finiteMassGridLevelCount &&
-                       diameter > upperBandDiameters[gridLevelIndex])
+                spatialGridLevelIndex = 0;
+                while (spatialGridLevelIndex + 1 < mobileSpatialGridLevelCount &&
+                       particleDiameter > upperDiameterByLevel[spatialGridLevelIndex])
                 {
-                    ++gridLevelIndex;
+                    ++spatialGridLevelIndex;
                 }
             }
-            auto& gridLevel = gridLevels[gridLevelIndex];
-            gridLevel.maximumParticleDiameter = std::max(gridLevel.maximumParticleDiameter, diameter);
-            gridLevel.maximumSearchRadius = std::max(gridLevel.maximumSearchRadius, searchRadius);
-            particleIndicesByGridLevel[gridLevelIndex].push_back(particleIndex);
+            auto& spatialGridLevel = spatialGridLevels[spatialGridLevelIndex];
+            spatialGridLevel.maximumParticleDiameter_ =
+                std::max(spatialGridLevel.maximumParticleDiameter_, particleDiameter);
+            spatialGridLevel.maximumSearchRadius_ =
+                std::max(spatialGridLevel.maximumSearchRadius_, particleSearchRadius);
+            particleIndicesBySpatialGridLevel[spatialGridLevelIndex].push_back(particleIndex);
         }
 
         std::vector<SortedGridParticle> sortedGridParticles;
         sortedGridParticles.reserve(particleCount);
-        for (int gridLevelIndex = 0; gridLevelIndex < gridLevelCount; ++gridLevelIndex)
+        std::vector<int> particleIndicesInSpatialGridLevelOrder;
+        particleIndicesInSpatialGridLevelOrder.reserve(particleCount);
+        for (int spatialGridLevelIndex = 0; spatialGridLevelIndex < spatialGridLevelCount; ++spatialGridLevelIndex)
         {
-            auto& gridLevel = gridLevels[gridLevelIndex];
-            configureGridLevelCells(gridLevel, domainExtent, gridExtent);
-            gridLevel.sortedParticleRowBegin = static_cast<int>(sortedGridParticles.size());
-            for (const int particleIndex : particleIndicesByGridLevel[gridLevelIndex])
+            auto& spatialGridLevel = spatialGridLevels[spatialGridLevelIndex];
+            configureSpatialGridLevelCells(spatialGridLevel, initialDomainExtent, expandedSpatialGridExtent);
+            spatialGridLevel.sortedParticleRowBegin_ = static_cast<int>(sortedGridParticles.size());
+            for (const int particleIndex : particleIndicesBySpatialGridLevel[spatialGridLevelIndex])
             {
                 sortedGridParticles.emplace_back().setParticleIndex(particleIndex);
+                particleIndicesInSpatialGridLevelOrder.push_back(particleIndex);
             }
-            gridLevel.sortedParticleRowEnd = static_cast<int>(sortedGridParticles.size());
-            gridLevel.cellRowBegin = gridLevel.sortedParticleRowBegin;
-            gridLevel.cellRowEnd = gridLevel.cellRowBegin;
+            spatialGridLevel.sortedParticleRowEnd_ = static_cast<int>(sortedGridParticles.size());
+            spatialGridLevel.cellRowBegin_ = spatialGridLevel.sortedParticleRowBegin_;
+            spatialGridLevel.cellRowEnd_ = spatialGridLevel.cellRowBegin_;
         }
-        std::vector<GridCell> cellRows(particleCount);
-        std::vector<SortedGridParticle> gridLevelParticles = sortedGridParticles;
-        cells_.replaceRowsHost(std::move(cellRows));
+        std::vector<GridCell> spatialCellRows(particleCount);
+        cells_.replaceRowsHost(std::move(spatialCellRows));
         sortedParticles_.replaceRowsHost(std::move(sortedGridParticles));
-        particleIndicesByGridLevel_.replaceRowsHost(std::move(gridLevelParticles));
+        particleIndicesInSpatialGridLevelOrder_.replaceRowsHost(std::move(particleIndicesInSpatialGridLevelOrder));
         minimumBoundary_ = minimumBoundary;
         maximumBoundary_ = expandedMaximumBoundary;
-        std::copy_n(gridLevels, k_maximumGridLevelCount, gridLevels_);
-        gridLevelCount_ = gridLevelCount;
+        std::copy_n(spatialGridLevels, k_maximumGridLevelCount, gridLevels_);
+        gridLevelCount_ = spatialGridLevelCount;
     }
 } // namespace fundem

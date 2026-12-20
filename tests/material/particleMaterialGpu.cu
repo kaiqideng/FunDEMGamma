@@ -16,7 +16,7 @@ namespace
     __global__ void checkParticleMaterialFieldsKernel(ParticleMaterialStorage::DeviceView fields)
     {
         const std::size_t particleMaterialIndex = blockIdx.x * blockDim.x + threadIdx.x;
-        if (particleMaterialIndex >= fields.size)
+        if (particleMaterialIndex >= fields.size_)
         {
             return;
         }

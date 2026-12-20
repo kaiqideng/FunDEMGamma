@@ -64,11 +64,11 @@ namespace fundem
                 return;
             }
             const auto forces = particles.template device<PointMass::ForceField>();
-            if (forces.size > 0)
+            if (forces.size_ > 0)
             {
                 const auto torques = particles.template device<RigidBody::TorqueField>();
-                clearParticleLoadsKernel<<<computeBlockCount(forces.size), k_threadsPerBlock, 0, stream>>>(
-                    forces.data, torques.data, forces.size);
+                clearParticleLoadsKernel<<<computeBlockCount(forces.size_), k_threadsPerBlock, 0, stream>>>(
+                    forces.data_, torques.data_, forces.size_);
             }
         }
 
@@ -222,11 +222,11 @@ namespace fundem
             const Vec3 contactPoint = contact.template get<Contact::PointField>();
             const Vec3 masterPosition = master.template get<PointMass::PositionField>();
             const Vec3 slavePosition = slave.template get<PointMass::PositionField>();
-            Vec3 slaveContactPosition = slavePosition;
+            Vec3 slaveImagePosition = slavePosition;
             if (periodicAxes[0] || periodicAxes[1] || periodicAxes[2])
             {
                 cuda::std::array<int, 3> slaveImageIndex;
-                slaveContactPosition = computePeriodicSlavePosition(
+                slaveImagePosition = computePeriodicSlavePosition(
                     slaveImageIndex, masterPosition, slavePosition, minimumBoundary, domainLength, periodicAxes);
             }
             const Vec3 masterAngularVelocity = master.template get<RigidBody::AngularVelocityField>();
@@ -234,7 +234,7 @@ namespace fundem
             const Vec3 relativeContactVelocity = computeRelativeContactVelocity(
                 contactPoint,
                 masterPosition, master.template get<PointMass::VelocityField>(), masterAngularVelocity,
-                slaveContactPosition, slave.template get<PointMass::VelocityField>(), slaveAngularVelocity);
+                slaveImagePosition, slave.template get<PointMass::VelocityField>(), slaveAngularVelocity);
             Vec3 forceOnMaster, directTorque{};
             if constexpr (std::is_same_v<t_contactView, SphereRelatedContactStorage::DeviceView>)
             {
@@ -260,7 +260,7 @@ namespace fundem
                 contactPoint - masterPosition,
                 forceOnMaster, directTorque);
             const Vec3 slaveTorque = computeTorqueAtParticleCenter(
-                contactPoint - slaveContactPosition,
+                contactPoint - slaveImagePosition,
                 -forceOnMaster, -directTorque);
             addParticleLoad(
                 master.template get<PointMass::ForceField>(), master.template get<RigidBody::TorqueField>(),
@@ -281,7 +281,7 @@ namespace fundem
             BondMaterialStorage::ConstDeviceView bondMaterials)
         {
             const std::size_t bondIndex = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-            if (bondIndex >= bonds.size)
+            if (bondIndex >= bonds.size_)
             {
                 return;
             }
@@ -427,9 +427,9 @@ namespace fundem
                     contactMaterials.readOnlyDevice(), particleMaterialView,
                     minimumBoundary, domainLength, periodicAxes, activeContactCount, timeStep);
             }
-            if (bondView.size > 0)
+            if (bondView.size_ > 0)
             {
-                assembleBondForcesKernel<<<computeBlockCount(bondView.size), k_threadsPerBlock, 0, stream>>>(
+                assembleBondForcesKernel<<<computeBlockCount(bondView.size_), k_threadsPerBlock, 0, stream>>>(
                     masters.device(), slaves.device(), bondView, bondMaterials.readOnlyDevice());
             }
         }
@@ -440,9 +440,9 @@ namespace fundem
         launchClearParticleLoads<SphereStorage>(spheres, stream);
     }
 
-    void launchClearParticleLoads(LevelSetParticleStorage& levelSets, cudaStream_t stream)
+    void launchClearParticleLoads(LevelSetParticleStorage& levelSetParticles, cudaStream_t stream)
     {
-        launchClearParticleLoads<LevelSetParticleStorage>(levelSets, stream);
+        launchClearParticleLoads<LevelSetParticleStorage>(levelSetParticles, stream);
     }
 
     void launchAssembleInteractionForces(
@@ -483,7 +483,7 @@ namespace fundem
 
     void launchAssembleInteractionForces(
         SphereStorage& spheres,
-        LevelSetParticleStorage& levelSets,
+        LevelSetParticleStorage& levelSetParticles,
         SphereRelatedInteractionStorage& interactions,
         const ParticleMaterialStorage& particleMaterials,
         const LinearContactMaterialStorage& contactMaterials,
@@ -493,13 +493,13 @@ namespace fundem
         cudaStream_t stream)
     {
         launchAssembleInteractionForces(
-            spheres, levelSets, interactions, particleMaterials, contactMaterials, bondMaterials,
+            spheres, levelSetParticles, interactions, particleMaterials, contactMaterials, bondMaterials,
             {}, {}, {}, activeContactCount, timeStep, stream);
     }
 
     void launchAssembleInteractionForces(
         SphereStorage& spheres,
-        LevelSetParticleStorage& levelSets,
+        LevelSetParticleStorage& levelSetParticles,
         SphereRelatedInteractionStorage& interactions,
         const ParticleMaterialStorage& particleMaterials,
         const LinearContactMaterialStorage& contactMaterials,
@@ -512,7 +512,7 @@ namespace fundem
         cudaStream_t stream)
     {
         launchAssembleContactAndBondLoads(
-            spheres, levelSets,
+            spheres, levelSetParticles,
             interactions.contacts(), interactions.bonds(),
             contactMaterials, bondMaterials,
             minimumBoundary, domainLength, periodicAxes,
@@ -520,7 +520,7 @@ namespace fundem
     }
 
     void launchAssembleInteractionForces(
-        LevelSetParticleStorage& levelSets,
+        LevelSetParticleStorage& levelSetParticles,
         LevelSetInteractionStorage& interactions,
         const LevelSetContactMaterialStorage& contactMaterials,
         const BondMaterialStorage& bondMaterials,
@@ -529,12 +529,12 @@ namespace fundem
         cudaStream_t stream)
     {
         launchAssembleInteractionForces(
-            levelSets, interactions, contactMaterials, bondMaterials,
+            levelSetParticles, interactions, contactMaterials, bondMaterials,
             {}, {}, {}, activeContactCount, timeStep, stream);
     }
 
     void launchAssembleInteractionForces(
-        LevelSetParticleStorage& levelSets,
+        LevelSetParticleStorage& levelSetParticles,
         LevelSetInteractionStorage& interactions,
         const LevelSetContactMaterialStorage& contactMaterials,
         const BondMaterialStorage& bondMaterials,
@@ -546,7 +546,7 @@ namespace fundem
         cudaStream_t stream)
     {
         launchAssembleContactAndBondLoads(
-            levelSets, levelSets,
+            levelSetParticles, levelSetParticles,
             interactions.contacts(), interactions.bonds(),
             contactMaterials, bondMaterials,
             minimumBoundary, domainLength, periodicAxes,

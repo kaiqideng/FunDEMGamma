@@ -36,7 +36,7 @@ namespace fundem
         /// Reacquire the contact view before launching the fill kernel. Host contact rows grow on download.
         int downloadContactCount(cudaStream_t stream);
 
-        /// Snapshots device contacts and owner range ends using the count saved during upload or search.
+        /// Enqueues the current contact history on stream. Order readers on the same stream or wait explicitly.
         void captureContactHistory(cudaStream_t stream);
 #endif
 
@@ -66,6 +66,12 @@ namespace fundem
         /// Borrows the persistent bonds assigned to this pair type for read-only access.
         const BondStorage& bonds() const noexcept;
 
+        /// Returns the alternate host ranges used until the next contact search succeeds.
+        std::vector<NeighborRange>& contactRangeScratchHost() noexcept
+        {
+            return contactRangeScratchHost_;
+        }
+
         /// Borrows reusable CPU contact buffers in search block order.
         std::vector<std::vector<SphereRelatedContact>>& contactSearchBlocksHost() noexcept;
 
@@ -76,14 +82,14 @@ namespace fundem
         /// Captures active host contacts and their owner range ends after the force update.
         void captureContactHistory();
 
-        /// Returns the current host contact total from the last active owner after the range scan, or zero for no owners.
+        /// Returns the last host contact end offset, or zero for an empty range table.
         int contactCount() const noexcept;
 
 #if FUNDEMGAMMA_HAS_CUDA
         /// Returns the scanned total from this batch's current range view inside a kernel.
         static __device__ int contactCount(const NeighborRangeStorage::ConstDeviceView& ranges) noexcept
         {
-            return ranges.size == 0 ? 0 : ranges.get<NeighborRange::EndOffsetField>(ranges.size - 1);
+            return ranges.size_ == 0 ? 0 : ranges.get<NeighborRange::EndOffsetField>(ranges.size_ - 1);
         }
 #endif
 
@@ -97,6 +103,7 @@ namespace fundem
         ContactHistoryRangeStorage contactHistoryRanges_; ///< Previous contact range ends indexed by master sphere.
         SphereRelatedContactHistoryStorage contactHistories_; ///< Previous spring histories grouped by master sphere.
         BondStorage bonds_; ///< Bonds retained across contact rebuilds in this batch.
+        std::vector<NeighborRange> contactRangeScratchHost_; ///< Alternate ranges for host contact detection.
         std::vector<std::vector<SphereRelatedContact>> contactSearchBlocksHost_; ///< CPU scratch rows by search block.
     };
 } // namespace fundem

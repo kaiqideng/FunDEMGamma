@@ -16,21 +16,21 @@ namespace fundem::validation::lammps
 
     /// Recreates the exact reference sampling grid and surface mesh of an axis-aligned plane.
     GeometryInput preparePlaneWall(const Vec3& normal,
-                                   const Vec3& gridOrigin,
-                                   const FixedArray<int, 3>& gridNodeCounts,
+                                   const Vec3& sdfGridOrigin,
+                                   const FixedArray<int, 3>& sdfGridNodeCountsPerAxis,
                                    const std::vector<Vec3>& nodePositions,
                                    const std::vector<TriangleIndices>& faceIndices,
-                                   Real gridSpacing);
+                                   Real sdfGridSpacing);
 
     /// Recreates the cylindrical cavity and the exact reference sampling grid.
     GeometryInput prepareCylinderWall(const Vec3& bottom,
                                       const Vec3& top,
-                                      const Vec3& gridOrigin,
-                                      const FixedArray<int, 3>& gridNodeCounts,
+                                      const Vec3& sdfGridOrigin,
+                                      const FixedArray<int, 3>& sdfGridNodeCountsPerAxis,
                                       const std::vector<Vec3>& nodePositions,
                                       const std::vector<TriangleIndices>& faceIndices,
                                       Real radius,
-                                      Real gridSpacing);
+                                      Real sdfGridSpacing);
 
     /// Each setup defines the named Beta fixture and returns its original acceptance inputs.
     CaseSettings configureDem01HertzTsuji(ComparisonSolver& solver);

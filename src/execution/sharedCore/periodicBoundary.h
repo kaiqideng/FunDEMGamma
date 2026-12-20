@@ -31,26 +31,68 @@ namespace fundem
             {
                 continue;
             }
-            const Real offset = position[axis] - minimumBoundary[axis];
-            const Real length = domainLength[axis];
-            if (offset >= 0 && offset < length)
+            const Real offsetFromDomainMinimum = position[axis] - minimumBoundary[axis];
+            const Real periodLength = domainLength[axis];
+            if (offsetFromDomainMinimum >= 0 && offsetFromDomainMinimum < periodLength)
             {
                 continue;
             }
             // The period is positive on this axis.
-            Real wrappedOffset = ::fmod(offset, length);
-            if (wrappedOffset < 0)
+            Real wrappedDomainOffset = ::fmod(offsetFromDomainMinimum, periodLength);
+            if (wrappedDomainOffset < 0)
             {
-                wrappedOffset += length;
+                wrappedDomainOffset += periodLength;
             }
-            wrappedPosition[axis] = minimumBoundary[axis] + wrappedOffset;
+            wrappedPosition[axis] = minimumBoundary[axis] + wrappedDomainOffset;
             // Adding the lower bound can round a point just inside the box to its upper face.
-            if (wrappedPosition[axis] - minimumBoundary[axis] >= length)
+            if (wrappedPosition[axis] - minimumBoundary[axis] >= periodLength)
             {
                 wrappedPosition[axis] = minimumBoundary[axis];
             }
         }
         return wrappedPosition;
+    }
+
+    /// Chooses the nearest slave image in the master's continuous coordinate frame.
+    /// Reuses a previously folded master for every candidate in this search.
+    /// The output image index records shifts of the wrapped slave by -1, 0 or 1 period per axis.
+    FUNDEM_MATH_HD inline Vec3 computePeriodicSlavePosition(
+        FixedArray<int, 3>& slaveImageIndex,
+        const Vec3& masterPosition,
+        const Vec3& foldedMasterPosition,
+        const Vec3& slavePosition,
+        const Vec3& minimumBoundary,
+        const Vec3& domainLength,
+        const FixedArray<bool, 3>& periodicAxes) noexcept
+    {
+        slaveImageIndex = {};
+        const Vec3 wrappedSlave = wrapPeriodicPosition(slavePosition, minimumBoundary, domainLength, periodicAxes);
+        Vec3 slaveImagePosition = slavePosition;
+        for (std::size_t axis = 0; axis < Vec3::size(); ++axis)
+        {
+            if (!periodicAxes[axis])
+            {
+                continue;
+            }
+            const Real periodLength = domainLength[axis];
+            const Real halfPeriod = 0.5 * periodLength;
+            const Real wrappedSeparation = wrappedSlave[axis] - foldedMasterPosition[axis];
+            if (wrappedSeparation > halfPeriod)
+            {
+                slaveImageIndex[axis] = -1;
+            }
+            else if (wrappedSeparation < -halfPeriod)
+            {
+                slaveImageIndex[axis] = 1;
+            }
+            const Real unwrappedSeparation = slavePosition[axis] - masterPosition[axis];
+            if (unwrappedSeparation > halfPeriod || unwrappedSeparation < -halfPeriod)
+            {
+                slaveImagePosition[axis] =
+                    masterPosition[axis] + (wrappedSeparation + slaveImageIndex[axis] * periodLength);
+            }
+        }
+        return slaveImagePosition;
     }
 
     /// Chooses the nearest slave image in the master's continuous coordinate frame.
@@ -63,38 +105,15 @@ namespace fundem
         const Vec3& domainLength,
         const FixedArray<bool, 3>& periodicAxes) noexcept
     {
-        slaveImageIndex = {};
         if (!hasPeriodicAxes(periodicAxes))
         {
+            slaveImageIndex = {};
             return slavePosition;
         }
-        const Vec3 wrappedMaster = wrapPeriodicPosition(masterPosition, minimumBoundary, domainLength, periodicAxes);
-        const Vec3 wrappedSlave = wrapPeriodicPosition(slavePosition, minimumBoundary, domainLength, periodicAxes);
-        Vec3 slaveImagePosition = slavePosition;
-        for (std::size_t axis = 0; axis < Vec3::size(); ++axis)
-        {
-            if (!periodicAxes[axis])
-            {
-                continue;
-            }
-            const Real length = domainLength[axis];
-            const Real halfLength = 0.5 * length;
-            const Real wrappedSeparation = wrappedSlave[axis] - wrappedMaster[axis];
-            if (wrappedSeparation > halfLength)
-            {
-                slaveImageIndex[axis] = -1;
-            }
-            else if (wrappedSeparation < -halfLength)
-            {
-                slaveImageIndex[axis] = 1;
-            }
-            const Real separation = slavePosition[axis] - masterPosition[axis];
-            if (separation > halfLength || separation < -halfLength)
-            {
-                slaveImagePosition[axis] =
-                    masterPosition[axis] + (wrappedSeparation + slaveImageIndex[axis] * length);
-            }
-        }
-        return slaveImagePosition;
+        const Vec3 foldedMasterPosition =
+            wrapPeriodicPosition(masterPosition, minimumBoundary, domainLength, periodicAxes);
+        return computePeriodicSlavePosition(
+            slaveImageIndex, masterPosition, foldedMasterPosition, slavePosition,
+            minimumBoundary, domainLength, periodicAxes);
     }
 } // namespace fundem

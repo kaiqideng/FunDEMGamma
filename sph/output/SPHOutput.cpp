@@ -106,7 +106,7 @@ namespace fundem
         {
             return;
         }
-        const std::size_t particleCount = result.fluid.size();
+        const std::size_t particleCount = result.fluid_.size();
         constexpr auto k_maximumVtkIndex = static_cast<std::uintmax_t>(std::numeric_limits<std::int64_t>::max());
         if (particleCount > k_maximumVtkIndex || stepIndex > k_maximumVtkIndex)
         {
@@ -122,38 +122,38 @@ namespace fundem
             writeArray(vtk.id(), "NumberOfPoints", &points, 1);
             writeColumn(vtk.id(), "Points", particleCount, [&](std::size_t row)
             {
-                return result.fluid[row].position;
+                return result.fluid_[row].position_;
             });
             writePolyDataCells({}, vtk.id(), particleCount);
 
             const auto pointData = createGroup(vtk.id(), "PointData");
             writeColumn(pointData.id(), "original_id", particleCount, [&](std::size_t row)
             {
-                return result.fluid[row].originalId;
+                return result.fluid_[row].originalId_;
             });
             writeColumn(pointData.id(), "velocity", particleCount, [&](std::size_t row)
             {
-                return result.fluid[row].velocity;
+                return result.fluid_[row].velocity_;
             });
             writeColumn(pointData.id(), "density", particleCount, [&](std::size_t row)
             {
-                return result.fluid[row].density;
+                return result.fluid_[row].density_;
             });
             writeColumn(pointData.id(), "pressure", particleCount, [&](std::size_t row)
             {
-                return result.fluid[row].pressure;
+                return result.fluid_[row].pressure_;
             });
 
             // Keep the same array selection even before the first delayed jet starts.
-            if (result.jetCount != 0)
+            if (result.jetCount_ != 0)
             {
                 writeColumn(pointData.id(), "jet_index", particleCount, [&](std::size_t row)
                 {
-                    return result.fluid[row].jetIndex;
+                    return result.fluid_[row].jetIndex_;
                 });
                 writeColumn(pointData.id(), "is_jet_inlet", particleCount, [&](std::size_t row)
                 {
-                    return result.fluid[row].isJetInlet;
+                    return result.fluid_[row].isJetInlet_;
                 });
             }
 
@@ -161,9 +161,9 @@ namespace fundem
             const auto step = static_cast<std::int64_t>(stepIndex);
             writeArray(fieldData.id(), "dem_step", &step, 1);
             writeArray(fieldData.id(), "dem_time", &DEMTime, 1);
-            writeArray(fieldData.id(), "sph_dem_endpoint_time", &result.DEMEndpointTime, 1);
-            writeArray(fieldData.id(), "sph_accepted_time", &result.acceptedTime, 1);
-            writeArray(fieldData.id(), "sph_position_time", &result.positionCommitTime, 1);
+            writeArray(fieldData.id(), "sph_dem_endpoint_time", &result.DEMEndpointTime_, 1);
+            writeArray(fieldData.id(), "sph_accepted_time", &result.acceptedTime_, 1);
+            writeArray(fieldData.id(), "sph_position_time", &result.positionCommitTime_, 1);
         });
 #else
         (void)path;
@@ -209,11 +209,11 @@ namespace fundem
         for (std::size_t owner = 0; owner < loads.size(); ++owner)
         {
             const auto& load = loads[owner];
-            const auto& torqueCenter = load.torqueCenter;
-            const auto& force = load.force;
-            const auto& torque = load.torque;
+            const auto& torqueCenter = load.torqueCenter_;
+            const auto& force = load.force_;
+            const auto& torque = load.torque_;
             rows << stepIndex << ',' << DEMTime << ',' << levelSetRows[owner] << ','
-                 << load.sampleTime << ',' << load.wallMotionTime << ','
+                 << load.sampleTime_ << ',' << load.wallMotionTime_ << ','
                  << torqueCenter.x << ',' << torqueCenter.y << ',' << torqueCenter.z << ','
                  << force.x << ',' << force.y << ',' << force.z << ','
                  << torque.x << ',' << torque.y << ',' << torque.z << '\n';

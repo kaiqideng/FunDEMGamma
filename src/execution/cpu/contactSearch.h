@@ -2,10 +2,10 @@
 #pragma once
 
 #include "geometry/storage/GeometryStorage.h"
-#include "math/FixedArray.h"
 #include "interaction/storage/LevelSetInteractionStorage.h"
 #include "interaction/storage/SphereRelatedInteractionStorage.h"
-#include "interaction/storage/SphereSphereVerletStorage.h"
+#include "interaction/storage/SphereRelatedVerletStorage.h"
+#include "math/FixedArray.h"
 #include "math/Indexing.h"
 #include "spatialGrid/storage/SpatialGridStorage.h"
 
@@ -15,41 +15,57 @@
 
 namespace fundem
 {
-    /// Finds each host sphere pair once using the cell mapping for the current host positions.
+    /// Finds each host sphere pair once using the spatial cell mapping for the current host positions.
     /// @param[in,out] interactions Host ranges built for the current spheres and previous contact histories.
     /// @return Number of active contacts.
     int launchSearchSphereSphereContacts(
         SphereRelatedInteractionStorage& interactions,
         const SphereStorage& spheres,
-        const SpatialGridStorage& sphereGrid);
+        const SpatialGridStorage& sphereSpatialGrid);
 
     /// Finds host sphere pairs using their closest periodic images.
     int launchSearchSphereSphereContacts(
         SphereRelatedInteractionStorage& interactions,
         const SphereStorage& spheres,
-        const SpatialGridStorage& sphereGrid,
+        const SpatialGridStorage& sphereSpatialGrid,
         const Vec3& domainLength,
         const FixedArray<bool, 3>& periodicAxes);
 
+    /// Invalidates the sphere candidate table when two distinct centers have exhausted its skin.
+    void launchCheckSphereSphereVerletNeighbors(
+        SphereRelatedVerletStorage& verletNeighbors,
+        const SphereStorage& spheres,
+        Real particleVerletSkin);
+
+    /// Searches after the solver's cache check. Direct searches and rebuilds require a current spatial grid.
+    int launchSearchSphereSphereContacts(
+        SphereRelatedInteractionStorage& interactions,
+        SphereRelatedVerletStorage& verletNeighbors,
+        const SphereStorage& spheres,
+        const SpatialGridStorage& sphereSpatialGrid,
+        const Vec3& domainLength,
+        const FixedArray<bool, 3>& periodicAxes,
+        Real particleVerletSkin);
+
     /// Detects host sphere contacts from buffered candidates and current sphere positions.
-    /// Reset the neighbor storage for the sphere count and invalidate it before changing the skin or grid topology.
+    /// Reset storage for the sphere count and invalidate it before changing the skin or spatial grid topology.
     /// With zero skin, the input mapping must already describe the current sphere positions.
     /// @param[in,out] interactions Current contact rows and previous contact histories.
     /// @param[in,out] verletNeighbors Buffered pair indices, ranges and reference positions.
-    /// @param[in,out] sphereGrid Sphere grid, remapped from current host positions at each buffered rebuild.
+    /// @param[in,out] sphereSpatialGrid Sphere spatial grid remapped at each buffered rebuild.
     /// @param spheres Current spheres in original index order.
     /// @param domainLength Period lengths [m].
     /// @param periodicAxes Axes using closest periodic images.
-    /// @param skin Neighbor buffer, or zero for an unbuffered search [m].
+    /// @param particleVerletSkin Neighbor buffer, or zero for an unbuffered search [m].
     /// @return Number of active contacts.
     int launchSearchSphereSphereContacts(
         SphereRelatedInteractionStorage& interactions,
-        SphereSphereVerletStorage& verletNeighbors,
-        SpatialGridStorage& sphereGrid,
+        SphereRelatedVerletStorage& verletNeighbors,
+        SpatialGridStorage& sphereSpatialGrid,
         const SphereStorage& spheres,
         const Vec3& domainLength,
         const FixedArray<bool, 3>& periodicAxes,
-        Real skin);
+        Real particleVerletSkin);
 
     /// Samples each sphere center against candidate host level sets, with the sphere as master.
     /// @param[in,out] interactions Separate host sphere-to-level-set batch with one range per sphere.
@@ -59,7 +75,7 @@ namespace fundem
         const SphereStorage& spheres,
         const LevelSetParticleStorage& levelSetParticles,
         const GeometryStorage& geometries,
-        const SpatialGridStorage& levelSetGrid);
+        const SpatialGridStorage& levelSetParticleSpatialGrid);
 
     /// Samples host sphere centers against their closest periodic level-set images.
     int launchSearchSphereLevelSetContacts(
@@ -67,9 +83,34 @@ namespace fundem
         const SphereStorage& spheres,
         const LevelSetParticleStorage& levelSetParticles,
         const GeometryStorage& geometries,
-        const SpatialGridStorage& levelSetGrid,
+        const SpatialGridStorage& levelSetParticleSpatialGrid,
         const Vec3& domainLength,
         const FixedArray<bool, 3>& periodicAxes);
+
+    /// Invalidates the mixed candidate table when the combined center motion consumes a positive skin.
+    /// Call after updating the two populations' positions and before deciding whether to remap the shared spatial grid.
+    void launchCheckSphereLevelSetVerletNeighbors(
+        SphereRelatedVerletStorage& verletNeighbors,
+        const SphereStorage& spheres,
+        const LevelSetParticleStorage& levelSetParticles,
+        Real particleVerletSkin);
+
+    /// Searches sphere-to-level-set contacts after checking the candidate cache.
+    /// @param[in,out] interactions Receives contacts and owner ranges for the current poses.
+    /// @param[in,out] verletNeighbors Candidate storage reset for both populations, unused for a zero skin.
+    /// @param levelSetParticleSpatialGrid Current for direct searches and cache rebuilds.
+    /// @param particleVerletSkin Buffer for level-set bounding spheres [m], or zero for a direct spatial search.
+    /// @return Number of active contacts.
+    int launchSearchSphereLevelSetContacts(
+        SphereRelatedInteractionStorage& interactions,
+        SphereRelatedVerletStorage& verletNeighbors,
+        const SphereStorage& spheres,
+        const LevelSetParticleStorage& levelSetParticles,
+        const GeometryStorage& geometries,
+        const SpatialGridStorage& levelSetParticleSpatialGrid,
+        const Vec3& domainLength,
+        const FixedArray<bool, 3>& periodicAxes,
+        Real particleVerletSkin);
 
     /// Finds host particle candidates and samples each master's nodes against the candidate distance fields.
     /// @param[in,out] interactions Host batch built for the current particle-to-geometry bindings.
@@ -78,137 +119,163 @@ namespace fundem
         LevelSetInteractionStorage& interactions,
         const LevelSetParticleStorage& levelSetParticles,
         const GeometryStorage& geometries,
-        const SpatialGridStorage& levelSetGrid);
+        const SpatialGridStorage& levelSetParticleSpatialGrid);
 
     /// Samples each host level-set pair with one periodic image shared by all its nodes.
     int launchSearchLevelSetLevelSetContacts(
         LevelSetInteractionStorage& interactions,
         const LevelSetParticleStorage& levelSetParticles,
         const GeometryStorage& geometries,
-        const SpatialGridStorage& levelSetGrid,
+        const SpatialGridStorage& levelSetParticleSpatialGrid,
         const Vec3& domainLength,
         const FixedArray<bool, 3>& periodicAxes);
 
+    /// Invalidates consumed particle and surface-node buffers before the solver updates the spatial grid.
+    /// Use for a positive particle skin after prescribed motion and before the prepared search.
+    void launchCheckLevelSetParticleVerletNeighbors(
+        LevelSetInteractionStorage& interactions,
+        const LevelSetParticleStorage& levelSetParticles,
+        const GeometryStorage& geometries,
+        Real particleVerletSkin,
+        Real surfaceNodeVerletSkin);
+
+    /// Searches after the cache check, sharing the spatial grid with the sphere-to-level-set query.
+    /// Direct searches and invalid particle caches require a current mapping. Node rebuilds use the cached pairs.
+    int launchSearchLevelSetLevelSetContacts(
+        LevelSetInteractionStorage& interactions,
+        const LevelSetParticleStorage& levelSetParticles,
+        const GeometryStorage& geometries,
+        const SpatialGridStorage& levelSetParticleSpatialGrid,
+        const Vec3& domainLength,
+        const FixedArray<bool, 3>& periodicAxes,
+        Real particleVerletSkin,
+        Real surfaceNodeVerletSkin);
+
     /// Detects host contacts using buffered LevelSetParticle neighbors and the current poses.
-    /// Invalidate both candidate caches before changing the skins or the grid topology.
+    /// Invalidate both candidate caches before changing the skins or the spatial grid topology.
     /// @param[in,out] interactions Candidate caches, current contacts and previous histories.
     /// @param levelSetParticles Current host particle poses.
     /// @param geometries Geometry and signed-distance tables.
-    /// @param levelSetGrid Grid mapped from current positions for each particle-cache rebuild.
+    /// @param levelSetParticleSpatialGrid Spatial grid mapped for each particle-cache rebuild.
     /// @param domainLength Period lengths [m].
     /// @param periodicAxes Axes using closest periodic images.
-    /// @param particleSkin Buffer for the particle-neighbor cache [m].
-    /// @param surfaceNodeSkin Buffer for the surface-node cache, or zero to visit every eligible node [m].
+    /// @param particleVerletSkin Buffer for the particle-neighbor cache [m].
+    /// @param surfaceNodeVerletSkin Buffer for the surface-node cache, or zero to visit every eligible node [m].
     /// @return Number of active nodal contacts.
     int launchSearchLevelSetParticleVerletContacts(
         LevelSetInteractionStorage& interactions,
         const LevelSetParticleStorage& levelSetParticles,
         const GeometryStorage& geometries,
-        const SpatialGridStorage& levelSetGrid,
+        const SpatialGridStorage& levelSetParticleSpatialGrid,
         const Vec3& domainLength,
         const FixedArray<bool, 3>& periodicAxes,
-        Real particleSkin,
-        Real surfaceNodeSkin);
+        Real particleVerletSkin,
+        Real surfaceNodeVerletSkin);
 
-    /// Returns the first grid level to query for a mobile particle in its own grid, using its physical bounding radius.
-    int findParticleSearchGridLevel(const SpatialGridStorage& grid, Real particleRadius);
+    /// Returns the first spatial grid level to query for the mobile particle's physical bounding radius.
+    int findFirstSpatialGridLevelIndex(const SpatialGridStorage& spatialGrid, Real masterBoundingRadius);
 
-    /// Gets the current host cell ranges once for a batch of candidate searches.
+    /// Gets the current host spatial cell ranges once for a batch of candidate searches.
     std::array<int, SpatialGridStorage::k_maximumGridLevelCount> cellRowEndsByGridLevelHost(
-        const SpatialGridStorage& grid);
+        const SpatialGridStorage& spatialGrid);
 
-    /// Visits original particle indices from the requested host grid levels in ascending cell-hash order.
+    /// Visits original particle indices from the requested host spatial grid levels in ascending cell-hash order.
     /// Uses the mapping produced by the last CPU update.
     /// The search radius is extended by each target level's largest conservative particle radius.
     /// @tparam t_visitCandidate Callable accepting one original particle index.
     template <class t_visitCandidate>
     void visitGridCandidates(
-        const SpatialGridStorage& grid,
-        const Vec3& queryPosition,
-        const std::array<int, SpatialGridStorage::k_maximumGridLevelCount>& cellRowEndsByGridLevel,
+        const SpatialGridStorage& spatialGrid,
+        const Vec3& spatialQueryPosition,
+        const std::array<int, SpatialGridStorage::k_maximumGridLevelCount>& spatialCellRowEndsByGridLevel,
         const t_visitCandidate& visitCandidate,
-        Real searchRadius,
-        int firstGridLevelIndex)
+        Real masterSearchRadius,
+        int firstSpatialGridLevelIndex)
     {
-        const auto& cells = grid.cells();
-        const auto& sortedParticles = grid.sortedParticles();
-        for (int gridLevelIndex = firstGridLevelIndex; gridLevelIndex < grid.gridLevelCount(); ++gridLevelIndex)
+        const auto& spatialCells = spatialGrid.cells();
+        const auto& sortedParticles = spatialGrid.sortedParticles();
+        for (int spatialGridLevelIndex = firstSpatialGridLevelIndex;
+             spatialGridLevelIndex < spatialGrid.gridLevelCount(); ++spatialGridLevelIndex)
         {
-            const auto& gridLevel = grid.gridLevel(gridLevelIndex);
-            const int gridLevelCellRowEnd = cellRowEndsByGridLevel[gridLevelIndex];
-            if (gridLevel.sortedParticleRowBegin == gridLevel.sortedParticleRowEnd ||
-                gridLevelCellRowEnd == gridLevel.cellRowBegin)
+            const auto& spatialGridLevel = spatialGrid.gridLevel(spatialGridLevelIndex);
+            const int spatialCellRowEnd = spatialCellRowEndsByGridLevel[spatialGridLevelIndex];
+            if (spatialGridLevel.sortedParticleRowBegin_ == spatialGridLevel.sortedParticleRowEnd_ ||
+                spatialCellRowEnd == spatialGridLevel.cellRowBegin_)
             {
                 continue;
             }
-            const auto& cellCountsPerAxis = gridLevel.cellCountsPerAxis;
-            int minimumCellCoordinates[3], maximumCellCoordinates[3];
-            const auto searchCellRowCount = computeGridSearchBounds(
-                minimumCellCoordinates, maximumCellCoordinates,
-                queryPosition, grid.minimumBoundary(),
-                gridLevel.inverseCellSize, cellCountsPerAxis,
-                searchRadius + gridLevel.maximumSearchRadius);
+            const auto& spatialCellCountsPerAxis = spatialGridLevel.cellCountsPerAxis_;
+            int minimumSpatialCellCoordinates[3], maximumSpatialCellCoordinates[3];
+            const auto spatialXScanlineCount = computeSpatialGridSearchBounds(
+                minimumSpatialCellCoordinates, maximumSpatialCellCoordinates,
+                spatialQueryPosition, spatialGrid.minimumBoundary(),
+                spatialGridLevel.inverseCellSize_, spatialCellCountsPerAxis,
+                masterSearchRadius + spatialGridLevel.maximumSearchRadius_);
 
-            const auto visitCell = [&](const GridCell& cell)
+            const auto visitSpatialCell = [&](const GridCell& spatialCell)
             {
-                for (int sortedParticleRow = cell.sortedParticleRowBegin();
-                     sortedParticleRow < cell.sortedParticleRowEnd(); ++sortedParticleRow)
+                for (int sortedParticleRow = spatialCell.sortedParticleRowBegin();
+                     sortedParticleRow < spatialCell.sortedParticleRowEnd(); ++sortedParticleRow)
                 {
                     visitCandidate(sortedParticles.host(sortedParticleRow).particleIndex());
                 }
             };
-            const GridCell* gridLevelCells = &cells.host(gridLevel.cellRowBegin);
-            const GridCell* gridLevelCellsEnd = gridLevelCells + (gridLevelCellRowEnd - gridLevel.cellRowBegin);
-            if (searchCellRowCount > gridLevelCellsEnd - gridLevelCells)
+            const GridCell* spatialCellsBegin = &spatialCells.host(spatialGridLevel.cellRowBegin_);
+            const GridCell* spatialCellsEnd = spatialCellsBegin + (spatialCellRowEnd - spatialGridLevel.cellRowBegin_);
+            if (spatialXScanlineCount > spatialCellsEnd - spatialCellsBegin)
             {
-                for (const GridCell* cell = gridLevelCells; cell != gridLevelCellsEnd; ++cell)
+                for (const GridCell* spatialCell = spatialCellsBegin; spatialCell != spatialCellsEnd; ++spatialCell)
                 {
-                    if (isGridCellInSearchBounds(
-                        minimumCellCoordinates, maximumCellCoordinates,
-                        cellCountsPerAxis, cell->cellHash()))
+                    if (isSpatialCellInSearchBounds(
+                        minimumSpatialCellCoordinates, maximumSpatialCellCoordinates,
+                        spatialCellCountsPerAxis, spatialCell->cellHash()))
                     {
-                        visitCell(*cell);
+                        visitSpatialCell(*spatialCell);
                     }
                 }
                 continue;
             }
 
-            for (int cellZ = minimumCellCoordinates[2]; cellZ <= maximumCellCoordinates[2]; ++cellZ)
+            for (int spatialCellZ = minimumSpatialCellCoordinates[2];
+                 spatialCellZ <= maximumSpatialCellCoordinates[2]; ++spatialCellZ)
             {
-                for (int cellY = minimumCellCoordinates[1]; cellY <= maximumCellCoordinates[1]; ++cellY)
+                for (int spatialCellY = minimumSpatialCellCoordinates[1];
+                     spatialCellY <= maximumSpatialCellCoordinates[1]; ++spatialCellY)
                 {
-                    const auto firstCellHash = spatialGridCellHash(
-                        cellCountsPerAxis, minimumCellCoordinates[0], cellY, cellZ);
-                    const auto lastCellHash = firstCellHash + (maximumCellCoordinates[0] - minimumCellCoordinates[0]);
-                    const GridCell* cell = std::lower_bound(
-                        gridLevelCells, gridLevelCellsEnd, firstCellHash,
-                        [](const GridCell& cell, std::int64_t cellHash)
+                    const auto firstSpatialCellHash = spatialGridCellHash(
+                        spatialCellCountsPerAxis, minimumSpatialCellCoordinates[0], spatialCellY, spatialCellZ);
+                    const auto lastSpatialCellHash =
+                        firstSpatialCellHash + (maximumSpatialCellCoordinates[0] - minimumSpatialCellCoordinates[0]);
+                    const GridCell* matchingSpatialCell = std::lower_bound(
+                        spatialCellsBegin, spatialCellsEnd, firstSpatialCellHash,
+                        [](const GridCell& spatialCell, std::int64_t targetSpatialCellHash)
                         {
-                            return cell.cellHash() < cellHash;
+                            return spatialCell.cellHash() < targetSpatialCellHash;
                         });
-                    while (cell != gridLevelCellsEnd && cell->cellHash() <= lastCellHash)
+                    while (matchingSpatialCell != spatialCellsEnd &&
+                           matchingSpatialCell->cellHash() <= lastSpatialCellHash)
                     {
-                        visitCell(*cell);
-                        ++cell;
+                        visitSpatialCell(*matchingSpatialCell);
+                        ++matchingSpatialCell;
                     }
                 }
             }
         }
     }
 
-    /// Visits candidates for a single query against the current host grid.
+    /// Visits candidates for a single query against the current host spatial grid.
     /// @tparam t_visitCandidate Callable accepting one original particle index.
     template <class t_visitCandidate>
     void visitGridCandidates(
-        const SpatialGridStorage& grid,
-        const Vec3& queryPosition,
+        const SpatialGridStorage& spatialGrid,
+        const Vec3& spatialQueryPosition,
         const t_visitCandidate& visitCandidate,
-        Real searchRadius,
-        int firstGridLevelIndex)
+        Real masterSearchRadius,
+        int firstSpatialGridLevelIndex)
     {
         visitGridCandidates(
-            grid, queryPosition, cellRowEndsByGridLevelHost(grid),
+            spatialGrid, spatialQueryPosition, cellRowEndsByGridLevelHost(spatialGrid),
             visitCandidate,
-            searchRadius, firstGridLevelIndex);
+            masterSearchRadius, firstSpatialGridLevelIndex);
     }
 } // namespace fundem

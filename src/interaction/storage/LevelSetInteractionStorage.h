@@ -105,6 +105,12 @@ namespace fundem
 
 #if FUNDEMGAMMA_HAS_CUDA
         // CUDA stream operations
+        /// Borrows the compact contact scan workspace. Global node ranges remain the public result.
+        NeighborRangeStorage& activeNodeContactRanges() noexcept
+        {
+            return activeNodeContactRanges_;
+        }
+
         /// Uploads all interaction tables from their host rows on the supplied stream.
         /// Throws std::invalid_argument if existing host and device range rows differ.
         void upload(cudaStream_t stream);
@@ -120,7 +126,7 @@ namespace fundem
         /// Reacquire the contact view before launching the fill kernel. Host contact rows grow on download.
         int downloadContactCount(cudaStream_t stream);
 
-        /// Snapshots device contacts and owner range ends using the count saved during upload or search.
+        /// Enqueues the current contact history on stream. Order readers on the same stream or wait explicitly.
         void captureContactHistory(cudaStream_t stream);
 #endif
 
@@ -195,6 +201,12 @@ namespace fundem
 
         /// Borrows global surface-node offsets in LevelSet particle order, including the terminal end offset.
         const std::vector<int>& globalSurfaceNodeOffsetsByLevelSetParticle() const noexcept;
+        /// Returns the alternate host ranges used until the next contact search succeeds.
+        std::vector<NeighborRange>& contactRangeScratchHost() noexcept
+        {
+            return contactRangeScratchHost_;
+        }
+
         /// Borrows reusable CPU nodal contact buffers in search block order.
         std::vector<std::vector<LevelSetContact>>& contactSearchBlocksHost() noexcept;
         /// Borrows reusable CPU candidate buffers in search block order.
@@ -202,27 +214,25 @@ namespace fundem
 
         /// Grows host ranges for the current particles and refreshes the global surface-node mapping.
         /// Preserves existing range rows. Handle deleted owners before calling build.
-        void build(const LevelSetParticleStorage& particles, const GeometryStorage& geometries);
+        void build(const LevelSetParticleStorage& levelSetParticles, const GeometryStorage& geometries);
 
         /// Captures active host contacts and their owner range ends after the force update.
         void captureContactHistory();
 
-        /// Returns the current host contact total from the last active owner after the range scan, or zero for no owners.
+        /// Returns the last host contact end offset, or zero for an empty range table.
         int contactCount() const noexcept;
 
 #if FUNDEMGAMMA_HAS_CUDA
         /// Returns the scanned total from this batch's current range view inside a kernel.
         static __device__ int contactCount(const NeighborRangeStorage::ConstDeviceView& ranges) noexcept
         {
-            return ranges.size == 0 ? 0 : ranges.get<NeighborRange::EndOffsetField>(ranges.size - 1);
+            return ranges.size_ == 0 ? 0 : ranges.get<NeighborRange::EndOffsetField>(ranges.size_ - 1);
         }
 #endif
 
     private:
 #if FUNDEMGAMMA_HAS_CUDA
-        /// Reads only the final scanned offset, leaving both the contact buffer and host ranges untouched.
-        int readRangeCountDevice(const NeighborRangeStorage& ranges, cudaStream_t stream) const;
-
+        NeighborRangeStorage activeNodeContactRanges_; ///< Scan workspace, indexed by active node row.
         int contactCountDevice_{0}; ///< Active contact count of the current device ranges.
 #endif
 
@@ -240,6 +250,7 @@ namespace fundem
         bool particleNeighborCacheValid_{false}; ///< References match the buffered particle table.
         bool surfaceNodeNeighborCacheValid_{false}; ///< References and rows match the buffered surface-node table.
         std::vector<int> globalSurfaceNodeOffsetsByLevelSetParticle_; ///< Includes the terminal end offset.
+        std::vector<NeighborRange> contactRangeScratchHost_; ///< Alternate ranges for host contact detection.
         std::vector<std::vector<LevelSetContact>> contactSearchBlocksHost_; ///< CPU scratch contacts by search block.
         std::vector<std::vector<LevelSetParticleNeighbor>> particleNeighborSearchBlocksHost_; ///< CPU candidate blocks.
     };

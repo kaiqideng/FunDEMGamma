@@ -12,15 +12,15 @@ namespace fundem
 
     struct SPHWallBox
     {
-        Vec3 center;
-        Vec3 halfSize;
+        Vec3 center_;
+        Vec3 halfSize_;
     };
 
     /// A box in body coordinates or a fixed rectangular enclosure in world coordinates.
     struct SPHWallNormalShape
     {
-        SPHWallBox box;
-        std::optional<SPHWallBox> opening{};
+        SPHWallBox box_;
+        std::optional<SPHWallBox> opening_{};
     };
 
     std::optional<SPHWallNormalShape> findSPHWallBox(const GeometryStorage& geometries, std::size_t geometryIndex);

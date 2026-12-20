@@ -21,8 +21,9 @@ namespace fundem::detail
         SPHSurfaceTension(SPH::FluidBody& body, SPH::Inner<>& inner, const FluidProperties& properties, bool hasJets)
             : particles_(body.getBaseParticles()), inner_(inner), kernel_(*body.getSPHAdaptation().getKernel()),
               forcePrior_(&particles_, "SurfaceTensionForce"), hasJets_(hasJets),
-              surfaceTension_(properties.surfaceTension), h_(properties.smoothingLength),
-              timeStepLimit_(0.6 * std::sqrt(properties.referenceDensity * h_ * h_ * h_ / (k_twoPi * surfaceTension_))),
+              surfaceTension_(properties.surfaceTension_), h_(properties.smoothingLength_),
+              timeStepLimit_(0.6 *
+                             std::sqrt(properties.referenceDensity_ * h_ * h_ * h_ / (k_twoPi * surfaceTension_))),
               positions_(particles_.getVariableDataByName<SPH::Vecd>("Position")),
               volumes_(particles_.getVariableDataByName<SPH::Real>("VolumetricMeasure"))
         {

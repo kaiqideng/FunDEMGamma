@@ -16,7 +16,8 @@ namespace fundem
     };
 
     /// Lists the fields stored as separate device arrays, in declaration order.
-    /// Each field tag exposes a pointer to its host data member as k_member.
+    /// A single whole-value column uses the row type itself. Record columns use member tags.
+    /// HostDeviceStorage checks the tags against the owning row type.
     /// @tparam t_fields Unique field tags, in device column order.
     template <class... t_fields>
     class DeviceLayout
@@ -27,8 +28,6 @@ namespace fundem
         static constexpr auto k_fieldCount = (0 + ... + std::is_same_v<t_field, t_fields>);
 
         static_assert(((k_fieldCount<t_fields> == 1) && ...), "Field tags must be unique.");
-        static_assert((std::is_member_object_pointer_v<decltype(t_fields::k_member)> && ...),
-                      "Each field tag must identify a non-static data member.");
 
     public:
         /// Appends fields while preserving the order of the existing layout.

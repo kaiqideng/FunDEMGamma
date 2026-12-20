@@ -5,7 +5,7 @@
 #include "data/HostDeviceStorage.h"
 #include "geometry/storage/GeometryStorage.h"
 #include "interaction/storage/LevelSetInteractionStorage.h"
-#include "interaction/storage/SphereSphereVerletStorage.h"
+#include "interaction/storage/SphereRelatedVerletStorage.h"
 #include "interaction/storage/SphereRelatedInteractionStorage.h"
 #include "interaction/types/Bond.h"
 #include "material/storage/BondMaterialStorage.h"
@@ -45,13 +45,13 @@ namespace fundem
         class Row
         {
         public:
-            Vec3& position;
-            Quaternion& orientation;
-            Vec3& velocity;
-            Vec3& angularVelocity;
+            Vec3& position_;
+            Quaternion& orientation_;
+            Vec3& velocity_;
+            Vec3& angularVelocity_;
         };
 
-        std::size_t size{0}; ///< Number of particles available in the callback.
+        std::size_t size_{0}; ///< Number of particles available in the callback.
 
         /// Returns the kinematics of an existing host particle.
         /// @throws std::out_of_range if the index is outside the view.
@@ -82,15 +82,15 @@ namespace fundem
         class Row
         {
         public:
-            const Vec3& position;
-            const Quaternion& orientation;
-            const Vec3& velocity;
-            const Vec3& angularVelocity;
-            Vec3& force;
-            Vec3& torque;
+            const Vec3& position_;
+            const Quaternion& orientation_;
+            const Vec3& velocity_;
+            const Vec3& angularVelocity_;
+            Vec3& force_;
+            Vec3& torque_;
         };
 
-        std::size_t size{0}; ///< Number of particles in this evaluation.
+        std::size_t size_{0}; ///< Number of particles in this evaluation.
 
         /// Returns the current state of an existing host particle without copying it.
         /// @throws std::out_of_range if the view is empty or the index is outside the host table.
@@ -116,7 +116,8 @@ namespace fundem
     /// @tparam t_particleStorage Device-backed particle storage with all four kinematic fields.
     template <class t_particleStorage>
     using DEMParticleMotionDevice = typename t_particleStorage::template FieldView<
-        PointMass::PositionField, RigidBody::OrientationField, PointMass::VelocityField, RigidBody::AngularVelocityField>;
+        PointMass::PositionField, RigidBody::OrientationField,
+        PointMass::VelocityField, RigidBody::AngularVelocityField>;
 
     /// Borrows read-only device kinematics and writable device loads after force assembly.
     /// @tparam t_particleStorage Device-backed particle storage with kinematics and load columns.
@@ -132,14 +133,14 @@ namespace fundem
     public:
         using Row = typename t_particleStorage::template FieldRow<DEMParticleStatesDevice>;
 
-        std::size_t size{0}; ///< Number of particles available in the callback.
+        std::size_t size_{0}; ///< Number of particles available in the callback.
 
         /// Constructs an empty view when this backend handles no particles of this type.
         DEMParticleStatesDevice() = default;
 
         /// Borrows kinematic and load columns belonging to the same particle rows.
         DEMParticleStatesDevice(const MotionFields& motion, const LoadFields& loads) noexcept
-            : size(loads.size), motion_(motion), loads_(loads)
+            : size_(loads.size_), motion_(motion), loads_(loads)
         {
         }
 
@@ -155,7 +156,8 @@ namespace fundem
         template <class t_field>
         __host__ __device__ auto fieldData() const noexcept
         {
-            if constexpr (std::is_same_v<t_field, PointMass::ForceField> || std::is_same_v<t_field, RigidBody::TorqueField>)
+            if constexpr (std::is_same_v<t_field, PointMass::ForceField> ||
+                std::is_same_v<t_field, RigidBody::TorqueField>)
             {
                 return loads_.template fieldData<t_field>();
             }
@@ -287,12 +289,14 @@ namespace fundem
         void setTimeStep(Real timeStep);
         /// Sets the extra search distance for sphere-sphere Verlet neighbors [m].
         /// Pass zero to use the direct search on every step.
-        void setSphereSphereVerletSkin(Real skin);
+        void setSphereSphereVerletSkin(Real particleVerletSkin);
+        /// Sets the sphere-to-level-set candidate buffer [m]. Zero selects a fresh grid search each step.
+        void setSphereLevelSetVerletSkin(Real particleVerletSkin);
         /// Overrides automatic LevelSetParticle Verlet skins. Pass two zeros to disable caching.
-        /// @param particleSkin Conservative extra distance for particle-pair searches [m].
-        /// @param surfaceNodeSkin Conservative extra distance for surface-node searches [m].
+        /// @param particleVerletSkin Conservative extra distance for particle-pair searches [m].
+        /// @param surfaceNodeVerletSkin Conservative extra distance for surface-node searches [m].
         /// A positive surface-node skin requires a positive particle skin.
-        void setLevelSetParticleVerletSkin(Real particleSkin, Real surfaceNodeSkin);
+        void setLevelSetParticleVerletSkin(Real particleVerletSkin, Real surfaceNodeVerletSkin);
         /// Sets the world-space gravity acceleration [m/s²].
         void setGravity(const Vec3& gravity);
         /// The first call to initialize() locks the output settings permanently.
@@ -444,30 +448,29 @@ namespace fundem
         Real computeMaximumSphereRadius() const;
         /// Requires every positive level-set boundary sample to exceed the largest sphere radius.
         /// @param maximumSphereRadius Largest configured sphere radius [m], or zero when there are no spheres.
-        void validateSphereRadiiAgainstLevelSetGridBoundaries(Real maximumSphereRadius) const;
+        void validateSphereRadiiAgainstSdfGridBoundaries(Real maximumSphereRadius) const;
         /// Validates the positive finite period of each enabled axis before building the grids.
         void validatePeriodicDomainLengths() const;
         /// Selects automatic skins from the current LevelSetParticle sizes and query grids after grid construction.
-        void initializeLevelSetParticleVerletSkin(Real levelSetParticlePairSearchReach);
+        void initializeLevelSetParticleVerletSkin(Real levelSetLevelSetPairReach);
         /// Validates the contact search reach against each period after building the grids.
-        void validatePeriodicContactSearchReach(Real levelSetParticlePairSearchReach) const;
+        void validatePeriodicContactSearchReach(
+            Real sphereSpherePairReach, Real sphereLevelSetPairReach, Real levelSetLevelSetPairReach) const;
 
         /// Evaluates the current particle loads at the start of a run without advancing the springs.
         void initializeParticleLoads();
 
-        /// Updates the sphere and level-set mappings from the current positions on the active backend.
+        /// Applies prescribed motion and prepares only the required host grid mappings.
         void updateParticleGridCellMappingsCpu();
 #if FUNDEMGAMMA_HAS_CUDA
-        /// Enqueues both particle-to-cell mapping updates on the supplied device stream.
+        /// Checks device neighbor motion and updates the grids needed for the current searches.
         void updateParticleGridCellMappingsGpu(cudaStream_t stream);
-        /// Updates the sphere mapping on the GPU and shares the host level-set mapping with the GPU.
+        /// Shares a fresh host level-set mapping with the GPU only when the mixed search needs one.
         void updateParticleGridCellMappingsHybrid(cudaStream_t stream);
 #endif
 
         /// Captures host contact history before rebuilding the contacts and updating particle loads.
         void updateParticleLoadsCpu(Real historyTimeStep);
-        /// Finds current host LevelSetParticle contacts using the configured search mode.
-        void launchSearchLevelSetParticleContactsCpu(const Vec3& domainLength);
 #if FUNDEMGAMMA_HAS_CUDA
         /// Captures device contact history before searching and updating particle loads on the stream.
         void updateParticleLoadsGpu(Real historyTimeStep, cudaStream_t stream);
@@ -498,8 +501,9 @@ namespace fundem
         SpatialGridStorage sphereSpatialGrid_;
         SpatialGridStorage levelSetParticleSpatialGrid_;
         SphereRelatedInteractionStorage sphereSphereInteractions_;
-        SphereSphereVerletStorage sphereSphereVerletNeighbors_;
+        SphereRelatedVerletStorage sphereSphereVerletNeighbors_;
         SphereRelatedInteractionStorage sphereLevelSetInteractions_;
+        SphereRelatedVerletStorage sphereLevelSetVerletNeighbors_;
         LevelSetInteractionStorage levelSetLevelSetInteractions_;
 
         GeometryStorage geometries_;
@@ -514,9 +518,15 @@ namespace fundem
         Vec3 gravity_{0, 0, -9.81}; ///< World acceleration used by the velocity integrator [m/s²].
         Real timeStep_{1.e-6};
         Real sphereSphereVerletSkin_{0}; ///< Extra sphere-pair search distance [m].
-        Real levelSetParticleNeighborSkin_{0}; ///< Extra particle-pair search distance [m].
-        Real levelSetParticleSurfaceNodeNeighborSkin_{0}; ///< Extra surface-node search distance [m].
+        Real sphereLevelSetVerletSkin_{0}; ///< Extra sphere-to-level-set search distance [m].
+        Real levelSetParticleVerletSkin_{0}; ///< Extra particle-pair search distance [m].
+        Real surfaceNodeVerletSkin_{0}; ///< Extra surface-node search distance [m].
         bool hasExplicitLevelSetParticleVerletSkin_{false}; ///< A configured pair of values overrides automatic sizing.
+
+        // Recomputed at initialization. A batch with no possible contact may still have bonds.
+        bool hasEligibleSphereSpherePairs_{false}; ///< At least two spheres, including a mobile one.
+        bool hasEligibleSphereLevelSetPairs_{false}; ///< Both particle types present with at least one mobile body.
+        bool hasEligibleLevelSetLevelSetPairs_{false}; ///< At least two level sets, including a mobile one.
 
         std::size_t totalSteps_{0};
         std::size_t animationOutputIntervalSteps_{1'000'000};

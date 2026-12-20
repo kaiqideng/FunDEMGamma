@@ -1,5 +1,5 @@
 /// @file neighborRangeCpu.cpp
-#include "interaction/types/ContactHistoryRange.h"
+#include "interaction/storage/ContactHistoryRangeStorage.h"
 #include "interaction/types/LevelSetParticleNeighbor.h"
 #include "interaction/types/NeighborRange.h"
 
@@ -27,17 +27,17 @@ int main()
 {
     using namespace fundem;
     NeighborRange range;
-    ContactHistoryRange history;
-    require(range.count() == 0 && range.beginOffset() == 0 && range.endOffset() == 0 && history.endOffset() == 0,
+    require(range.count() == 0 && range.beginOffset() == 0 && range.endOffset() == 0,
             "empty range defaults");
 
     const std::array<int, 3> counts{2, 0, 3};
     const std::array<int, 3> endOffsets{2, 2, 5};
     const std::array<int, 3> historyEndOffsets{0, 3, 4};
-    std::array<ContactHistoryRange, 3> histories{};
+    ContactHistoryRangeStorage historyRanges(counts.size());
     for (std::size_t ownerIndex = 0; ownerIndex < counts.size(); ++ownerIndex)
     {
-        histories[ownerIndex].setEndOffset(historyEndOffsets[ownerIndex]);
+        require(historyRanges.host(ownerIndex) == 0, "new history range starts at zero");
+        historyRanges.host(ownerIndex) = historyEndOffsets[ownerIndex];
         range.setCount(counts[ownerIndex]);
         range.setEndOffset(endOffsets[ownerIndex]);
         const int expectedBegin = ownerIndex == 0 ? 0 : endOffsets[ownerIndex - 1];
@@ -68,8 +68,11 @@ int main()
     range.setEndOffset(k_largestOffset);
     require(range.beginOffset() == k_largestOffset && range.endOffset() == k_largestOffset,
             "empty range at the largest representable end offset");
-    require(histories[0].endOffset() == 0 && histories[1].endOffset() == 3 && histories[2].endOffset() == 4,
+    require(historyRanges.host(0) == 0 && historyRanges.host(1) == 3 && historyRanges.host(2) == 4,
             "previous contact range ends");
+    historyRanges.resizeHost(2);
+    historyRanges.resizeHost(3);
+    require(historyRanges.host(1) == 3 && historyRanges.host(2) == 0, "regrown history range starts at zero");
 
     LevelSetParticleNeighbor neighbor;
     require(neighbor.neighborParticleIndex() == -1 && neighbor.totalContactArea() == 0, "empty candidate defaults");

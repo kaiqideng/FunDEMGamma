@@ -3,7 +3,6 @@
 #include "geometry/storage/GeometryStorage.h"
 #include "geometry/types/GeometryInput.h"
 #include "geometry/types/LevelSetGeometry.h"
-#include "geometry/types/SignedDistance.h"
 #include "geometry/types/SurfaceNode.h"
 #include "geometry/types/SurfaceTriangle.h"
 #include "math/Constants.h"
@@ -58,22 +57,27 @@ namespace
     void addTestGeometry(GeometryStorage& storage, int geometryIndex)
     {
         GeometryInput geometry;
-        const int nodeCountX = 2 + geometryIndex;
+        const int sdfNodeCountX = 2 + geometryIndex;
         const Real marker = 10 * (1 + geometryIndex);
-        geometry.setGrid({marker, 0, 0}, {nodeCountX, 2, 2}, 0.5);
+        geometry.setGrid({marker, 0, 0}, {sdfNodeCountX, 2, 2}, 0.5);
         geometry.setVolume(marker);
         geometry.setUnitDensityInertiaTensor(Mat3::identity() * marker);
-        std::vector<SignedDistance> samples(nodeCountX * 4);
+        std::vector<Real> samples(sdfNodeCountX * 4);
         for (std::size_t sampleIndex = 0; sampleIndex < samples.size(); ++sampleIndex)
         {
-            samples[sampleIndex].setValue(marker - sampleIndex);
+            samples[sampleIndex] = marker - sampleIndex;
         }
-        std::vector<SurfaceNode> nodes(3 + geometryIndex);
-        for (std::size_t nodeIndex = 0; nodeIndex < nodes.size(); ++nodeIndex)
+        if (geometryIndex == 1)
         {
-            const Real coordinateScale = marker + nodeIndex;
-            nodes[nodeIndex].setLocalPosition({3 * coordinateScale, 0, 4 * coordinateScale});
-            nodes[nodeIndex].setArea(marker + nodeIndex);
+            // Only the second cell of this shape touches the surface at its upper corner.
+            samples.back() = 0;
+        }
+        std::vector<SurfaceNode> surfaceNodes(3 + geometryIndex);
+        for (std::size_t surfaceNodeIndex = 0; surfaceNodeIndex < surfaceNodes.size(); ++surfaceNodeIndex)
+        {
+            const Real coordinateScale = marker + surfaceNodeIndex;
+            surfaceNodes[surfaceNodeIndex].setLocalPosition({3 * coordinateScale, 0, 4 * coordinateScale});
+            surfaceNodes[surfaceNodeIndex].setArea(marker + surfaceNodeIndex);
         }
         std::vector<SurfaceTriangle> triangles(1 + geometryIndex);
         for (std::size_t triangleIndex = 0; triangleIndex < triangles.size(); ++triangleIndex)
@@ -81,7 +85,7 @@ namespace
             triangles[triangleIndex].setNodeIndices({static_cast<int>(triangleIndex) + 2, 0, 1});
         }
         geometry.setSignedDistances(std::move(samples));
-        geometry.setSurfaceNodes(std::move(nodes));
+        geometry.setSurfaceNodes(std::move(surfaceNodes));
         geometry.setSurfaceTriangles(std::move(triangles));
         require(storage.add(geometry) == geometryIndex, "append shape in order");
     }
@@ -89,46 +93,58 @@ namespace
     __global__ void checkGeometryFieldsKernel(GeometryStorage::DeviceView view, int* results)
     {
         const int geometryIndex = static_cast<int>(threadIdx.x);
-        if (static_cast<std::size_t>(geometryIndex) >= view.geometries.size)
+        if (static_cast<std::size_t>(geometryIndex) >= view.geometries_.size_)
         {
             return;
         }
         results[geometryIndex] = 0;
-        const auto& gridCounts = view.geometries.get<LevelSetGeometry::GridNodeCountsPerAxisField>(geometryIndex);
-        const int distanceOffset = view.geometries.get<LevelSetGeometry::SignedDistanceOffsetField>(geometryIndex);
-        const int nodeOffset = view.geometries.get<LevelSetGeometry::SurfaceNodeOffsetField>(geometryIndex);
-        const int triangleOffset = view.geometries.get<LevelSetGeometry::SurfaceTriangleOffsetField>(geometryIndex);
-        if (gridCounts[0] != 2 + geometryIndex || gridCounts[1] != 2 || gridCounts[2] != 2 ||
-            distanceOffset != 8 * geometryIndex || nodeOffset != 3 * geometryIndex || triangleOffset != geometryIndex)
+        const auto& sdfGridNodeCountsPerAxis =
+            view.geometries_.get<LevelSetGeometry::GridNodeCountsPerAxisField>(geometryIndex);
+        const int signedDistanceOffset =
+            view.geometries_.get<LevelSetGeometry::SignedDistanceOffsetField>(geometryIndex);
+        const int surfaceNodeOffset = view.geometries_.get<LevelSetGeometry::SurfaceNodeOffsetField>(geometryIndex);
+        const int surfaceTriangleOffset =
+            view.geometries_.get<LevelSetGeometry::SurfaceTriangleOffsetField>(geometryIndex);
+        if (sdfGridNodeCountsPerAxis[0] != 2 + geometryIndex || sdfGridNodeCountsPerAxis[1] != 2 ||
+            sdfGridNodeCountsPerAxis[2] != 2 || signedDistanceOffset != 8 * geometryIndex ||
+            surfaceNodeOffset != 3 * geometryIndex || surfaceTriangleOffset != geometryIndex)
         {
             return;
         }
-        const int finalSample = gridCounts[0] * gridCounts[1] * gridCounts[2] - 1;
-        const auto& vertices = view.surfaceTriangles.get<SurfaceTriangle::NodeIndicesField>(triangleOffset + geometryIndex);
-        static_assert(std::is_same_v<decltype(view.surfaceTriangles.get<SurfaceTriangle::NodeIndicesField>(0)),
+        const int finalSample =
+            sdfGridNodeCountsPerAxis[0] * sdfGridNodeCountsPerAxis[1] * sdfGridNodeCountsPerAxis[2] - 1;
+        const auto& vertices =
+            view.surfaceTriangles_.get<SurfaceTriangle::NodeIndicesField>(surfaceTriangleOffset + geometryIndex);
+        static_assert(std::is_same_v<decltype(view.surfaceTriangles_.get<SurfaceTriangle::NodeIndicesField>(0)),
                                      const SurfaceTriangle::NodeIndices&>);
-        static_assert(std::is_same_v<decltype(view.signedDistances.get<SignedDistance::ValueField>(0)), const Real&>);
+        static_assert(std::is_same_v<decltype(view.signedDistances_.data_[0]), const Real&>);
         if (vertices[0] != geometryIndex + 2 || vertices[1] != 0 || vertices[2] != 1)
         {
             return;
         }
         const Real marker = 10 * (1 + geometryIndex);
-        const int firstVertex = nodeOffset + vertices[0];
+        const int firstSurfaceNodeRow = surfaceNodeOffset + vertices[0];
         const Real vertexScale = marker + vertices[0];
         const Real surfaceRadius = 5 * (marker + 2 + geometryIndex);
-        const Real searchRadius = view.geometries.get<LevelSetGeometry::SearchBoundingRadiusField>(geometryIndex);
+        const Real searchRadius = view.geometries_.get<LevelSetGeometry::SearchBoundingRadiusField>(geometryIndex);
         results[geometryIndex] =
-            view.geometries.get<LevelSetGeometry::GridOriginField>(geometryIndex) == Vec3{marker, 0, 0} &&
-            view.geometries.get<LevelSetGeometry::GridSpacingField>(geometryIndex) == 0.5 &&
-            view.geometries.get<LevelSetGeometry::InverseGridSpacingField>(geometryIndex) == 2 &&
-            view.geometries.get<LevelSetGeometry::BoundingRadiusField>(geometryIndex) == surfaceRadius &&
+            view.geometries_.get<LevelSetGeometry::GridOriginField>(geometryIndex) == Vec3{marker, 0, 0} &&
+            view.geometries_.get<LevelSetGeometry::GridSpacingField>(geometryIndex) == 0.5 &&
+            view.geometries_.get<LevelSetGeometry::InverseGridSpacingField>(geometryIndex) == 2 &&
+            view.geometries_.get<LevelSetGeometry::BoundingRadiusField>(geometryIndex) == surfaceRadius &&
             searchRadius > surfaceRadius && isNearlyEqual(searchRadius, surfaceRadius) &&
-            view.geometries.get<LevelSetGeometry::VolumeField>(geometryIndex) == marker &&
-            view.geometries.get<LevelSetGeometry::UnitDensityInertiaTensorField>(geometryIndex) == Mat3::identity() * marker &&
-            view.signedDistances.get<SignedDistance::ValueField>(distanceOffset) == marker &&
-            view.signedDistances.get<SignedDistance::ValueField>(distanceOffset + finalSample) == marker - finalSample &&
-            view.surfaceNodes.get<SurfaceNode::LocalPositionField>(firstVertex) == Vec3{3 * vertexScale, 0, 4 * vertexScale} &&
-            view.surfaceNodes.get<SurfaceNode::AreaField>(firstVertex) == marker + vertices[0];
+            view.geometries_.get<LevelSetGeometry::VolumeField>(geometryIndex) == marker &&
+            view.geometries_.get<LevelSetGeometry::UnitDensityInertiaTensorField>(geometryIndex) ==
+                Mat3::identity() * marker &&
+            view.signedDistances_.data_[signedDistanceOffset] == marker &&
+            view.signedDistances_.data_[signedDistanceOffset + finalSample] ==
+                (geometryIndex == 1 ? 0 : marker - finalSample) &&
+            view.sdfCellContactFlags_[signedDistanceOffset] == 0 &&
+            view.sdfCellContactFlags_[signedDistanceOffset + 1] == geometryIndex &&
+            view.sdfCellContactFlags_[signedDistanceOffset + finalSample] == 0 &&
+            view.surfaceNodes_.get<SurfaceNode::LocalPositionField>(firstSurfaceNodeRow) ==
+                Vec3{3 * vertexScale, 0, 4 * vertexScale} &&
+            view.surfaceNodes_.get<SurfaceNode::AreaField>(firstSurfaceNodeRow) == marker + vertices[0];
     }
 
     void launchCheckUploadedShapes(
@@ -138,9 +154,9 @@ namespace
         cudaStream_t stream)
     {
         const auto view = storage.device();
-        require(view.geometries.size == shapeCount && view.signedDistances.size == (shapeCount == 1 ? 8u : 20u) &&
-                view.surfaceNodes.size == (shapeCount == 1 ? 3u : 7u) &&
-                view.surfaceTriangles.size == (shapeCount == 1 ? 1u : 3u), "four device row counts");
+        require(view.geometries_.size_ == shapeCount && view.signedDistances_.size_ == (shapeCount == 1 ? 8u : 20u) &&
+                view.surfaceNodes_.size_ == (shapeCount == 1 ? 3u : 7u) &&
+                view.surfaceTriangles_.size_ == (shapeCount == 1 ? 1u : 3u), "four device row counts");
         checkGeometryFieldsKernel<<<1, 2, 0, stream>>>(view, deviceResults);
         requireCuda(cudaGetLastError(), "launch geometry storage kernel");
         int results[2]{};
@@ -162,7 +178,7 @@ int main()
     GeometryStorage storage;
     expectUploadRequired(storage);
     storage.upload(stream);
-    require(storage.device().geometries.size == 0, "empty device view");
+    require(storage.device().geometries_.size_ == 0, "empty device view");
 
     int* deviceResults = nullptr;
     requireCuda(cudaMallocAsync(&deviceResults, 2 * sizeof(int), stream), "allocate results");

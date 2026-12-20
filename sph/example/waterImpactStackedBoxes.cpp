@@ -38,7 +38,7 @@ namespace
     constexpr Real k_viscosity{0.001};
     constexpr Real k_boxSurfaceSpacing{0.0125};
     constexpr Real k_wallDepth{2 * k_smoothingLength};
-    constexpr int k_gridPadding{3};
+    constexpr int k_sdfGridPadding{3};
     constexpr Real k_timeStep{5e-5};
     constexpr std::size_t k_steps{32'000};
     constexpr std::size_t k_frameInterval{400};
@@ -48,18 +48,18 @@ namespace
     constexpr int k_reservoirY{28};
     constexpr int k_reservoirZ{16};
     constexpr std::size_t k_fluidCount{k_reservoirX * k_reservoirY * k_reservoirZ};
-    static_assert(k_wallDepth < k_gridPadding * k_spacing);
+    static_assert(k_wallDepth < k_sdfGridPadding * k_spacing);
 
     /// One sampled endpoint of a freely moving box.
     struct BoxMotion
     {
-        std::size_t step; ///< Completed DEM step.
-        Real time; ///< DEM time [s].
-        std::size_t boxIndex; ///< Initial stack position in bottom-to-top order.
-        Vec3 position; ///< Box centroid in world coordinates [m].
-        Vec3 velocity; ///< Centroid velocity [m/s].
-        Quaternion orientation; ///< Body-to-world rotation.
-        Vec3 fluidForce; ///< Last accepted SPH force on the box [N].
+        std::size_t step_; ///< Completed DEM step.
+        Real time_; ///< DEM time [s].
+        std::size_t boxIndex_; ///< Initial stack position in bottom-to-top order.
+        Vec3 position_; ///< Box centroid in world coordinates [m].
+        Vec3 velocity_; ///< Centroid velocity [m/s].
+        Quaternion orientation_; ///< Body-to-world rotation.
+        Vec3 fluidForce_; ///< Last accepted SPH force on the box [N].
     };
 
     /// Runs a three-dimensional dam break against three independent mobile cubes.
@@ -74,7 +74,7 @@ namespace
         /// Sets the fixed flume, three mobile boxes, and the upstream water column.
         void configure() override
         {
-            const Vec3 padding{k_gridPadding * k_spacing};
+            const Vec3 padding{k_sdfGridPadding * k_spacing};
             setExecutionCpu(threads_);
             setDomain(-padding, k_tankDimensions + padding);
             setGravity({0, 0, -k_gravity});
@@ -102,7 +102,7 @@ namespace
             addContactLaw(boxMaterialIndex, boxMaterialIndex, 0.45);
 
             example::BoxWallBand tank(k_tankDimensions, true, k_wallDepth);
-            tank.buildLevelsetGrid(k_spacing, k_gridPadding);
+            tank.buildLevelsetGrid(k_spacing, k_sdfGridPadding);
             const int tankGeometry = add(tank);
             LevelSetParticle tankBody;
             tankBody.setGeometryAndParticleMaterialIndices(geometries(), particleMaterials(), tankGeometry,
@@ -113,7 +113,7 @@ namespace
 
             levelset::BoxParticle box{Vec3{k_boxLength}};
             box.setTargetSurfaceSpacing(k_boxSurfaceSpacing);
-            box.buildLevelsetGrid(k_boxSurfaceSpacing, k_gridPadding);
+            box.buildLevelsetGrid(k_boxSurfaceSpacing, k_sdfGridPadding);
             const int boxGeometry = add(box);
             for (std::size_t index = 0; index < k_boxCount; ++index)
             {
@@ -148,12 +148,12 @@ namespace
             file << std::setprecision(std::numeric_limits<Real>::max_digits10);
             for (const auto& row : motion_)
             {
-                file << row.step << ',' << row.time << ',' << row.boxIndex + 1 << ','
-                     << row.position.x << ',' << row.position.y << ',' << row.position.z << ','
-                     << row.velocity.x << ',' << row.velocity.y << ',' << row.velocity.z << ','
-                     << row.orientation.w << ',' << row.orientation.x << ','
-                     << row.orientation.y << ',' << row.orientation.z << ','
-                     << row.fluidForce.x << ',' << row.fluidForce.y << ',' << row.fluidForce.z << '\n';
+                file << row.step_ << ',' << row.time_ << ',' << row.boxIndex_ + 1 << ','
+                     << row.position_.x << ',' << row.position_.y << ',' << row.position_.z << ','
+                     << row.velocity_.x << ',' << row.velocity_.y << ',' << row.velocity_.z << ','
+                     << row.orientation_.w << ',' << row.orientation_.x << ','
+                     << row.orientation_.y << ',' << row.orientation_.z << ','
+                     << row.fluidForce_.x << ',' << row.fluidForce_.y << ',' << row.fluidForce_.z << '\n';
             }
             file.close();
             if (!file)
@@ -210,12 +210,12 @@ namespace
         /// Records native DEM poses and the SPH reactions held at this DEM endpoint.
         void recordBoxMotion()
         {
-            const auto& loads = result().wallLoads;
+            const auto& loads = result().wallLoads_;
             for (std::size_t index = 0; index < k_boxCount; ++index)
             {
                 const auto& box = levelSetParticles().host(boxRows_[index]);
                 const auto owner = boxWallOwners_[index];
-                const Vec3 force = owner < loads.size() ? loads[owner].force : Vec3::zero();
+                const Vec3 force = owner < loads.size() ? loads[owner].force_ : Vec3::zero();
                 motion_.push_back({stepIndex(), time(), index, box.position(), box.velocity(), box.orientation(), force});
             }
         }
@@ -262,12 +262,12 @@ int main(int argc, char* argv[])
         solver.run();
         solver.writeBoxMotion();
         const auto& result = solver.result();
-        if (result.fluid.size() != k_fluidCount)
+        if (result.fluid_.size() != k_fluidCount)
         {
             throw std::runtime_error("The stacked-box example did not retain the initial fluid population.");
         }
-        std::cout << "Completed " << steps << " DEM steps with " << result.fluid.size()
-                  << " fluid particles. Accepted SPH time " << result.acceptedTime << " s.\n";
+        std::cout << "Completed " << steps << " DEM steps with " << result.fluid_.size()
+                  << " fluid particles. Accepted SPH time " << result.acceptedTime_ << " s.\n";
     }
     catch (const std::exception& error)
     {

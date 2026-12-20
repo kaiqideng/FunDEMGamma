@@ -1,6 +1,5 @@
 /// @file geometryCpu.cpp
 #include "geometry/types/LevelSetGeometry.h"
-#include "geometry/types/SignedDistance.h"
 #include "geometry/types/SurfaceNode.h"
 #include "geometry/types/SurfaceTriangle.h"
 
@@ -16,7 +15,6 @@ namespace
 {
     using namespace fundem;
 
-    static_assert(std::is_trivially_copyable_v<SignedDistance>);
     static_assert(std::is_trivially_copyable_v<SurfaceNode>);
     static_assert(std::is_trivially_copyable_v<SurfaceTriangle>);
     static_assert(std::is_trivially_copyable_v<LevelSetGeometry>);
@@ -36,15 +34,6 @@ int main()
     using namespace fundem;
     const Real nan = std::numeric_limits<Real>::quiet_NaN();
     const Real infinity = std::numeric_limits<Real>::infinity();
-
-    SignedDistance sample;
-    require(sample.isValid() && sample.value() == 0, "zero is a valid surface distance");
-    for (Real value : {1.5, -2.0, infinity, -infinity, nan})
-    {
-        sample.setValue(value);
-        require((sample.value() == value || (std::isnan(value) && std::isnan(sample.value()))) && sample.isValid() == isFinite(value),
-                "store signed distance and validate independently");
-    }
 
     SurfaceNode node;
     require(!node.isValid() && node.localPosition() == Vec3::zero() && node.area() == 0, "unconfigured surface node");
@@ -77,11 +66,13 @@ int main()
     LevelSetGeometry geometry;
     require(!geometry.isValid() && geometry.gridSpacing() == 0 && geometry.inverseGridSpacing() == 0 && geometry.volume() == 0 &&
             geometry.unitDensityInertiaTensor() == Mat3::zero() && geometry.searchBoundingRadius() == 0, "unconfigured geometry");
-    const Vec3 gridOrigin{2, -3, 1};
-    geometry.setGrid(gridOrigin, {2, 4, 3}, 0.25);
-    require(geometry.isValid() && geometry.gridSpacing() == 0.25 && geometry.inverseGridSpacing() == 4 && geometry.gridOrigin() == gridOrigin &&
-            geometry.gridNodeCountsPerAxis()[0] == 2 && geometry.gridNodeCountsPerAxis()[1] == 4 &&
-            geometry.gridNodeCountsPerAxis()[2] == 3 && geometry.boundingRadius() == 0, "configured fixed geometry");
+    const Vec3 sdfGridOrigin{2, -3, 1};
+    geometry.setGrid(sdfGridOrigin, {2, 4, 3}, 0.25);
+    require(geometry.isValid() && geometry.gridSpacing() == 0.25 && geometry.inverseGridSpacing() == 4 &&
+                geometry.gridOrigin() == sdfGridOrigin && geometry.gridNodeCountsPerAxis()[0] == 2 &&
+                geometry.gridNodeCountsPerAxis()[1] == 4 && geometry.gridNodeCountsPerAxis()[2] == 3 &&
+                geometry.boundingRadius() == 0,
+            "configured fixed geometry");
     require(geometry.signedDistanceOffset() == 0 && geometry.surfaceNodeOffset() == 0 &&
             geometry.surfaceTriangleOffset() == 0, "array offsets start at zero");
     geometry.setSignedDistanceOffset(-1);
@@ -103,16 +94,17 @@ int main()
     geometry.setUnitDensityInertiaTensor(inertiaTensor);
     require(geometry.isValid(), "configured movable geometry");
     const LevelSetGeometry savedGeometry = geometry;
-    for (Real zeroSpacing : {0.0, -0.0})
+    for (Real zeroSdfGridSpacing : {0.0, -0.0})
     {
         std::feclearexcept(FE_DIVBYZERO | FE_INVALID);
-        geometry.setGrid({}, {3, 3, 3}, zeroSpacing);
+        geometry.setGrid({}, {3, 3, 3}, zeroSdfGridSpacing);
         require(std::fetestexcept(FE_DIVBYZERO | FE_INVALID) == 0 && !geometry.isValid() &&
-                geometry.inverseGridSpacing() == std::copysign(infinity, zeroSpacing), "zero grid spacing stores its invalid reciprocal without division");
+                    geometry.inverseGridSpacing() == std::copysign(infinity, zeroSdfGridSpacing),
+                "zero grid spacing stores its invalid reciprocal without division");
     }
-    for (Real spacing : {-1.0, nan, infinity})
+    for (Real sdfGridSpacing : {-1.0, nan, infinity})
     {
-        geometry.setGrid({}, {3, 3, 3}, spacing);
+        geometry.setGrid({}, {3, 3, 3}, sdfGridSpacing);
         require(!geometry.isValid(), "invalid grid spacing");
     }
     geometry.setGrid({nan, 0, 0}, {2, 3, 4}, 1);

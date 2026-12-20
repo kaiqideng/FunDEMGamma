@@ -1,7 +1,6 @@
 /// @file LammpsCases.cpp
 #include "LammpsCases.h"
 
-#include "geometry/types/SignedDistance.h"
 #include "geometry/types/SurfaceNode.h"
 #include "geometry/types/SurfaceTriangle.h"
 
@@ -19,26 +18,27 @@ namespace fundem::validation::lammps
         /// Samples the original prepared grid and uses the Beta mean surface area per node.
         /// @tparam t_distance Evaluates the signed distance at a local grid node.
         template <class t_distance>
-        GeometryInput prepareWall(const Vec3& gridOrigin,
-                                  const FixedArray<int, 3>& gridNodeCounts,
+        GeometryInput prepareWall(const Vec3& sdfGridOrigin,
+                                  const FixedArray<int, 3>& sdfGridNodeCountsPerAxis,
                                   const std::vector<Vec3>& nodePositions,
                                   const std::vector<TriangleIndices>& faceIndices,
                                   const t_distance& signedDistance,
-                                  Real gridSpacing)
+                                  Real sdfGridSpacing)
         {
             GeometryInput geometry;
-            geometry.setGrid(gridOrigin, gridNodeCounts, gridSpacing);
-            const auto nodeCount = static_cast<std::size_t>(gridNodeCounts[0]) * gridNodeCounts[1] * gridNodeCounts[2];
-            std::vector<SignedDistance> distances;
+            geometry.setGrid(sdfGridOrigin, sdfGridNodeCountsPerAxis, sdfGridSpacing);
+            const auto nodeCount = static_cast<std::size_t>(sdfGridNodeCountsPerAxis[0]) * sdfGridNodeCountsPerAxis[1] *
+                                   sdfGridNodeCountsPerAxis[2];
+            std::vector<Real> distances;
             distances.reserve(nodeCount);
-            for (int z = 0; z < gridNodeCounts[2]; ++z)
+            for (int z = 0; z < sdfGridNodeCountsPerAxis[2]; ++z)
             {
-                for (int y = 0; y < gridNodeCounts[1]; ++y)
+                for (int y = 0; y < sdfGridNodeCountsPerAxis[1]; ++y)
                 {
-                    for (int x = 0; x < gridNodeCounts[0]; ++x)
+                    for (int x = 0; x < sdfGridNodeCountsPerAxis[0]; ++x)
                     {
-                        const Vec3 position = gridOrigin + Vec3{Real(x), Real(y), Real(z)} * gridSpacing;
-                        distances.emplace_back().setValue(signedDistance(position));
+                        const Vec3 position = sdfGridOrigin + Vec3{Real(x), Real(y), Real(z)} * sdfGridSpacing;
+                        distances.push_back(signedDistance(position));
                     }
                 }
             }
@@ -71,39 +71,39 @@ namespace fundem::validation::lammps
 
     /// Restores an axis-aligned plane's sampled grid and mesh from a Beta fixture.
     GeometryInput preparePlaneWall(const Vec3& normal,
-                                   const Vec3& gridOrigin,
-                                   const FixedArray<int, 3>& gridNodeCounts,
+                                   const Vec3& sdfGridOrigin,
+                                   const FixedArray<int, 3>& sdfGridNodeCountsPerAxis,
                                    const std::vector<Vec3>& nodePositions,
                                    const std::vector<TriangleIndices>& faceIndices,
-                                   Real gridSpacing)
+                                   Real sdfGridSpacing)
     {
         return prepareWall(
-            gridOrigin,
-            gridNodeCounts,
+            sdfGridOrigin,
+            sdfGridNodeCountsPerAxis,
             nodePositions,
             faceIndices,
             [&normal](const Vec3& position)
             {
                 return dot(position, normal);
             },
-            gridSpacing);
+            sdfGridSpacing);
     }
 
     /// Samples the reversed signed distance of a cylindrical cavity with the original Beta arithmetic.
     GeometryInput prepareCylinderWall(const Vec3& bottom,
                                       const Vec3& top,
-                                      const Vec3& gridOrigin,
-                                      const FixedArray<int, 3>& gridNodeCounts,
+                                      const Vec3& sdfGridOrigin,
+                                      const FixedArray<int, 3>& sdfGridNodeCountsPerAxis,
                                       const std::vector<Vec3>& nodePositions,
                                       const std::vector<TriangleIndices>& faceIndices,
                                       Real radius,
-                                      Real gridSpacing)
+                                      Real sdfGridSpacing)
     {
         const Vec3 axis = top - bottom;
         const Real axisSquared = dot(axis, axis);
         return prepareWall(
-            gridOrigin,
-            gridNodeCounts,
+            sdfGridOrigin,
+            sdfGridNodeCountsPerAxis,
             nodePositions,
             faceIndices,
             [&](const Vec3& position)
@@ -124,7 +124,7 @@ namespace fundem::validation::lammps
                 // The fixed reference cylinder has distinct finite rim centers.
                 return -std::copysign(std::sqrt(std::abs(signedDistanceSquared)) / axisSquared, signedDistanceSquared);
             },
-            gridSpacing);
+            sdfGridSpacing);
     }
 } // namespace fundem::validation::lammps
 

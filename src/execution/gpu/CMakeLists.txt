@@ -1,6 +1,10 @@
 add_library(
     FunDEMGamma_gpu STATIC
     contactSearchKernel.cu
+    contactSearchDevice.h
+    sphereSphereContactSearchKernel.cu
+    sphereLevelSetContactSearchKernel.cu
+    levelSetLevelSetContactSearchKernel.cu
     interactionForceAssemblyKernel.cu
     motionIntegrationKernel.cu
     updateParticleGridCellMappingKernel.cu

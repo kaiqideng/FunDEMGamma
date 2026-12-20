@@ -58,17 +58,14 @@ Use the [DEM reference](doc/Configuration.md) and [SPH–DEM reference](doc/SPHD
 
 The [validation index](validation/README.md) links DEM and SPH–DEM cases, including the bonded cantilever and LAMMPS/PFC comparisons.
 
-The [sphere-pair benchmark](doc/Performance.md) records timings
-for candidate caching, separates search from whole-step time, and checks
-the final contact pairs.
-
 Report the workload and hardware alongside any performance measurement. Include particle and contact counts, time per step and peak memory where relevant.
 
 ## 6. Code style
 
-The [code style guide](doc/design/Code-Style.md) defines the conventions for FunDEMGamma contributions.
+The [code style guide](doc/design/Code-Style.md) defines the conventions for FunDEMGamma contributions. Outside `src/math/`, every non-static data member ends with one underscore, including public fields in host and device views.
 
 - <a id="naming"></a>[Naming](doc/design/Code-Style.md#naming)
+  - [Grids, cells and coordinate frames](doc/design/Code-Style.md#grids-cells-and-coordinate-frames)
 - <a id="declarations-and-definitions"></a>[Declarations and definitions](doc/design/Code-Style.md#declarations-and-definitions)
 - <a id="include-order"></a>[Include order](doc/design/Code-Style.md#include-order)
 - <a id="formatting"></a>[Formatting](doc/design/Code-Style.md#formatting)

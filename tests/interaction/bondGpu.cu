@@ -45,7 +45,7 @@ namespace
         BondMaterialStorage::ConstDeviceView materials)
     {
         const std::size_t bondIndex = blockIdx.x * blockDim.x + threadIdx.x;
-        if (bondIndex >= bonds.size)
+        if (bondIndex >= bonds.size_)
         {
             return;
         }
@@ -54,7 +54,7 @@ namespace
         const bool isBeam = pairType == Bond::PairType::SphereLevelSet;
         const int materialIndex = bonds.get<Bond::BondMaterialIndexField>(bondIndex);
         const bool hasExpectedMaterial = materialIndex == (isBeam ? 0 : 1) &&
-            static_cast<std::size_t>(materialIndex) < materials.size &&
+            static_cast<std::size_t>(materialIndex) < materials.size_ &&
             materials.get<BondMaterial::YoungModulusField>(materialIndex) == (isBeam ? 16 : 80);
         Bond bond;
         bond.*Bond::PairTypeField::k_member = pairType;
@@ -134,7 +134,7 @@ int main()
     }
     catch (const std::invalid_argument&)
     {
-        if (bonds.size() != 2 || bonds.device().size != 2)
+        if (bonds.size() != 2 || bonds.device().size_ != 2)
         {
             std::fprintf(stderr, "Rejected bond changed the uploaded row layout\n");
             return 1;

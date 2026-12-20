@@ -89,25 +89,25 @@ namespace
             }
 
             FluidJet jet;
-            jet.direction = {1, 0, 0};
-            jet.radius = k_radius;
-            jet.speed = k_speed;
-            jet.duration = hasPlate() ? 0.26 : 0.12;
+            jet.direction_ = {1, 0, 0};
+            jet.radius_ = k_radius;
+            jet.speed_ = k_speed;
+            jet.duration_ = hasPlate() ? 0.26 : 0.12;
             if (name_ == "multiple")
             {
-                jet.outletCenter = {0, 0.08, 0};
-                jet.startTime = 0.01;
-                jet.duration = 0.08;
+                jet.outletCenter_ = {0, 0.08, 0};
+                jet.startTime_ = 0.01;
+                jet.duration_ = 0.08;
             }
             require(add(jet) == 0, "The first jet must have index zero.");
             if (name_ == "multiple")
             {
-                jet.outletCenter = {0, -0.08, 0.06};
-                jet.direction = {0, 0, -1};
-                jet.radius = 0.016;
-                jet.speed = 0.5;
-                jet.startTime = 0.04;
-                jet.duration = 0.12;
+                jet.outletCenter_ = {0, -0.08, 0.06};
+                jet.direction_ = {0, 0, -1};
+                jet.radius_ = 0.016;
+                jet.speed_ = 0.5;
+                jet.startTime_ = 0.04;
+                jet.duration_ = 0.12;
                 require(add(jet) == 1, "The second jet must have index one.");
             }
         }
@@ -123,8 +123,8 @@ namespace
         /// Validate the emitted mass and report trajectory, momentum transfer or source separation.
         void evaluate() const
         {
-            const auto& fluid = result().fluid;
-            require(std::none_of(fluid.begin(), fluid.end(), [](const FluidState& row) { return row.isJetInlet; }),
+            const auto& fluid = result().fluid_;
+            require(std::none_of(fluid.begin(), fluid.end(), [](const FluidState& row) { return row.isJetInlet_; }),
                     "An inlet retained particles after shutdown.");
             const Real particleMass = k_density * spacing_ * spacing_ * spacing_;
             std::cout << name_ << " spacing_m=" << spacing_ << " particles=" << fluid.size()
@@ -168,29 +168,29 @@ namespace
         {
             SPHDEMSolver::step();
             const auto& state = result();
-            require(state.fluid.size() >= owners_.size(), "An emitted particle disappeared.");
+            require(state.fluid_.size() >= owners_.size(), "An emitted particle disappeared.");
             std::size_t released[2]{};
             std::size_t inlet[2]{};
-            for (std::size_t id = 0; id < state.fluid.size(); ++id)
+            for (std::size_t id = 0; id < state.fluid_.size(); ++id)
             {
-                const auto& row = state.fluid[id];
-                require(row.originalId == id && (row.jetIndex == 0 || (name_ == "multiple" && row.jetIndex == 1)),
+                const auto& row = state.fluid_[id];
+                require(row.originalId_ == id && (row.jetIndex_ == 0 || (name_ == "multiple" && row.jetIndex_ == 1)),
                         "Invalid particle ID or source.");
-                require(isFinite(row.position) && isFinite(row.velocity) && isFinite(row.density) && row.density > 0 &&
-                            isFinite(row.pressure),
+                require(isFinite(row.position_) && isFinite(row.velocity_) && isFinite(row.density_) &&
+                            row.density_ > 0 && isFinite(row.pressure_),
                         "Invalid particle state.");
                 if (id == owners_.size())
                 {
-                    owners_.push_back(row.jetIndex);
+                    owners_.push_back(row.jetIndex_);
                 }
-                require(owners_[id] == row.jetIndex, "An existing particle changed sources.");
-                ++(row.isJetInlet ? inlet[row.jetIndex] : released[row.jetIndex]);
+                require(owners_[id] == row.jetIndex_, "An existing particle changed sources.");
+                ++(row.isJetInlet_ ? inlet[row.jetIndex_] : released[row.jetIndex_]);
             }
             if (name_ == "multiple")
             {
                 if (stepIndex() == 20)
                 {
-                    sawEmpty_ = state.fluid.empty();
+                    sawEmpty_ = state.fluid_.empty();
                 }
                 if (stepIndex() == 100)
                 {
@@ -224,9 +224,9 @@ namespace
                 }
                 previousForce_ = force;
             }
-            trace_ << time() << ',' << state.acceptedTime << ',' << state.positionCommitTime << ',' << state.fluid.size()
-                   << ',' << released[0] << ',' << inlet[0] << ',' << released[1] << ',' << inlet[1] << ',' << force
-                   << ',' << displacement << ',' << speed << '\n';
+            trace_ << time() << ',' << state.acceptedTime_ << ',' << state.positionCommitTime_ << ','
+                   << state.fluid_.size() << ',' << released[0] << ',' << inlet[0] << ',' << released[1]
+                   << ',' << inlet[1] << ',' << force << ',' << displacement << ',' << speed << '\n';
         }
 
         /// Compare centroid positions at the committed advection time against free-flight kinematics.
@@ -248,14 +248,14 @@ namespace
                 Vec3 meanVelocity;
                 for (std::size_t slot = 0; slot < k_layerSize; ++slot)
                 {
-                    const auto& row = state.fluid[layer * k_layerSize + slot];
-                    center += row.position;
-                    meanVelocity += row.velocity;
+                    const auto& row = state.fluid_[layer * k_layerSize + slot];
+                    center += row.position_;
+                    meanVelocity += row.velocity_;
                 }
                 // Layer size and outlet speed are strictly positive fixture constants.
                 center = center / static_cast<Real>(k_layerSize);
                 meanVelocity = meanVelocity / static_cast<Real>(k_layerSize);
-                const Real age = state.positionCommitTime - (layer + 0.5) * k_spacing / k_speed;
+                const Real age = state.positionCommitTime_ - (layer + 0.5) * k_spacing / k_speed;
                 const Real expectedZ = name_ == "gravity" ? -0.5 * k_gravity * age * age : 0;
                 const Real spacing = previousX - center.x;
                 if (layer > 0)
@@ -332,16 +332,16 @@ namespace
         JetCase first("restart", directory / "first");
         first.configure();
         first.advance(k_splitStep);
-        const auto& split = first.result().fluid;
+        const auto& split = first.result().fluid_;
         require(split.size() < k_layerSize * k_flightLayers &&
-                    std::any_of(split.begin(), split.end(), [](const FluidState& row) { return row.isJetInlet; }) &&
-                    std::any_of(split.begin(), split.end(), [](const FluidState& row) { return !row.isJetInlet; }),
+                    std::any_of(split.begin(), split.end(), [](const FluidState& row) { return row.isJetInlet_; }) &&
+                    std::any_of(split.begin(), split.end(), [](const FluidState& row) { return !row.isJetInlet_; }),
                 "The restart point must exercise both free particles and active injection.");
         JetCase resumed("restart", directory / "resumed");
         resumed.loadFastStart(directory / "first" / "output" / "restart.fstart");
         resumed.advance(k_flightSteps - k_splitStep);
-        const auto& original = continuous.result().fluid;
-        const auto& restored = resumed.result().fluid;
+        const auto& original = continuous.result().fluid_;
+        const auto& restored = resumed.result().fluid_;
         require(original.size() == k_layerSize * k_flightLayers && original.size() == restored.size(),
                 "The restarted jet changed the emitted mass.");
         Real positionError = 0;
@@ -352,12 +352,12 @@ namespace
         {
             const auto& a = original[id];
             const auto& b = restored[id];
-            require(a.originalId == b.originalId && a.jetIndex == b.jetIndex && !a.isJetInlet && !b.isJetInlet,
+            require(a.originalId_ == b.originalId_ && a.jetIndex_ == b.jetIndex_ && !a.isJetInlet_ && !b.isJetInlet_,
                     "Reloading changed particle identity or the final release state.");
-            positionError = std::max(positionError, norm(a.position - b.position));
-            velocityError = std::max(velocityError, norm(a.velocity - b.velocity));
-            densityError = std::max(densityError, std::abs(a.density - b.density));
-            pressureError = std::max(pressureError, std::abs(a.pressure - b.pressure));
+            positionError = std::max(positionError, norm(a.position_ - b.position_));
+            velocityError = std::max(velocityError, norm(a.velocity_ - b.velocity_));
+            densityError = std::max(densityError, std::abs(a.density_ - b.density_));
+            pressureError = std::max(pressureError, std::abs(a.pressure_ - b.pressure_));
         }
         std::cout << "restart split_count=" << split.size() << " final_count=" << restored.size()
                   << " max_position_error_m=" << positionError << " max_velocity_error_m_s=" << velocityError

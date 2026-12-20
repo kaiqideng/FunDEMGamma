@@ -40,9 +40,7 @@ namespace
         SphereRelatedContactHistory history;
         history.capture(contact);
         batch.contactHistories().add(history);
-        ContactHistoryRange historyRange;
-        historyRange.setEndOffset(1);
-        batch.contactHistoryRanges().add(historyRange);
+        batch.contactHistoryRanges().add(1);
     }
 
     void checkContactCounts()
@@ -58,9 +56,7 @@ namespace
         sphereBatch.contactRanges().add(range(3, 5));
         sphereBatch.contactRanges().add(range(0, 5));
         levelSetBatch.particleNeighborRanges().add(range(7, 7));
-        ContactHistoryRange previousRange;
-        previousRange.setEndOffset(9);
-        levelSetBatch.contactHistoryRanges().add(previousRange);
+        levelSetBatch.contactHistoryRanges().add(9);
         levelSetBatch.nodeContactRanges().add(range(3, 3));
         levelSetBatch.nodeContactRanges().add(range(1, 4));
         levelSetBatch.nodeContactRanges().add(range(0, 4));
@@ -88,8 +84,8 @@ namespace
         require(spheres.contacts().size() == 0 && spheres.contactRanges().host(0).count() == 0 &&
                 mixed.contacts().size() == 1 && mixed.contactRanges().host(0).count() == 1,
                 "independent sphere contact batches");
-        require(spheres.contactHistoryRanges().host(0).endOffset() == 1 &&
-                mixed.contactHistoryRanges().host(0).endOffset() == 1, "previous range ends survive a rebuild");
+        require(spheres.contactHistoryRanges().host(0) == 1 &&
+                mixed.contactHistoryRanges().host(0) == 1, "previous range ends survive a rebuild");
         SphereRelatedContact rebuilt;
         rebuilt.setParticleIndices(0, 1);
         require(spheres.contactHistories().host(0).tryRestore(rebuilt) &&
@@ -104,17 +100,17 @@ namespace
         sphereSphere.contactRanges().host(0) = range(1, 1);
         spheresForBond.resizeHost(3);
         sphereSphere.build(spheresForBond);
-        require(spheres.contactHistoryRanges().size() == 3 && spheres.contactHistoryRanges().host(0).endOffset() == 1,
+        require(spheres.contactHistoryRanges().size() == 3 && spheres.contactHistoryRanges().host(0) == 1,
                 "sphere build retains the original history range");
         for (std::size_t owner = 1; owner < 3; ++owner)
         {
-            require(spheres.contactHistoryRanges().host(owner).endOffset() == 0 &&
+            require(spheres.contactHistoryRanges().host(owner) == 0 &&
                     spheres.contactRanges().host(owner).count() == 0 && spheres.contactRanges().host(owner).endOffset() == 1,
                     "new sphere owners inherit the active end and default-initialize history");
         }
         sphereSphere.captureContactHistory();
-        require(spheres.contactHistoryRanges().host(1).endOffset() == 1 &&
-                spheres.contactHistoryRanges().host(2).endOffset() == 1 &&
+        require(spheres.contactHistoryRanges().host(1) == 1 &&
+                spheres.contactHistoryRanges().host(2) == 1 &&
                 spheres.contactHistories().host(0).slidingSpringDeformation() == Vec3::unitZ(),
                 "sphere capture fills newly added history ranges from the active table");
     }
@@ -130,15 +126,14 @@ namespace
         batch.particleNeighborRanges().add(range(0, 1));
 
         // Two nodes on particle 0 sample the same candidate. Only the second node makes contact.
-        for (int nodeIndex = 0; nodeIndex < 3; ++nodeIndex)
+        for (int globalSurfaceNodeIndex = 0; globalSurfaceNodeIndex < 3; ++globalSurfaceNodeIndex)
         {
             GlobalSurfaceNode node;
-            node.setIndices(nodeIndex, nodeIndex < 2 ? 0 : 1);
+            node.setIndices(globalSurfaceNodeIndex, globalSurfaceNodeIndex < 2 ? 0 : 1);
             batch.globalSurfaceNodes().add(node);
-            batch.nodeContactRanges().add(range(nodeIndex == 1 ? 1 : 0, nodeIndex == 0 ? 0 : 1));
-            ContactHistoryRange historyRange;
-            historyRange.setEndOffset(nodeIndex == 0 ? 0 : 1);
-            batch.contactHistoryRanges().add(historyRange);
+            batch.nodeContactRanges().add(
+                range(globalSurfaceNodeIndex == 1 ? 1 : 0, globalSurfaceNodeIndex == 0 ? 0 : 1));
+            batch.contactHistoryRanges().add(globalSurfaceNodeIndex == 0 ? 0 : 1);
         }
         LevelSetContact contact;
         contact.setParticleIndices(0, 1);
@@ -155,8 +150,8 @@ namespace
 
         const LevelSetInteractionStorage& stored = batch;
         const auto& nodeContact = stored.contacts().host(0);
-        const int nodeIndex = nodeContact.globalSurfaceNodeIndex();
-        const int owner = stored.globalSurfaceNodes().host(nodeIndex).ownerParticleIndex();
+        const int globalSurfaceNodeIndex = nodeContact.globalSurfaceNodeIndex();
+        const int owner = stored.globalSurfaceNodes().host(globalSurfaceNodeIndex).ownerParticleIndex();
         const auto& candidateRange = stored.particleNeighborRanges().host(owner);
         const auto& candidate = stored.particleNeighbors().host(candidateRange.beginOffset());
         require(stored.particleNeighborRanges().size() == 2 && stored.nodeContactRanges().size() == 3 &&
@@ -164,14 +159,14 @@ namespace
                 candidateRange.count() == 1 && candidate.neighborParticleIndex() == nodeContact.slaveParticleIndex(),
                 "particle-owned candidate shared by both sample nodes");
         require(stored.nodeContactRanges().host(0).count() == 0 &&
-                stored.nodeContactRanges().host(nodeIndex).count() == 1 &&
-                stored.contactHistoryRanges().host(nodeIndex).endOffset() == 1 &&
+                stored.nodeContactRanges().host(globalSurfaceNodeIndex).count() == 1 &&
+                stored.contactHistoryRanges().host(globalSurfaceNodeIndex) == 1 &&
                 stored.contactHistories().host(0).slaveParticleIndex() == 1 && stored.bonds().size() == 1,
                 "node-owned contacts and history");
 
         GeometryInput shape;
         shape.setGrid({}, {2, 2, 2}, 1);
-        shape.setSignedDistances(std::vector<SignedDistance>(8));
+        shape.setSignedDistances(std::vector<Real>(8));
         SurfaceNode node;
         node.setArea(1);
         shape.setSurfaceNodes({node, node});
@@ -183,15 +178,15 @@ namespace
             levelSets.host<LevelSetParticle::GeometryIndexField>(particleIndex) = geometryIndex;
         }
         batch.build(levelSets, geometries);
-        require(stored.contactHistoryRanges().size() == 6 && stored.contactHistoryRanges().host(0).endOffset() == 0 &&
-                stored.contactHistoryRanges().host(1).endOffset() == 1 && stored.contactHistoryRanges().host(2).endOffset() == 1 &&
+        require(stored.contactHistoryRanges().size() == 6 && stored.contactHistoryRanges().host(0) == 0 &&
+                stored.contactHistoryRanges().host(1) == 1 && stored.contactHistoryRanges().host(2) == 1 &&
                 stored.particleNeighborRanges().host(2).count() == 0 && stored.particleNeighborRanges().host(2).endOffset() == 0,
                 "level-set build retains existing node histories and appends an empty particle neighbor range");
-        for (std::size_t nodeIndex = 3; nodeIndex < 6; ++nodeIndex)
+        for (std::size_t globalSurfaceNodeIndex = 3; globalSurfaceNodeIndex < 6; ++globalSurfaceNodeIndex)
         {
-            require(stored.contactHistoryRanges().host(nodeIndex).endOffset() == 0 &&
-                    stored.nodeContactRanges().host(nodeIndex).count() == 0 &&
-                    stored.nodeContactRanges().host(nodeIndex).endOffset() == 1,
+            require(stored.contactHistoryRanges().host(globalSurfaceNodeIndex) == 0 &&
+                    stored.nodeContactRanges().host(globalSurfaceNodeIndex).count() == 0 &&
+                    stored.nodeContactRanges().host(globalSurfaceNodeIndex).endOffset() == 1,
                     "new surface nodes inherit the active end and default-initialize history");
         }
         batch.contacts().host(0).setTangentialSpringDeformation(Vec3::unitY());
@@ -199,9 +194,9 @@ namespace
         require(stored.contactHistories().size() == 1 &&
                 stored.contactHistories().host(0).tangentialSpringDeformation() == Vec3::unitY(),
                 "level-set capture copies the active contact state");
-        for (std::size_t nodeIndex = 3; nodeIndex < 6; ++nodeIndex)
+        for (std::size_t globalSurfaceNodeIndex = 3; globalSurfaceNodeIndex < 6; ++globalSurfaceNodeIndex)
         {
-            require(stored.contactHistoryRanges().host(nodeIndex).endOffset() == 1,
+            require(stored.contactHistoryRanges().host(globalSurfaceNodeIndex) == 1,
                     "level-set capture fills newly added history ranges from the active table");
         }
     }

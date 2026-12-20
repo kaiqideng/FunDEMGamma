@@ -43,221 +43,240 @@ namespace fundem
             return 1 + (rowCount - 1) / k_threadsPerBlock;
         }
 
-        /// Computes one cell hash per particle in the original index order saved for this level.
-        /// @tparam t_periodic Wrap enabled axes before computing each particle cell hash.
+        /// Computes spatial cell hashes in the saved particle order of one spatial grid level.
+        /// @tparam t_periodic Wrap enabled axes before computing the spatial cell hash of each particle.
         template <bool t_periodic>
-        __global__ void computeParticleCellHashesKernel(
-            std::int64_t* unsortedCellHashes,
-            const int* gridLevelParticleIndices,
+        __global__ void computeParticleSpatialCellHashesKernel(
+            std::int64_t* unsortedSpatialCellHashes,
+            const int* spatialGridLevelParticleIndices,
             const Vec3* particlePositions,
             Vec3 minimumBoundary,
             Vec3 domainLength,
             cuda::std::array<bool, 3> periodicAxes,
-            SpatialGridStorage::GridLevel gridLevel)
+            SpatialGridStorage::GridLevel spatialGridLevel)
         {
-            const int gridLevelParticleRow = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
-            if (gridLevelParticleRow >= gridLevel.sortedParticleRowEnd - gridLevel.sortedParticleRowBegin)
+            const int spatialGridLevelParticleRow = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
+            if (spatialGridLevelParticleRow >=
+                spatialGridLevel.sortedParticleRowEnd_ - spatialGridLevel.sortedParticleRowBegin_)
             {
                 return;
             }
-            const int particleIndex = gridLevelParticleIndices[gridLevelParticleRow];
+            const int particleIndex = spatialGridLevelParticleIndices[spatialGridLevelParticleRow];
             Vec3 position = particlePositions[particleIndex];
             if constexpr (t_periodic)
             {
                 position = wrapPeriodicPosition(position, minimumBoundary, domainLength, periodicAxes);
             }
-            unsortedCellHashes[gridLevelParticleRow] = computeParticleCellHash(
-                position, minimumBoundary, gridLevel.inverseCellSize, gridLevel.cellCountsPerAxis);
+            unsortedSpatialCellHashes[spatialGridLevelParticleRow] = computeParticleSpatialCellHash(
+                position, minimumBoundary, spatialGridLevel.inverseCellSize_, spatialGridLevel.cellCountsPerAxis_);
         }
 
-        /// Completes occupied sparse cell ranges and clears the unused rows within the grid level.
-        __global__ void finishSparseCellRangesKernel(
-            GridCellStorage::DeviceView cells,
-            SpatialGridStorage::GridLevel gridLevel,
-            const int* gridLevelOccupiedCellCount)
+        /// Completes occupied spatial cell ranges and clears unused rows in the spatial grid level.
+        __global__ void finishSparseSpatialCellRangesKernel(
+            GridCellStorage::DeviceView spatialCells,
+            SpatialGridStorage::GridLevel spatialGridLevel,
+            const int* spatialGridLevelOccupiedCellCount)
         {
-            const int gridLevelCellRow = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
-            if (gridLevelCellRow >= gridLevel.sortedParticleRowEnd - gridLevel.sortedParticleRowBegin)
+            const int spatialGridLevelCellRow = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
+            if (spatialGridLevelCellRow >=
+                spatialGridLevel.sortedParticleRowEnd_ - spatialGridLevel.sortedParticleRowBegin_)
             {
                 return;
             }
-            const int cellRow = gridLevel.cellRowBegin + gridLevelCellRow;
-            if (gridLevelCellRow < *gridLevelOccupiedCellCount)
+            const int spatialCellRow = spatialGridLevel.cellRowBegin_ + spatialGridLevelCellRow;
+            if (spatialGridLevelCellRow < *spatialGridLevelOccupiedCellCount)
             {
-                cells.get<GridCell::SortedParticleRowEndField>(cellRow) =
-                    gridLevelCellRow + 1 == *gridLevelOccupiedCellCount
-                        ? gridLevel.sortedParticleRowEnd
-                        : cells.get<GridCell::SortedParticleRowBeginField>(cellRow + 1);
+                spatialCells.get<GridCell::SortedParticleRowEndField>(spatialCellRow) =
+                    spatialGridLevelCellRow + 1 == *spatialGridLevelOccupiedCellCount
+                        ? spatialGridLevel.sortedParticleRowEnd_
+                        : spatialCells.get<GridCell::SortedParticleRowBeginField>(spatialCellRow + 1);
             }
             else
             {
-                cells.get<GridCell::CellHashField>(cellRow) = -1;
-                cells.get<GridCell::SortedParticleRowBeginField>(cellRow) = -1;
-                cells.get<GridCell::SortedParticleRowEndField>(cellRow) = -1;
+                spatialCells.get<GridCell::CellHashField>(spatialCellRow) = -1;
+                spatialCells.get<GridCell::SortedParticleRowBeginField>(spatialCellRow) = -1;
+                spatialCells.get<GridCell::SortedParticleRowEndField>(spatialCellRow) = -1;
             }
         }
 
-        /// Stably sorts particles within each level and rebuilds the device mapping for current positions.
-        /// @param[in,out] cells Cell hashes and sorted particle ranges.
+        /// Stably sorts particles within each spatial grid level and rebuilds the device mapping for current positions.
+        /// @param[in,out] spatialCells Spatial cell hashes and sorted particle ranges.
         /// @param[in,out] sortedParticles Particle-index and hash tables updated on stream.
-        /// @param[in,out] gridLevels Grid-level ranges and occupied cell ends.
+        /// @param[in,out] spatialGridLevels Spatial grid level ranges and occupied cell ends.
+        /// @param particleIndicesInSpatialGridLevelOrder Flat input indexed by each spatial grid level's row range.
         /// @param stream Stream ordering GPU work and the readback of occupied cell counts.
         void launchUpdateParticleGridCellMapping(
-            GridCellStorage& cells,
+            GridCellStorage& spatialCells,
             SortedGridParticleStorage& sortedParticles,
-            SpatialGridStorage::GridLevel (&gridLevels)[SpatialGridStorage::k_maximumGridLevelCount],
-            const SpatialGridStorage& grid,
-            const int* particleIndicesByGridLevel,
+            SpatialGridStorage::GridLevel (&spatialGridLevels)[SpatialGridStorage::k_maximumGridLevelCount],
+            const SpatialGridStorage& spatialGrid,
+            const int* particleIndicesInSpatialGridLevelOrder,
             const Vec3* particlePositions,
             const Vec3& domainLength,
             const cuda::std::array<bool, 3>& periodicAxes,
             cudaStream_t stream)
         {
-            const Vec3& minimumBoundary = grid.minimumBoundary();
-            const auto hashKernel = hasPeriodicAxes(periodicAxes)
-                ? computeParticleCellHashesKernel<true> : computeParticleCellHashesKernel<false>;
-            const int gridLevelCount = grid.gridLevelCount();
-            const auto deviceCells = cells.device();
+            const Vec3& minimumBoundary = spatialGrid.minimumBoundary();
+            const auto spatialCellHashKernel = hasPeriodicAxes(periodicAxes)
+                ? computeParticleSpatialCellHashesKernel<true> : computeParticleSpatialCellHashesKernel<false>;
+            const int spatialGridLevelCount = spatialGrid.gridLevelCount();
+            const auto deviceSpatialCells = spatialCells.device();
             const auto deviceSortedParticles = sortedParticles.device();
-            if (deviceSortedParticles.size == 0)
+            if (deviceSortedParticles.size_ == 0)
             {
                 return;
             }
 
-            int maxParticlesPerGridLevel = 0;
-            for (int gridLevelIndex = 0; gridLevelIndex < gridLevelCount; ++gridLevelIndex)
+            int maximumParticlesPerSpatialGridLevel = 0;
+            for (int spatialGridLevelIndex = 0; spatialGridLevelIndex < spatialGridLevelCount; ++spatialGridLevelIndex)
             {
-                const auto& gridLevel = gridLevels[gridLevelIndex];
-                const int gridLevelParticleCount = gridLevel.sortedParticleRowEnd - gridLevel.sortedParticleRowBegin;
-                maxParticlesPerGridLevel = std::max(maxParticlesPerGridLevel, gridLevelParticleCount);
+                const auto& spatialGridLevel = spatialGridLevels[spatialGridLevelIndex];
+                const int spatialGridLevelParticleCount =
+                    spatialGridLevel.sortedParticleRowEnd_ - spatialGridLevel.sortedParticleRowBegin_;
+                maximumParticlesPerSpatialGridLevel = std::max(
+                    maximumParticlesPerSpatialGridLevel, spatialGridLevelParticleCount);
             }
-            // Each level reuses the unsorted hash buffer. Its occupied-cell count stays in the buffer until download.
+            // Levels share the unsorted spatial hash buffer and keep separate occupied cell counts.
             const std::size_t mappingBufferBytes =
-                static_cast<std::size_t>(maxParticlesPerGridLevel) * sizeof(std::int64_t) +
-                gridLevelCount * sizeof(int);
+                static_cast<std::size_t>(maximumParticlesPerSpatialGridLevel) * sizeof(std::int64_t) +
+                spatialGridLevelCount * sizeof(int);
             const auto mappingBuffer = allocateBufferOnStreamDevice(mappingBufferBytes, stream);
-            auto* unsortedCellHashes = static_cast<std::int64_t*>(mappingBuffer.get());
-            auto* deviceOccupiedCellCounts = reinterpret_cast<int*>(unsortedCellHashes + maxParticlesPerGridLevel);
-            throwOnCudaError(cudaMemsetAsync(deviceOccupiedCellCounts, 0, gridLevelCount * sizeof(int), stream));
+            auto* unsortedSpatialCellHashes = static_cast<std::int64_t*>(mappingBuffer.get());
+            auto* deviceOccupiedSpatialCellCounts =
+                reinterpret_cast<int*>(unsortedSpatialCellHashes + maximumParticlesPerSpatialGridLevel);
+            throwOnCudaError(cudaMemsetAsync(
+                deviceOccupiedSpatialCellCounts, 0, spatialGridLevelCount * sizeof(int), stream));
 
-            std::int64_t* sortedCellHashes = deviceSortedParticles.fieldData<SortedGridParticle::CellHashField>();
+            std::int64_t* sortedParticleSpatialCellHashes =
+                deviceSortedParticles.fieldData<SortedGridParticle::CellHashField>();
             int* sortedParticleIndices = deviceSortedParticles.fieldData<SortedGridParticle::ParticleIndexField>();
-            std::int64_t* cellHashes = deviceCells.fieldData<GridCell::CellHashField>();
-            int* cellBeginSortedParticleRows = deviceCells.fieldData<GridCell::SortedParticleRowBeginField>();
-            for (int gridLevelIndex = 0; gridLevelIndex < gridLevelCount; ++gridLevelIndex)
+            std::int64_t* occupiedSpatialCellHashes = deviceSpatialCells.fieldData<GridCell::CellHashField>();
+            int* sortedParticleRowBegins = deviceSpatialCells.fieldData<GridCell::SortedParticleRowBeginField>();
+            for (int spatialGridLevelIndex = 0; spatialGridLevelIndex < spatialGridLevelCount; ++spatialGridLevelIndex)
             {
-                const auto& gridLevel = gridLevels[gridLevelIndex];
-                const int gridLevelParticleCount = gridLevel.sortedParticleRowEnd - gridLevel.sortedParticleRowBegin;
-                if (gridLevelParticleCount == 0)
+                const auto& spatialGridLevel = spatialGridLevels[spatialGridLevelIndex];
+                const int spatialGridLevelParticleCount =
+                    spatialGridLevel.sortedParticleRowEnd_ - spatialGridLevel.sortedParticleRowBegin_;
+                if (spatialGridLevelParticleCount == 0)
                 {
                     continue;
                 }
-                std::int64_t* gridLevelCellHashes = sortedCellHashes + gridLevel.sortedParticleRowBegin;
-                const int* gridLevelParticleIndices = particleIndicesByGridLevel + gridLevel.sortedParticleRowBegin;
-                int* sortedGridLevelParticleIndices = sortedParticleIndices + gridLevel.sortedParticleRowBegin;
-                const int particleBlockCount = computeBlockCount(gridLevelParticleCount);
-                hashKernel<<<particleBlockCount, k_threadsPerBlock, 0, stream>>>(
-                    unsortedCellHashes,
-                    gridLevelParticleIndices, particlePositions,
-                    minimumBoundary, domainLength, periodicAxes, gridLevel);
+                auto* sortedSpatialCellHashesForLevel =
+                    sortedParticleSpatialCellHashes + spatialGridLevel.sortedParticleRowBegin_;
+                const int* spatialGridLevelParticleIndices =
+                    particleIndicesInSpatialGridLevelOrder + spatialGridLevel.sortedParticleRowBegin_;
+                int* sortedSpatialGridLevelParticleIndices =
+                    sortedParticleIndices + spatialGridLevel.sortedParticleRowBegin_;
+                const int particleBlockCount = computeBlockCount(spatialGridLevelParticleCount);
+                spatialCellHashKernel<<<particleBlockCount, k_threadsPerBlock, 0, stream>>>(
+                    unsortedSpatialCellHashes,
+                    spatialGridLevelParticleIndices, particlePositions,
+                    minimumBoundary, domainLength, periodicAxes, spatialGridLevel);
 
-                const auto& cellCountsPerAxis = gridLevel.cellCountsPerAxis;
-                const std::int64_t maxCellHash = spatialGridCellHash(
-                    cellCountsPerAxis, cellCountsPerAxis[0] - 1, cellCountsPerAxis[1] - 1, cellCountsPerAxis[2] - 1);
-                int cellHashBitCount = 1;
-                for (std::int64_t remainingHashBits = maxCellHash >> 1; remainingHashBits > 0;
-                     remainingHashBits >>= 1)
+                const auto& spatialCellCountsPerAxis = spatialGridLevel.cellCountsPerAxis_;
+                const std::int64_t maximumSpatialCellHash = spatialGridCellHash(
+                    spatialCellCountsPerAxis, spatialCellCountsPerAxis[0] - 1,
+                    spatialCellCountsPerAxis[1] - 1, spatialCellCountsPerAxis[2] - 1);
+                int spatialCellHashBitCount = 1;
+                for (std::int64_t remainingSpatialCellHashBits = maximumSpatialCellHash >> 1;
+                     remainingSpatialCellHashBits > 0;
+                     remainingSpatialCellHashBits >>= 1)
                 {
-                    ++cellHashBitCount;
+                    ++spatialCellHashBitCount;
                 }
-                const auto launchSortParticlesByCellHash = [&](std::size_t& workspaceBytes, void* workspace)
+                const auto launchSortParticlesBySpatialCellHash = [&](std::size_t& workspaceBytes, void* workspace)
                 {
                     // Stable sorting keeps equal hashes in the original particle index order from build().
                     throwOnCudaError(cub::DeviceRadixSort::SortPairs(
                         workspace, workspaceBytes,
-                        unsortedCellHashes, gridLevelCellHashes,
-                        gridLevelParticleIndices, sortedGridLevelParticleIndices,
-                        gridLevelParticleCount, 0, cellHashBitCount, stream));
+                        unsortedSpatialCellHashes, sortedSpatialCellHashesForLevel,
+                        spatialGridLevelParticleIndices, sortedSpatialGridLevelParticleIndices,
+                        spatialGridLevelParticleCount, 0, spatialCellHashBitCount, stream));
                 };
-                const auto launchSelectOccupiedCells = [&](std::size_t& workspaceBytes, void* workspace)
+                const auto launchSelectOccupiedSpatialCells = [&](std::size_t& workspaceBytes, void* workspace)
                 {
                     // The first sorted row of each distinct hash is its global begin offset.
                     throwOnCudaError(cub::DeviceSelect::UniqueByKey(
                         workspace, workspaceBytes,
-                        gridLevelCellHashes, thrust::make_counting_iterator(gridLevel.sortedParticleRowBegin),
-                        cellHashes + gridLevel.cellRowBegin, cellBeginSortedParticleRows + gridLevel.cellRowBegin,
-                        deviceOccupiedCellCounts + gridLevelIndex, gridLevelParticleCount, stream));
+                        sortedSpatialCellHashesForLevel,
+                        thrust::make_counting_iterator(spatialGridLevel.sortedParticleRowBegin_),
+                        occupiedSpatialCellHashes + spatialGridLevel.cellRowBegin_,
+                        sortedParticleRowBegins + spatialGridLevel.cellRowBegin_,
+                        deviceOccupiedSpatialCellCounts + spatialGridLevelIndex,
+                        spatialGridLevelParticleCount, stream));
                 };
                 std::size_t sortWorkspaceBytes{}, selectWorkspaceBytes{};
-                launchSortParticlesByCellHash(sortWorkspaceBytes, nullptr);
-                launchSelectOccupiedCells(selectWorkspaceBytes, nullptr);
+                launchSortParticlesBySpatialCellHash(sortWorkspaceBytes, nullptr);
+                launchSelectOccupiedSpatialCells(selectWorkspaceBytes, nullptr);
                 const auto workspace = allocateBufferOnStreamDevice(
                     std::max(sortWorkspaceBytes, selectWorkspaceBytes),
                     stream);
-                launchSortParticlesByCellHash(sortWorkspaceBytes, workspace.get());
-                launchSelectOccupiedCells(selectWorkspaceBytes, workspace.get());
-                finishSparseCellRangesKernel<<<particleBlockCount, k_threadsPerBlock, 0, stream>>>(
-                    deviceCells, gridLevel, deviceOccupiedCellCounts + gridLevelIndex);
+                launchSortParticlesBySpatialCellHash(sortWorkspaceBytes, workspace.get());
+                launchSelectOccupiedSpatialCells(selectWorkspaceBytes, workspace.get());
+                finishSparseSpatialCellRangesKernel<<<particleBlockCount, k_threadsPerBlock, 0, stream>>>(
+                    deviceSpatialCells, spatialGridLevel, deviceOccupiedSpatialCellCounts + spatialGridLevelIndex);
             }
 
-            int hostOccupiedCellCounts[SpatialGridStorage::k_maximumGridLevelCount]{};
+            int hostOccupiedSpatialCellCounts[SpatialGridStorage::k_maximumGridLevelCount]{};
             throwOnCudaError(cudaMemcpyAsync(
-                hostOccupiedCellCounts, deviceOccupiedCellCounts,
-                gridLevelCount * sizeof(int), cudaMemcpyDeviceToHost, stream));
+                hostOccupiedSpatialCellCounts, deviceOccupiedSpatialCellCounts,
+                spatialGridLevelCount * sizeof(int), cudaMemcpyDeviceToHost, stream));
             throwOnCudaError(cudaStreamSynchronize(stream));
-            for (int gridLevelIndex = 0; gridLevelIndex < gridLevelCount; ++gridLevelIndex)
+            for (int spatialGridLevelIndex = 0; spatialGridLevelIndex < spatialGridLevelCount; ++spatialGridLevelIndex)
             {
-                auto& gridLevel = gridLevels[gridLevelIndex];
-                gridLevel.cellRowEnd = gridLevel.cellRowBegin + hostOccupiedCellCounts[gridLevelIndex];
+                auto& spatialGridLevel = spatialGridLevels[spatialGridLevelIndex];
+                spatialGridLevel.cellRowEnd_ =
+                    spatialGridLevel.cellRowBegin_ + hostOccupiedSpatialCellCounts[spatialGridLevelIndex];
             }
         }
     } // namespace
 
     void launchUpdateParticleGridCellMapping(
-        SpatialGridStorage& sphereGrid,
+        SpatialGridStorage& sphereSpatialGrid,
         const SphereStorage& spheres,
         cudaStream_t stream)
     {
-        launchUpdateParticleGridCellMapping(sphereGrid, spheres, {}, {}, stream);
+        launchUpdateParticleGridCellMapping(sphereSpatialGrid, spheres, {}, {}, stream);
     }
 
     void launchUpdateParticleGridCellMapping(
-        SpatialGridStorage& levelSetGrid,
+        SpatialGridStorage& levelSetParticleSpatialGrid,
         const LevelSetParticleStorage& levelSetParticles,
         cudaStream_t stream)
     {
-        launchUpdateParticleGridCellMapping(levelSetGrid, levelSetParticles, {}, {}, stream);
+        launchUpdateParticleGridCellMapping(levelSetParticleSpatialGrid, levelSetParticles, {}, {}, stream);
     }
 
     void launchUpdateParticleGridCellMapping(
-        SpatialGridStorage& sphereGrid,
+        SpatialGridStorage& sphereSpatialGrid,
         const SphereStorage& spheres,
         const Vec3& domainLength,
         const cuda::std::array<bool, 3>& periodicAxes,
         cudaStream_t stream)
     {
         const auto particlePositions = spheres.device<PointMass::PositionField>();
-        const auto particleIndicesByGridLevel =
-            sphereGrid.particleIndicesByGridLevel_.device<SortedGridParticle::ParticleIndexField>();
+        const auto particleIndicesInSpatialGridLevelOrder =
+            sphereSpatialGrid.particleIndicesInSpatialGridLevelOrder_.device();
         launchUpdateParticleGridCellMapping(
-            sphereGrid.cells_, sphereGrid.sortedParticles_, sphereGrid.gridLevels_,
-            sphereGrid,
-            particleIndicesByGridLevel.data, particlePositions.data, domainLength, periodicAxes, stream);
+            sphereSpatialGrid.cells_, sphereSpatialGrid.sortedParticles_, sphereSpatialGrid.gridLevels_,
+            sphereSpatialGrid,
+            particleIndicesInSpatialGridLevelOrder.data_, particlePositions.data_, domainLength, periodicAxes, stream);
     }
 
     void launchUpdateParticleGridCellMapping(
-        SpatialGridStorage& levelSetGrid,
+        SpatialGridStorage& levelSetParticleSpatialGrid,
         const LevelSetParticleStorage& levelSetParticles,
         const Vec3& domainLength,
         const cuda::std::array<bool, 3>& periodicAxes,
         cudaStream_t stream)
     {
         const auto particlePositions = levelSetParticles.device<PointMass::PositionField>();
-        const auto particleIndicesByGridLevel =
-            levelSetGrid.particleIndicesByGridLevel_.device<SortedGridParticle::ParticleIndexField>();
+        const auto particleIndicesInSpatialGridLevelOrder =
+            levelSetParticleSpatialGrid.particleIndicesInSpatialGridLevelOrder_.device();
         launchUpdateParticleGridCellMapping(
-            levelSetGrid.cells_, levelSetGrid.sortedParticles_, levelSetGrid.gridLevels_,
-            levelSetGrid,
-            particleIndicesByGridLevel.data, particlePositions.data, domainLength, periodicAxes, stream);
+            levelSetParticleSpatialGrid.cells_, levelSetParticleSpatialGrid.sortedParticles_,
+            levelSetParticleSpatialGrid.gridLevels_,
+            levelSetParticleSpatialGrid,
+            particleIndicesInSpatialGridLevelOrder.data_, particlePositions.data_, domainLength, periodicAxes, stream);
     }
 } // namespace fundem

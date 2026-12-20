@@ -31,15 +31,15 @@ namespace fundem
         /// Builds with an integer resolution in the shape's default fixed or movable mode.
         void buildLevelsetGrid(int intervalCountOnLongestAxis);
 
-        /// Builds the grid with the given number of intervals along the longest sampling extent.
-        /// Extends the grid by at least two nodes on each side.
+        /// Builds the SDF grid with the given number of intervals along the longest sampling extent.
+        /// Extends the SDF grid by at least two nodes on each side.
         void buildLevelsetGrid(int intervalCountOnLongestAxis, bool isFixed);
 
         /// Builds at the specified spacing [m] in the shape's default mode with two additional nodes per side.
-        void buildLevelsetGrid(Real gridSpacing, int paddingNodeCountPerSide = 2);
+        void buildLevelsetGrid(Real sdfGridSpacing, int paddingNodeCountPerSide = 2);
 
         /// Builds a centered grid at the given spacing [m] with an explicit fixed or movable mode.
-        void buildLevelsetGrid(Real gridSpacing, int paddingNodeCountPerSide, bool isFixed);
+        void buildLevelsetGrid(Real sdfGridSpacing, int paddingNodeCountPerSide, bool isFixed);
 
       protected:
         /// Returns whether the shape preserves its source frame and omits mass properties by default.
@@ -56,48 +56,50 @@ namespace fundem
         /// On large grids, this override may be called concurrently on the same geometry.
         virtual Real evaluateSignedDistance(const Vec3& position) const = 0;
 
-        /// Generates source-frame surface positions [m] and triangle indices into those positions.
-        /// Both vectors start empty. The grid spacing is available to choose the surface sampling density.
-        /// Leaving the positions empty builds only the grid, without master nodes for LS–LS contact search.
-        virtual void sampleSurface(
-            std::vector<Vec3>& positions, std::vector<SurfaceTriangle>& triangles, Real gridSpacing) const = 0;
+        /// Generates source-frame surface-node positions [m] and triangle indices into those positions.
+        /// Both vectors start empty. The SDF grid spacing is available to choose the surface sampling density.
+        /// Leaving the positions empty builds only the SDF grid, without master nodes for LS–LS contact search.
+        virtual void sampleSurface(std::vector<Vec3>& surfaceNodePositions,
+                                   std::vector<SurfaceTriangle>& surfaceTriangles,
+                                   Real sdfGridSpacing) const = 0;
 
-      private:
+    private:
         /// Samples a validated grid and replaces the previous geometry after all data has been built.
         void buildSampledGeometry(
             const Vec3& minimumSamplingPosition,
             const Vec3& maximumSamplingPosition,
-            Real gridSpacing,
+            Real sdfGridSpacing,
             int paddingNodeCountPerSide,
             bool isFixed);
 
-        /// Samples independent grid planes into a pre-sized distance array in grid order.
+        /// Samples independent SDF grid planes into a pre-sized distance array in sampling order.
         void launchSampleSignedDistances(
-            std::vector<SignedDistance>& signedDistances,
-            const GeometryInput& samplingGrid) const;
+            std::vector<Real>& signedDistances,
+            const GeometryInput& sdfGrid) const;
 
         /// Sets the centered sampling grid with an odd node count on each axis and returns its total size.
-        static std::size_t configureSamplingGrid(
+        static std::size_t configureSdfGrid(
             GeometryInput& input,
             const Vec3& minimumSamplingPosition,
             const Vec3& maximumSamplingPosition,
-            Real gridSpacing,
+            Real sdfGridSpacing,
             int paddingNodeCountPerSide);
 
         /// Evaluates the solid fraction used by Beta's mass integration over a band of 1.5 grid spacings.
-        static Real computeSmoothedSolidFraction(Real distanceInGridSpacings) noexcept;
+        static Real computeSmoothedSolidFraction(Real distanceInSdfGridSpacings) noexcept;
 
-        /// Integrates volume and inertia at unit density, then shifts the grid to the centroid.
-        static void integrateMassProperties(Vec3& centroidInSourceFrame, GeometryInput& input, Real inverseGridSpacing);
+        /// Integrates volume and inertia at unit density, then shifts the SDF grid to the centroid.
+        static void
+        integrateMassProperties(Vec3& centroidInSourceFrame, GeometryInput& input, Real inverseSdfGridSpacing);
 
         /// Shifts surface positions and assigns each triangle's area equally to its three nodes.
         /// A point-only surface uses the area of its enclosing sphere about the geometry origin.
         static std::vector<SurfaceNode> buildSurfaceNodes(
-            const std::vector<Vec3>& positions,
-            const std::vector<SurfaceTriangle>& triangles,
+            const std::vector<Vec3>& surfaceNodePositions,
+            const std::vector<SurfaceTriangle>& surfaceTriangles,
             const Vec3& centroidInSourceFrame);
 
-        Vec3 centroidOffset_{}; ///< Built geometry gridOriginInSourceFrame in the source frame [m].
+        Vec3 centroidOffset_{}; ///< Shift of the geometry origin from the source origin [m].
     };
 } // namespace fundem
 
@@ -127,15 +129,15 @@ namespace fundem::levelset
         class BoundingVolumeNode
         {
           public:
-            Vec3 minimum{};                     ///< Minimum corner of the descendant bounds.
-            Vec3 maximum{};                     ///< Maximum corner of the descendant bounds.
-            Vec3 areaCentroid{};                ///< Area-weighted center of the descendant triangles.
-            Vec3 areaNormal{};                  ///< Sum of triangle normals weighted by area.
-            Real farFieldDistanceThreshold{};  ///< Distance above which a branch uses its far-field approximation.
-            std::size_t orderedTriangleBegin{}; ///< First ordered triangle in this node.
-            std::size_t triangleCount{};        ///< Number of triangles in this node and its descendants.
-            std::size_t leftChildIndex{};       ///< Left child, or zero for a leaf.
-            std::size_t rightChildIndex{};      ///< Right child, or zero for a leaf.
+            Vec3 minimum_{};                     ///< Minimum corner of the descendant bounds.
+            Vec3 maximum_{};                     ///< Maximum corner of the descendant bounds.
+            Vec3 areaCentroid_{};                ///< Area-weighted center of the descendant triangles.
+            Vec3 areaNormal_{};                  ///< Sum of triangle normals weighted by area.
+            Real farFieldDistanceThreshold_{};  ///< Distance above which a branch uses its far-field approximation.
+            std::size_t orderedTriangleBegin_{}; ///< First ordered triangle in this node.
+            std::size_t triangleCount_{};        ///< Number of triangles in this node and its descendants.
+            std::size_t leftChildIndex_{};       ///< Left child, or zero for a leaf.
+            std::size_t rightChildIndex_{};      ///< Right child, or zero for a leaf.
         };
 
         /// Reads one OBJ face, allowing v, v/vt, v//vn and v/vt/vn vertex references.
@@ -155,29 +157,30 @@ namespace fundem::levelset
         void orientClosedSurfaceOutward();
 
         /// Returns the average of the triangle's three source vertices.
-        Vec3 computeTriangleCenter(std::size_t index) const noexcept;
+        Vec3 computeTriangleCenter(std::size_t triangleIndex) const noexcept;
 
         /// Partitions an ordered triangle range along its longest axis and returns the new BVH node index.
-        std::size_t buildTriangleHierarchyNode(std::size_t first, std::size_t end);
+        std::size_t buildTriangleHierarchyNode(std::size_t orderedTriangleBegin, std::size_t orderedTriangleEnd);
 
         /// Returns the squared lower distance bound from a point to this node's triangles.
-        static Real computeBoundingBoxDistanceSquared(const Vec3& point, const BoundingVolumeNode& node) noexcept;
+        static Real computeBoundingBoxDistanceSquared(const Vec3& queryPosition,
+                                                      const BoundingVolumeNode& hierarchyNode) noexcept;
 
         /// Searches the closer child first and prunes boxes beyond the best triangle distance.
         Real computeNearestTriangleDistanceSquared(
-            const Vec3& point,
-            std::size_t nodeIndex,
+            const Vec3& queryPosition,
+            std::size_t hierarchyNodeIndex,
             Real boxDistanceSquared,
             Real bestDistanceSquared) const noexcept;
 
         /// Sums the oriented solid angle, using Beta's area-normal approximation for distant clusters.
-        Real computeOrientedSolidAngle(const Vec3& point, std::size_t index) const noexcept;
+        Real computeOrientedSolidAngle(const Vec3& queryPosition, std::size_t hierarchyNodeIndex) const noexcept;
 
         /// Returns the source-frame bounding box of the indexed surface.
         void samplingBounds(Vec3& minimum, Vec3& maximum) const override;
 
         /// Computes unsigned distance to the nearest triangle and applies the winding sign.
-        Real evaluateSignedDistance(const Vec3& point) const override;
+        Real evaluateSignedDistance(const Vec3& queryPosition) const override;
 
         /// Copies native vertices and winding into the generated surface.
         void sampleSurface(std::vector<Vec3>& positions, std::vector<SurfaceTriangle>& triangles, Real) const override;
@@ -263,7 +266,7 @@ namespace fundem::levelset
         bool isFixedByDefault() const noexcept override;
 
         /// Generates six face grids with shared edge and corner nodes.
-        void sampleSurface(std::vector<Vec3>& positions, std::vector<SurfaceTriangle>& triangles, Real gridSpacing)
+        void sampleSurface(std::vector<Vec3>& positions, std::vector<SurfaceTriangle>& triangles, Real sdfGridSpacing)
             const override;
 
         Real targetSurfaceSpacing_{}; ///< Requested face spacing [m], or zero to follow the SDF grid.
@@ -364,7 +367,7 @@ namespace fundem::levelset
         Real evaluateSignedDistance(const Vec3& position) const override;
 
         /// Refines the original surface with shared edge midpoints.
-        void sampleSurface(std::vector<Vec3>& positions, std::vector<SurfaceTriangle>& triangles, Real gridSpacing)
+        void sampleSurface(std::vector<Vec3>& positions, std::vector<SurfaceTriangle>& triangles, Real sdfGridSpacing)
             const override;
 
       private:
@@ -520,7 +523,7 @@ namespace fundem::levelset
         Real evaluateSignedDistance(const Vec3& position) const override;
 
         /// Scales a welded unit icosphere to the source radius.
-        void sampleSurface(std::vector<Vec3>& positions, std::vector<SurfaceTriangle>& triangles, Real gridSpacing)
+        void sampleSurface(std::vector<Vec3>& positions, std::vector<SurfaceTriangle>& triangles, Real sdfGridSpacing)
             const override;
 
         Real radius_{0};                  ///< Radius in source sampling coordinates.
@@ -554,7 +557,7 @@ namespace fundem::levelset
         Real evaluateSignedDistance(const Vec3& position) const override;
 
         /// Subdivides and projects a welded mesh onto the analytic surface.
-        void sampleSurface(std::vector<Vec3>& positions, std::vector<SurfaceTriangle>& triangles, Real gridSpacing)
+        void sampleSurface(std::vector<Vec3>& positions, std::vector<SurfaceTriangle>& triangles, Real sdfGridSpacing)
             const override;
 
         Vec3 semiAxes_{};                 ///< Positive semi-axes in source sampling coordinates.
@@ -587,7 +590,7 @@ namespace fundem::levelset
         Real evaluateSignedDistance(const Vec3& position) const override;
 
         /// Samples the shell and the disk with a shared rim, including one vertex at each pole.
-        void sampleSurface(std::vector<Vec3>& positions, std::vector<SurfaceTriangle>& triangles, Real gridSpacing)
+        void sampleSurface(std::vector<Vec3>& positions, std::vector<SurfaceTriangle>& triangles, Real sdfGridSpacing)
             const override;
 
       private:
@@ -621,7 +624,7 @@ namespace fundem::levelset
         Real evaluateSignedDistance(const Vec3& position) const override;
 
         /// Samples both straight sections and both turns with a periodic, welded tube.
-        void sampleSurface(std::vector<Vec3>& positions, std::vector<SurfaceTriangle>& triangles, Real gridSpacing)
+        void sampleSurface(std::vector<Vec3>& positions, std::vector<SurfaceTriangle>& triangles, Real sdfGridSpacing)
             const override;
 
       private:
@@ -655,7 +658,7 @@ namespace fundem::levelset
         Real evaluateSignedDistance(const Vec3& position) const override;
 
         /// Samples the major and minor circles with shared periodic seams.
-        void sampleSurface(std::vector<Vec3>& positions, std::vector<SurfaceTriangle>& triangles, Real gridSpacing)
+        void sampleSurface(std::vector<Vec3>& positions, std::vector<SurfaceTriangle>& triangles, Real sdfGridSpacing)
             const override;
 
       private:
@@ -688,7 +691,7 @@ namespace fundem::levelset
         Real evaluateSignedDistance(const Vec3& position) const override;
 
         /// Samples the cylinder and both caps with shared equators and one vertex at each pole.
-        void sampleSurface(std::vector<Vec3>& positions, std::vector<SurfaceTriangle>& triangles, Real gridSpacing)
+        void sampleSurface(std::vector<Vec3>& positions, std::vector<SurfaceTriangle>& triangles, Real sdfGridSpacing)
             const override;
 
       private:

@@ -11,7 +11,7 @@ namespace fundem
     namespace detail
     {
         // Only the buffered candidate search expands the interval at grid faces.
-        inline constexpr Real k_gridFaceRoundoff = 4 * std::numeric_limits<Real>::epsilon();
+        inline constexpr Real k_sdfGridFaceRoundoff = 4 * std::numeric_limits<Real>::epsilon();
 
         /// Returns the world direction of the selected local axis for a validated orientation.
         FUNDEM_MATH_HD inline Vec3 computeLevelSetVerletAxisDirection(
@@ -27,6 +27,22 @@ namespace fundem
             return localAxis + (orientation.w * twiceCross + cross(imaginary, twiceCross)) / normSquared(orientation);
         }
     } // namespace detail
+
+    /// Merges displacement bounds for two disjoint groups of level-set particles [m].
+    /// Each pair bound excludes self pairs. A cross-group pair always uses distinct particles.
+    /// Use negative infinity for a group with no eligible master or slave.
+    FUNDEM_MATH_HD constexpr Real mergeLevelSetPairDisplacementBounds(
+        Real firstMaster,
+        Real firstSlave,
+        Real firstPair,
+        Real secondMaster,
+        Real secondSlave,
+        Real secondPair) noexcept
+    {
+        const Real withinGroupBound = detail::max(firstPair, secondPair);
+        const Real crossGroupBound = detail::max(firstMaster + secondSlave, secondMaster + firstSlave);
+        return detail::max(withinGroupBound, crossGroupBound);
+    }
 
     /// Bounds motion of an enclosed point since the reference pose [m].
     /// @param position Current world-space position [m].
@@ -58,7 +74,7 @@ namespace fundem
             coordinateScale = detail::max(
                 coordinateScale, detail::max(detail::abs(position[axis]), detail::abs(referencePosition[axis])));
         }
-        const Real transformRoundoff = detail::k_gridBoundsTransformRoundoff * coordinateScale;
+        const Real transformRoundoff = detail::k_levelSetTransformRoundoff * coordinateScale;
         // The pose rotations used by contact search accept quaternions within the rigid-body unit-norm tolerance.
         const Real orientationRoundoff = rotationDistance > 0 ? (32 * k_defaultTolerance) * boundingRadius : 0;
         return translationDistance + rotationDistance + transformRoundoff + orientationRoundoff;
@@ -93,87 +109,96 @@ namespace fundem
     }
 
     /// Tests a spherical query against the closed, expanded radial and axial intervals of an envelope.
-    /// @param queryPosition World-space center of the master bound or master surface node [m].
+    /// @param queryWorldPosition World-space center of the master bound or master surface node [m].
     /// @param slavePosition World-space center of the selected slave image [m].
     /// @param slaveOrientation Slave local-to-world orientation.
-    /// @param bounds Local radial minimum and maximum, followed by axial minimum and maximum [m].
+    /// @param envelopeBounds Local radial minimum and maximum, followed by axial minimum and maximum [m].
     /// @param envelopeAxis Validated axis of the envelope in the slave frame.
-    /// @param boundingRadius Maximum distance of envelope points from the local origin [m].
+    /// @param envelopeBoundingRadius Maximum distance of envelope points from the local origin [m].
     /// @param queryRadius Master bounding radius plus particle skin, or the surface-node skin [m].
     FUNDEM_MATH_HD inline bool overlapsLevelSetVerletEnvelope(
-        const Vec3& queryPosition,
+        const Vec3& queryWorldPosition,
         const Vec3& slavePosition,
         const Quaternion& slaveOrientation,
-        const FixedArray<Real, 4>& bounds,
+        const FixedArray<Real, 4>& envelopeBounds,
         LevelSetVerletEnvelopeAxis envelopeAxis,
-        Real boundingRadius,
+        Real envelopeBoundingRadius,
         Real queryRadius) noexcept
     {
-        const Vec3 localPosition = inverseRotateUnit(slaveOrientation, queryPosition - slavePosition);
-        return detail::overlapsLocalLevelSetEnvelope(
-            localPosition, queryPosition, slavePosition, bounds, envelopeAxis, boundingRadius, queryRadius);
+        const Vec3 queryLocalPosition = inverseRotateUnit(slaveOrientation, queryWorldPosition - slavePosition);
+        return detail::overlapsLocalLevelSetEnvelope(queryLocalPosition,
+                                                     queryWorldPosition,
+                                                     slavePosition,
+                                                     envelopeBounds,
+                                                     envelopeAxis,
+                                                     envelopeBoundingRadius,
+                                                     queryRadius);
     }
 
-    /// Locates the inclusive grid cells reached by a closed, buffered surface-node query.
-    /// @param[out] lowerCell First cell along each axis on an overlap.
-    /// @param[out] upperCell Last cell along each axis on an overlap.
-    /// @param nodeWorldPosition World-space master surface node at rebuild [m].
+    /// Locates the inclusive SDF cells reached by a closed, buffered surface-node query.
+    /// @param[out] minimumSdfCellCoordinates First SDF cell along each axis on an overlap.
+    /// @param[out] maximumSdfCellCoordinates Last SDF cell along each axis on an overlap.
+    /// @param surfaceNodeWorldPosition World-space master surface node at rebuild [m].
     /// @param slavePosition World-space center of the selected slave image [m].
     /// @param slaveOrientation Slave local-to-world orientation.
-    /// @param gridOrigin First slave grid node in the local frame [m].
-    /// @param gridNodeCountsPerAxis Number of grid nodes along each axis.
-    /// @param gridSpacing Distance between adjacent grid nodes [m].
-    /// @param inverseGridSpacing Reciprocal of grid spacing [1/m].
-    /// @param skin Node neighbor buffer [m].
+    /// @param sdfGridOrigin First slave SDF grid node in the local frame [m].
+    /// @param sdfGridNodeCountsPerAxis Number of SDF grid nodes along each axis.
+    /// @param sdfGridSpacing Distance between adjacent SDF grid nodes [m].
+    /// @param inverseSdfGridSpacing Reciprocal of grid spacing [1/m].
+    /// @param surfaceNodeVerletSkin Node neighbor buffer [m].
     /// @return True if the expanded query intersects the grid. Outputs remain unchanged on a miss.
-    FUNDEM_MATH_HD inline bool computeLevelSetParticleContactCellBounds(
-        FixedArray<int, 3>& lowerCell,
-        FixedArray<int, 3>& upperCell,
-        const Vec3& nodeWorldPosition,
+    FUNDEM_MATH_HD inline bool computeBufferedSdfCellBounds(
+        FixedArray<int, 3>& minimumSdfCellCoordinates,
+        FixedArray<int, 3>& maximumSdfCellCoordinates,
+        const Vec3& surfaceNodeWorldPosition,
         const Vec3& slavePosition,
         const Quaternion& slaveOrientation,
-        const Vec3& gridOrigin,
-        const FixedArray<int, 3>& gridNodeCountsPerAxis,
-        Real gridSpacing,
-        Real inverseGridSpacing,
-        Real skin) noexcept
+        const Vec3& sdfGridOrigin,
+        const FixedArray<int, 3>& sdfGridNodeCountsPerAxis,
+        Real sdfGridSpacing,
+        Real inverseSdfGridSpacing,
+        Real surfaceNodeVerletSkin) noexcept
     {
-        const Vec3 nodeLocalPosition = inverseRotateUnit(slaveOrientation, nodeWorldPosition - slavePosition);
+        const Vec3 surfaceNodeInSlaveFrame =
+            inverseRotateUnit(slaveOrientation, surfaceNodeWorldPosition - slavePosition);
         const Real transformRoundoff =
-            detail::k_gridBoundsTransformRoundoff * detail::abs(nodeWorldPosition.x)
-            + detail::k_gridBoundsTransformRoundoff * detail::abs(nodeWorldPosition.y)
-            + detail::k_gridBoundsTransformRoundoff * detail::abs(nodeWorldPosition.z)
-            + detail::k_gridBoundsTransformRoundoff * detail::abs(slavePosition.x)
-            + detail::k_gridBoundsTransformRoundoff * detail::abs(slavePosition.y)
-            + detail::k_gridBoundsTransformRoundoff * detail::abs(slavePosition.z);
+            detail::k_levelSetTransformRoundoff * detail::abs(surfaceNodeWorldPosition.x)
+            + detail::k_levelSetTransformRoundoff * detail::abs(surfaceNodeWorldPosition.y)
+            + detail::k_levelSetTransformRoundoff * detail::abs(surfaceNodeWorldPosition.z)
+            + detail::k_levelSetTransformRoundoff * detail::abs(slavePosition.x)
+            + detail::k_levelSetTransformRoundoff * detail::abs(slavePosition.y)
+            + detail::k_levelSetTransformRoundoff * detail::abs(slavePosition.z);
 
-        FixedArray<int, 3> clippedLowerCell{};
-        FixedArray<int, 3> clippedUpperCell{};
+        FixedArray<int, 3> clippedMinimumSdfCell{};
+        FixedArray<int, 3> clippedMaximumSdfCell{};
         for (int axis = 0; axis < 3; ++axis)
         {
-            const int lastCell = gridNodeCountsPerAxis[axis] - 2;
-            const Real lastNode = detail::fma(static_cast<Real>(lastCell + 1), gridSpacing, gridOrigin[axis]);
-            const Real faceRoundoff = detail::k_gridFaceRoundoff *
-                detail::max(detail::abs(gridOrigin[axis]), detail::abs(lastNode));
-            const Real reach = skin + transformRoundoff + faceRoundoff;
-            const Real queryLower = nodeLocalPosition[axis] - reach;
-            const Real queryUpper = nodeLocalPosition[axis] + reach;
-            if (queryUpper < gridOrigin[axis] || queryLower > lastNode)
+            const int lastSdfCellIndex = sdfGridNodeCountsPerAxis[axis] - 2;
+            const Real lastSdfNodeCoordinate =
+                detail::fma(static_cast<Real>(lastSdfCellIndex + 1), sdfGridSpacing, sdfGridOrigin[axis]);
+            const Real sdfFaceRoundoff = detail::k_sdfGridFaceRoundoff *
+                detail::max(detail::abs(sdfGridOrigin[axis]), detail::abs(lastSdfNodeCoordinate));
+            const Real expandedNodeSearchRadius = surfaceNodeVerletSkin + transformRoundoff + sdfFaceRoundoff;
+            const Real minimumQueryCoordinate = surfaceNodeInSlaveFrame[axis] - expandedNodeSearchRadius;
+            const Real maximumQueryCoordinate = surfaceNodeInSlaveFrame[axis] + expandedNodeSearchRadius;
+            if (maximumQueryCoordinate < sdfGridOrigin[axis] || minimumQueryCoordinate > lastSdfNodeCoordinate)
             {
                 return false;
             }
 
             // Expand normalized endpoints too, so a face touched by the closed box retains the adjoining cells.
-            const Real indexRoundoff = detail::k_gridFaceRoundoff * (lastCell + 1);
-            const Real lowerGridPosition = (queryLower - gridOrigin[axis]) * inverseGridSpacing - indexRoundoff;
-            const Real upperGridPosition = (queryUpper - gridOrigin[axis]) * inverseGridSpacing + indexRoundoff;
-            clippedLowerCell[axis] = lowerGridPosition < lastCell
-                ? static_cast<int>(detail::max(0, lowerGridPosition)) : lastCell;
-            clippedUpperCell[axis] = upperGridPosition < lastCell
-                ? static_cast<int>(detail::max(0, upperGridPosition)) : lastCell;
+            const Real sdfIndexRoundoff = detail::k_sdfGridFaceRoundoff * (lastSdfCellIndex + 1);
+            const Real minimumSdfGridCoordinate =
+                (minimumQueryCoordinate - sdfGridOrigin[axis]) * inverseSdfGridSpacing - sdfIndexRoundoff;
+            const Real maximumSdfGridCoordinate =
+                (maximumQueryCoordinate - sdfGridOrigin[axis]) * inverseSdfGridSpacing + sdfIndexRoundoff;
+            clippedMinimumSdfCell[axis] = minimumSdfGridCoordinate < lastSdfCellIndex
+                ? static_cast<int>(detail::max(0, minimumSdfGridCoordinate)) : lastSdfCellIndex;
+            clippedMaximumSdfCell[axis] = maximumSdfGridCoordinate < lastSdfCellIndex
+                ? static_cast<int>(detail::max(0, maximumSdfGridCoordinate)) : lastSdfCellIndex;
         }
-        lowerCell = clippedLowerCell;
-        upperCell = clippedUpperCell;
+        minimumSdfCellCoordinates = clippedMinimumSdfCell;
+        maximumSdfCellCoordinates = clippedMaximumSdfCell;
         return true;
     }
 

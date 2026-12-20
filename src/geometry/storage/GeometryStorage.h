@@ -4,7 +4,6 @@
 #include "data/HostDeviceStorage.h"
 #include "geometry/types/GeometryInput.h"
 #include "geometry/types/LevelSetGeometry.h"
-#include "geometry/types/SignedDistance.h"
 #include "geometry/types/SurfaceNode.h"
 #include "geometry/types/SurfaceTriangle.h"
 
@@ -25,14 +24,15 @@ namespace fundem
         class DeviceView
         {
         public:
-            HostDeviceStorage<LevelSetGeometry>::ConstDeviceView geometries;
-            HostDeviceStorage<SignedDistance>::ConstDeviceView signedDistances;
-            HostDeviceStorage<SurfaceNode>::ConstDeviceView surfaceNodes;
-            HostDeviceStorage<SurfaceTriangle>::ConstDeviceView surfaceTriangles;
+            HostDeviceStorage<LevelSetGeometry>::ConstDeviceView geometries_;
+            HostDeviceStorage<Real>::ConstDeviceView signedDistances_;
+            HostDeviceStorage<SurfaceNode>::ConstDeviceView surfaceNodes_;
+            HostDeviceStorage<SurfaceTriangle>::ConstDeviceView surfaceTriangles_;
+            const unsigned char* sdfCellContactFlags_{}; ///< Indexed by the lower corner of each SDF cell.
         };
 
         // CUDA stream operations
-        /// Uploads all four tables on the supplied stream and waits for the transfers to complete.
+        /// Uploads the geometry and candidate tables on the supplied stream and waits for the transfers to complete.
         /// @param stream Stream on the GPU that owns the device tables.
         void upload(cudaStream_t stream);
 #endif
@@ -40,22 +40,25 @@ namespace fundem
         // Host geometry
         /// Borrows a shape record until the next insertion. An invalid index throws std::out_of_range.
         const LevelSetGeometry& geometry(std::size_t geometryIndex) const;
-        /// Borrows a shape sample by its local grid index until the next insertion.
+        /// Borrows a shape sample by its local SDF grid index until the next insertion.
         /// @throws std::out_of_range if the geometry or sample index is missing.
-        const SignedDistance& signedDistance(std::size_t geometryIndex, std::size_t localIndex) const;
+        const Real& signedDistance(std::size_t geometryIndex, std::size_t localSdfGridNodeIndex) const;
         /// Borrows a shape node by its local surface index until the next insertion.
         /// @throws std::out_of_range if the geometry or node index is missing.
-        const SurfaceNode& surfaceNode(std::size_t geometryIndex, std::size_t localIndex) const;
+        const SurfaceNode& surfaceNode(std::size_t geometryIndex, std::size_t localSurfaceNodeIndex) const;
         /// Borrows a shape triangle by its local surface index until the next insertion.
         /// @throws std::out_of_range if the geometry or triangle index is missing.
-        const SurfaceTriangle& surfaceTriangle(std::size_t geometryIndex, std::size_t localIndex) const;
+        const SurfaceTriangle& surfaceTriangle(std::size_t geometryIndex, std::size_t localSurfaceTriangleIndex) const;
 
         /// Borrows the contiguous host samples for one geometry until the next insertion.
-        /// Use local indices from findLevelSetCell to read the eight interpolation corners.
-        const SignedDistance* signedDistanceData(std::size_t geometryIndex) const;
+        /// Use local indices from findSdfInterpolationCell to read the eight interpolation corners.
+        const Real* signedDistanceData(std::size_t geometryIndex) const;
+
+        /// Borrows the candidate flags at the same local offsets as the signed-distance samples.
+        const unsigned char* sdfCellContactFlagData(std::size_t geometryIndex) const;
 
         /// Appends one shape, deriving its bounding radius and three packed array offsets.
-        /// @param input Host grid parameters, mass properties and local grid and surface data.
+        /// @param input Shape mass properties, SDF grid and surface data.
         /// @return Stable geometry index used by level-set particles.
         /// @throws std::invalid_argument for invalid metadata, data or connectivity.
         /// @throws std::length_error if any packed table or grid exceeds the supported int count.
@@ -80,14 +83,15 @@ namespace fundem
         std::size_t surfaceTriangleCount(std::size_t geometryIndex) const;
 
 #if FUNDEMGAMMA_HAS_CUDA
-        /// Returns the four field views after a successful upload of the current geometry collection.
+        /// Returns read-only geometry and cell flags after a successful upload.
         DeviceView device() const;
 #endif
 
     private:
         HostDeviceStorage<LevelSetGeometry> geometries_;     ///< Metadata indexed by level-set particles.
-        HostDeviceStorage<SignedDistance> signedDistances_;  ///< Grid samples packed in shape order.
+        HostDeviceStorage<Real> signedDistances_;  ///< SDF samples packed in shape order [m].
         HostDeviceStorage<SurfaceNode> surfaceNodes_;        ///< Sampling points in each shape's local frame.
         HostDeviceStorage<SurfaceTriangle> surfaceTriangles_; ///< Connectivity local to each shape.
+        HostDeviceStorage<unsigned char> sdfCellContactFlags_; ///< One for candidate cells, zero for unused rows.
     };
 } // namespace fundem

@@ -24,7 +24,7 @@ namespace fundem
         }
 
         /// Sets the linear index of the cell containing this particle within its grid level.
-        void setCellHash(std::int64_t cellHash) noexcept;
+        void setCellHash(std::int64_t spatialCellHash) noexcept;
         /// Sets the original particle storage row before sorting by cell hash.
         void setParticleIndex(int particleIndex) noexcept;
 

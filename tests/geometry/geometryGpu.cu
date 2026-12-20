@@ -1,7 +1,6 @@
 /// @file geometryGpu.cu
 #include "../CudaTestStream.h"
 #include "geometry/types/LevelSetGeometry.h"
-#include "geometry/types/SignedDistance.h"
 #include "geometry/types/SurfaceNode.h"
 #include "geometry/types/SurfaceTriangle.h"
 
@@ -17,7 +16,7 @@ namespace
 
     __global__ void checkGeometryRecordsKernel(
         LevelSetGeometry geometry,
-        cuda::std::array<SignedDistance, 25> samples,
+        cuda::std::array<Real, 25> samples,
         cuda::std::array<SurfaceNode, 5> nodes,
         cuda::std::array<SurfaceTriangle, 4> triangles,
         int* testPassed)
@@ -34,14 +33,14 @@ namespace
             return;
         }
         const SurfaceNode& firstVertex = nodes[geometry.surfaceNodeOffset() + localIndices[0]];
-        const bool gridMatches = geometry.gridOrigin() == Vec3{2, -3, 1} && geometry.inverseGridSpacing() == 4 &&
+        const bool sdfGridMatches = geometry.gridOrigin() == Vec3{2, -3, 1} && geometry.inverseGridSpacing() == 4 &&
             geometry.gridNodeCountsPerAxis()[0] == 2 && geometry.gridNodeCountsPerAxis()[1] == 4 &&
             geometry.gridNodeCountsPerAxis()[2] == 3;
         const bool shapeMatches = geometry.boundingRadius() == 5 && geometry.volume() == 12 &&
             geometry.unitDensityInertiaTensor() == Mat3::diagonal({2, 3, 4});
-        const bool distancesMatch = samples[geometry.signedDistanceOffset()].value() == -0.75 &&
-            samples[geometry.signedDistanceOffset() + 23].value() == 1.25;
-        *testPassed = gridMatches && shapeMatches && distancesMatch &&
+        const bool distancesMatch = samples[geometry.signedDistanceOffset()] == -0.75 &&
+            samples[geometry.signedDistanceOffset() + 23] == 1.25;
+        *testPassed = sdfGridMatches && shapeMatches && distancesMatch &&
             firstVertex.localPosition() == Vec3{0, 3, 4} && firstVertex.area() == 0.5;
     }
 
@@ -61,7 +60,7 @@ int main()
     const test::CudaTestStream testStream;
     const cudaStream_t stream = testStream.get();
     LevelSetGeometry geometry;
-    cuda::std::array<SignedDistance, 25> samples{};
+    cuda::std::array<Real, 25> samples{};
     cuda::std::array<SurfaceNode, 5> nodes{};
     cuda::std::array<SurfaceTriangle, 4> triangles{};
     geometry.setUnitDensityInertiaTensor(Mat3::diagonal({2, 3, 4}));
@@ -71,8 +70,8 @@ int main()
     geometry.setSignedDistanceOffset(1);
     geometry.setSurfaceNodeOffset(2);
     geometry.setSurfaceTriangleOffset(3);
-    samples[1].setValue(-0.75);
-    samples[24].setValue(1.25);
+    samples[1] = -0.75;
+    samples[24] = 1.25;
     triangles[3].setNodeIndices({2, 0, 1});
     nodes[4].setLocalPosition({0, 3, 4});
     nodes[4].setArea(0.5);

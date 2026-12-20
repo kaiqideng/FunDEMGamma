@@ -18,7 +18,7 @@ namespace
     __global__ void scaleRadiiKernel(SphereStorage::FieldView<RadiusField> spheres, fundem::Real radiusScale)
     {
         const std::size_t sphereIndex = blockIdx.x * blockDim.x + threadIdx.x;
-        if (sphereIndex < spheres.size)
+        if (sphereIndex < spheres.size_)
         {
             spheres.get<RadiusField>(sphereIndex) *= radiusScale;
         }

@@ -16,9 +16,9 @@ namespace fundem::validation
     class PfcDropBall
     {
     public:
-        std::string id;
-        Vec3 position;
-        Real restitution{0};
+        std::string id_;
+        Vec3 position_;
+        Real restitution_{0};
     };
 
     /// Builds the common fixed plane and assigns the case's sphere and wall materials.

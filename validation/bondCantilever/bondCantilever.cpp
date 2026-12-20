@@ -112,7 +112,7 @@ namespace
         /// @param csvPath Destination for the displacement and force time series.
         void writeTipDisplacementCsv(const std::filesystem::path& csvPath) const
         {
-            if (tipSamples_.size() != k_tipSampleCount || tipSamples_.back().step != k_stepCount)
+            if (tipSamples_.size() != k_tipSampleCount || tipSamples_.back().step_ != k_stepCount)
             {
                 throw std::runtime_error("The cantilever did not record the full tip displacement series.");
             }
@@ -121,14 +121,14 @@ namespace
             csv << "step,time_s,tip_displacement_z_m,applied_tip_force_z_N,beam_reference_z_m\n"
                 << std::setprecision(std::numeric_limits<Real>::max_digits10);
 
-            const Real initialTipZ = tipSamples_.front().positionZ;
+            const Real initialTipZ = tipSamples_.front().positionZ_;
             Real maximumTipDisplacement = 0;
             for (const auto& sample : tipSamples_)
             {
-                const Real tipDisplacement = sample.positionZ - initialTipZ;
-                const Real tipForce = tipForceAtStep(sample.step);
+                const Real tipDisplacement = sample.positionZ_ - initialTipZ;
+                const Real tipForce = tipForceAtStep(sample.step_);
                 maximumTipDisplacement = std::max(maximumTipDisplacement, tipDisplacement);
-                csv << sample.step << ',' << sample.time << ',' << tipDisplacement << ',' << tipForce << ','
+                csv << sample.step_ << ',' << sample.time_ << ',' << tipDisplacement << ',' << tipForce << ','
                     << k_tipCompliance * tipForce << '\n';
             }
             csv.close();
@@ -137,7 +137,7 @@ namespace
                 throw std::runtime_error("Cannot write tip displacement CSV: " + csvPath.string());
             }
 
-            const Real finalTipDisplacement = tipSamples_.back().positionZ - initialTipZ;
+            const Real finalTipDisplacement = tipSamples_.back().positionZ_ - initialTipZ;
             const Real referenceTipDisplacement = k_tipCompliance * k_maximumTipForce;
             std::cout << std::setprecision(10)
                       << "Tip displacement samples: " << tipSamples_.size() << '\n'
@@ -154,9 +154,9 @@ namespace
         /// A scheduled observation of the free-end position.
         struct TipSample
         {
-            std::size_t step; ///< Global DEM step.
-            Real time; ///< DEM time [s].
-            Real positionZ; ///< World Z coordinate of the last sphere [m].
+            std::size_t step_; ///< Global DEM step.
+            Real time_; ///< DEM time [s].
+            Real positionZ_; ///< World Z coordinate of the last sphere [m].
         };
 
         /// Adds the ramped vertical load and damps each particle's resultant force and torque.
@@ -170,24 +170,24 @@ namespace
         {
             if (evaluationStep % k_tipSampleIntervalSteps == 0)
             {
-                const auto tipZ = sphereStates[k_tipParticleIndex].position.z;
-                if (sphereStates[0].position != Vec3::zero() || !isFinite(tipZ))
+                const auto tipZ = sphereStates[k_tipParticleIndex].position_.z;
+                if (sphereStates[0].position_ != Vec3::zero() || !isFinite(tipZ))
                 {
                     throw std::runtime_error("Invalid tip position or displaced clamp at step " +
                                              std::to_string(evaluationStep));
                 }
                 tipSamples_.push_back({evaluationStep, time(), tipZ});
             }
-            sphereStates[k_tipParticleIndex].force.z += tipForceAtStep(evaluationStep);
-            for (std::size_t particleIndex = 1; particleIndex < sphereStates.size; ++particleIndex)
+            sphereStates[k_tipParticleIndex].force_.z += tipForceAtStep(evaluationStep);
+            for (std::size_t particleIndex = 1; particleIndex < sphereStates.size_; ++particleIndex)
             {
                 const auto sphere = sphereStates[particleIndex];
                 const Vec3 dampingForce =
-                    k_globalDampingCoefficient * norm(sphere.force) * normalizedOrZero(sphere.velocity);
+                    k_globalDampingCoefficient * norm(sphere.force_) * normalizedOrZero(sphere.velocity_);
                 const Vec3 dampingTorque =
-                    k_globalDampingCoefficient * norm(sphere.torque) * normalizedOrZero(sphere.angularVelocity);
-                sphere.force -= dampingForce;
-                sphere.torque -= dampingTorque;
+                    k_globalDampingCoefficient * norm(sphere.torque_) * normalizedOrZero(sphere.angularVelocity_);
+                sphere.force_ -= dampingForce;
+                sphere.torque_ -= dampingTorque;
             }
         }
 

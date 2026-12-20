@@ -20,7 +20,7 @@ namespace fundem
     {
         DEMParticleMotionHost<LevelSetParticle> levelSetParticleMotion;
         levelSetParticleMotion.particles_ = &levelSetParticles_;
-        levelSetParticleMotion.size = levelSetParticles_.size();
+        levelSetParticleMotion.size_ = levelSetParticles_.size();
         applyPrescribedMotionHybrid(
             spheres_.device<
                 PointMass::PositionField, RigidBody::OrientationField,
@@ -28,25 +28,50 @@ namespace fundem
             levelSetParticleMotion, stepIndex_, stream);
 
         const Vec3 domainLength = maximumBoundary_ - minimumBoundary_;
-        if (hasPeriodicAxes(periodicAxes_))
+        // Mixed neighbor checks require this step's prescribed level-set positions on the device.
+        if (hasEligibleSphereLevelSetPairs_ || sphereLevelSetInteractions_.bonds().size() != 0)
         {
-            if (sphereSphereVerletSkin_ == 0)
-            {
-                launchUpdateParticleGridCellMapping(sphereSpatialGrid_, spheres_, domainLength, periodicAxes_, stream);
-            }
+            levelSetParticles_.upload<PointMass::PositionField, RigidBody::OrientationField,
+                                      PointMass::VelocityField, RigidBody::AngularVelocityField>(stream);
+        }
+        launchCheckContactVerletNeighbors(
+            sphereSphereVerletNeighbors_, sphereLevelSetVerletNeighbors_, levelSetLevelSetInteractions_,
+            spheres_, levelSetParticles_, geometries_,
+            hasEligibleSphereSpherePairs_ ? sphereSphereVerletSkin_ : 0,
+            hasEligibleSphereLevelSetPairs_ ? sphereLevelSetVerletSkin_ : 0,
+            0, 0, stream);
+        if (hasEligibleLevelSetLevelSetPairs_ && levelSetParticleVerletSkin_ > 0)
+        {
+            launchCheckLevelSetParticleVerletNeighbors(
+                levelSetLevelSetInteractions_, levelSetParticles_, geometries_,
+                levelSetParticleVerletSkin_, surfaceNodeVerletSkin_);
+        }
+
+        // The two queries share this mapping. Rebuilding the node list alone only needs the particle pairs.
+        const bool sphereLevelSetSearchNeedsSpatialGrid = hasEligibleSphereLevelSetPairs_ &&
+            (sphereLevelSetVerletSkin_ == 0 || !sphereLevelSetVerletNeighbors_.hasValidNeighbors());
+        const bool levelSetLevelSetSearchNeedsSpatialGrid = hasEligibleLevelSetLevelSetPairs_ &&
+            (levelSetParticleVerletSkin_ == 0 || !levelSetLevelSetInteractions_.hasValidParticleNeighborCache());
+        const bool sphereSphereSearchNeedsSpatialGrid = hasEligibleSphereSpherePairs_ &&
+            (sphereSphereVerletSkin_ == 0 || !sphereSphereVerletNeighbors_.hasValidNeighbors());
+        if (sphereSphereSearchNeedsSpatialGrid)
+        {
             launchUpdateParticleGridCellMapping(
-                levelSetParticleSpatialGrid_, levelSetParticles_, domainLength, periodicAxes_);
+                sphereSpatialGrid_, spheres_, domainLength, periodicAxes_, stream);
         }
-        else
+        if (sphereLevelSetSearchNeedsSpatialGrid || levelSetLevelSetSearchNeedsSpatialGrid)
         {
-            if (sphereSphereVerletSkin_ == 0)
+            if (hasPeriodicAxes(periodicAxes_))
             {
-                launchUpdateParticleGridCellMapping(sphereSpatialGrid_, spheres_, stream);
+                launchUpdateParticleGridCellMapping(
+                    levelSetParticleSpatialGrid_, levelSetParticles_, domainLength, periodicAxes_);
             }
-            launchUpdateParticleGridCellMapping(levelSetParticleSpatialGrid_, levelSetParticles_);
+            else
+            {
+                launchUpdateParticleGridCellMapping(levelSetParticleSpatialGrid_, levelSetParticles_);
+            }
         }
-        // Only the mixed search needs the LevelSetParticle grid on the device.
-        if (spheres_.size() != 0 && levelSetParticles_.size() != 0)
+        if (sphereLevelSetSearchNeedsSpatialGrid)
         {
             levelSetParticleSpatialGrid_.upload(stream);
         }
@@ -55,85 +80,81 @@ namespace fundem
 
     void DEMSolver::updateParticleLoadsHybrid(Real historyTimeStep, cudaStream_t stream)
     {
-        const bool hasSphereLevelSetPairs = spheres_.size() != 0 && levelSetParticles_.size() != 0;
-        sphereSphereInteractions_.captureContactHistory(stream);
-        if (hasSphereLevelSetPairs)
+        const Vec3 domainLength = maximumBoundary_ - minimumBoundary_;
+        if (hasEligibleSphereSpherePairs_)
+        {
+            sphereSphereInteractions_.captureContactHistory(stream);
+        }
+        if (hasEligibleSphereLevelSetPairs_)
         {
             sphereLevelSetInteractions_.captureContactHistory(stream);
         }
-        levelSetLevelSetInteractions_.captureContactHistory();
+        if (hasEligibleLevelSetLevelSetPairs_)
+        {
+            levelSetLevelSetInteractions_.captureContactHistory();
+        }
 
-        const bool usesPeriodicBoundary = hasPeriodicAxes(periodicAxes_);
-        const Vec3 domainLength = maximumBoundary_ - minimumBoundary_;
-        const int sphereSphereContactCount = launchSearchSphereSphereContacts(
-            sphereSphereInteractions_, sphereSphereVerletNeighbors_, sphereSpatialGrid_, spheres_,
-            domainLength, periodicAxes_, sphereSphereVerletSkin_, stream);
+        constexpr bool k_assembleForcesImmediately = true;
+        int sphereSphereContactCount = 0;
+        if (hasEligibleSphereSpherePairs_)
+        {
+            sphereSphereContactCount = launchSearchSphereSphereContacts(
+                sphereSphereInteractions_, sphereSphereVerletNeighbors_, spheres_, sphereSpatialGrid_,
+                domainLength, periodicAxes_, sphereSphereVerletSkin_, k_assembleForcesImmediately, stream);
+        }
         launchClearParticleLoads(spheres_, stream);
-        if (usesPeriodicBoundary)
+        if (sphereSphereContactCount != 0 || sphereSphereInteractions_.bonds().size() != 0)
         {
             launchAssembleInteractionForces(
                 spheres_, sphereSphereInteractions_, particleMaterials_, linearContactMaterials_, bondMaterials_,
                 minimumBoundary_, domainLength, periodicAxes_, sphereSphereContactCount, historyTimeStep, stream);
         }
-        else
-        {
-            launchAssembleInteractionForces(
-                spheres_, sphereSphereInteractions_,
-                particleMaterials_, linearContactMaterials_, bondMaterials_,
-                sphereSphereContactCount, historyTimeStep, stream);
-        }
 
-        if (hasSphereLevelSetPairs)
+        int sphereLevelSetContactCount = 0;
+        if (hasEligibleSphereLevelSetPairs_)
         {
-            levelSetParticles_.upload<PointMass::PositionField, RigidBody::OrientationField,
-                                      PointMass::VelocityField, RigidBody::AngularVelocityField>(stream);
-            const int sphereLevelSetContactCount = usesPeriodicBoundary
-                ? launchSearchSphereLevelSetContacts(
-                    sphereLevelSetInteractions_, spheres_, levelSetParticles_, geometries_, levelSetParticleSpatialGrid_,
-                    domainLength, periodicAxes_, stream)
-                : launchSearchSphereLevelSetContacts(
-                    sphereLevelSetInteractions_, spheres_, levelSetParticles_, geometries_,
-                    levelSetParticleSpatialGrid_, stream);
+            sphereLevelSetContactCount = launchSearchSphereLevelSetContacts(
+                sphereLevelSetInteractions_, sphereLevelSetVerletNeighbors_, spheres_, levelSetParticles_,
+                geometries_, levelSetParticleSpatialGrid_, domainLength, periodicAxes_,
+                sphereLevelSetVerletSkin_, k_assembleForcesImmediately, stream);
+        }
+        const bool hasMixedLoads = sphereLevelSetContactCount != 0 || sphereLevelSetInteractions_.bonds().size() != 0;
+        if (hasMixedLoads)
+        {
             launchClearParticleLoads(levelSetParticles_, stream);
-            if (usesPeriodicBoundary)
-            {
-                launchAssembleInteractionForces(
-                    spheres_, levelSetParticles_, sphereLevelSetInteractions_, particleMaterials_, linearContactMaterials_,
-                    bondMaterials_, minimumBoundary_, domainLength, periodicAxes_, sphereLevelSetContactCount,
-                    historyTimeStep, stream);
-            }
-            else
-            {
-                launchAssembleInteractionForces(
-                    spheres_, levelSetParticles_, sphereLevelSetInteractions_,
-                    particleMaterials_, linearContactMaterials_, bondMaterials_,
-                    sphereLevelSetContactCount, historyTimeStep, stream);
-            }
+            launchAssembleInteractionForces(
+                spheres_, levelSetParticles_, sphereLevelSetInteractions_, particleMaterials_,
+                linearContactMaterials_, bondMaterials_,
+                minimumBoundary_, domainLength, periodicAxes_, sphereLevelSetContactCount, historyTimeStep, stream);
+        }
+        throwOnCudaError(cudaGetLastError());
+
+        // The host search reads poses only. Let device loads finish before accumulating the host contribution.
+        int levelSetLevelSetContactCount = 0;
+        if (hasEligibleLevelSetLevelSetPairs_)
+        {
+            levelSetLevelSetContactCount = launchSearchLevelSetLevelSetContacts(
+                levelSetLevelSetInteractions_, levelSetParticles_, geometries_, levelSetParticleSpatialGrid_,
+                domainLength, periodicAxes_, levelSetParticleVerletSkin_, surfaceNodeVerletSkin_);
+        }
+        if (hasMixedLoads)
+        {
             levelSetParticles_.download<PointMass::ForceField, RigidBody::TorqueField>(stream);
         }
         else
         {
             launchClearParticleLoads(levelSetParticles_);
         }
-
-        launchSearchLevelSetParticleContactsCpu(domainLength);
-        if (usesPeriodicBoundary)
+        if (levelSetLevelSetContactCount != 0 || levelSetLevelSetInteractions_.bonds().size() != 0)
         {
             launchAssembleInteractionForces(
                 levelSetParticles_, levelSetLevelSetInteractions_, levelSetContactMaterials_, bondMaterials_,
                 minimumBoundary_, domainLength, periodicAxes_, historyTimeStep);
         }
-        else
-        {
-            launchAssembleInteractionForces(
-                levelSetParticles_, levelSetLevelSetInteractions_,
-                levelSetContactMaterials_, bondMaterials_, historyTimeStep);
-        }
-        throwOnCudaError(cudaGetLastError());
 
         DEMParticleStatesHost<LevelSetParticle> hostLevelSetStates;
         hostLevelSetStates.particles_ = &levelSetParticles_;
-        hostLevelSetStates.size = levelSetParticles_.size();
+        hostLevelSetStates.size_ = levelSetParticles_.size();
         const DEMParticleStatesDevice<SphereStorage> deviceSphereStates{
             std::as_const(spheres_).device<
                 PointMass::PositionField, RigidBody::OrientationField,

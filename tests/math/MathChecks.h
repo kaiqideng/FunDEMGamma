@@ -22,7 +22,7 @@ namespace fundem::test
     private:
         Real infinity_{std::numeric_limits<Real>::infinity()};
         Real nan_{std::numeric_limits<Real>::quiet_NaN()};
-        int gridCounts_[3]{3, 4, 2};
+        int gridDimensions_[3]{3, 4, 2};
         int maximumIndex_{std::numeric_limits<int>::max()};
     };
 
@@ -55,33 +55,33 @@ namespace fundem::test
         static_assert((Quaternion::identity() + k_quaternionIncrement) - k_quaternionIncrement == Quaternion::identity());
 
         static_assert(unorderedPairIndex(0, 0) == 0 && unorderedPairIndex(1, 1) == 2);
-        constexpr int k_unitGrid[3]{1, 1, 1};
-        static_assert(linearGridIndex(k_unitGrid, 0, 0, 0) == 0);
-        FUNDEM_CHECK(linearGridIndex(gridCounts_, 2, 0, 0) == 2);
-        FUNDEM_CHECK(linearGridIndex(gridCounts_, 0, 1, 0) == 3);
-        FUNDEM_CHECK(linearGridIndex(gridCounts_, 0, 0, 1) == 12);
-        FUNDEM_CHECK(linearGridIndex(gridCounts_, 2, 3, 1) == 23);
-        FUNDEM_CHECK(linearGridIndex(gridCounts_, -1, 0, 0) == -1);
-        FUNDEM_CHECK(linearGridIndex(gridCounts_, 3, 0, 0) == -1);
-        FUNDEM_CHECK(linearGridIndex(gridCounts_, 0, 4, 0) == -1);
-        FUNDEM_CHECK(linearGridIndex(gridCounts_, 0, 0, 2) == -1);
-        const int emptyGrid[3]{3, 0, 2};
-        FUNDEM_CHECK(linearGridIndex(emptyGrid, 0, 0, 0) == -1);
-        const int largeGrid[3]{maximumIndex_, maximumIndex_, maximumIndex_};
-        FUNDEM_CHECK(linearGridIndex(largeGrid, 0, 1, 0) == maximumIndex_);
-        FUNDEM_CHECK(linearGridIndex(largeGrid, 1, 1, 0) == -1);
-        FUNDEM_CHECK(linearGridIndex(largeGrid, 0, 0, maximumIndex_ - 1) == -1);
+        constexpr int k_unitGridDimensions[3]{1, 1, 1};
+        static_assert(linearGridIndex(k_unitGridDimensions, 0, 0, 0) == 0);
+        FUNDEM_CHECK(linearGridIndex(gridDimensions_, 2, 0, 0) == 2);
+        FUNDEM_CHECK(linearGridIndex(gridDimensions_, 0, 1, 0) == 3);
+        FUNDEM_CHECK(linearGridIndex(gridDimensions_, 0, 0, 1) == 12);
+        FUNDEM_CHECK(linearGridIndex(gridDimensions_, 2, 3, 1) == 23);
+        FUNDEM_CHECK(linearGridIndex(gridDimensions_, -1, 0, 0) == -1);
+        FUNDEM_CHECK(linearGridIndex(gridDimensions_, 3, 0, 0) == -1);
+        FUNDEM_CHECK(linearGridIndex(gridDimensions_, 0, 4, 0) == -1);
+        FUNDEM_CHECK(linearGridIndex(gridDimensions_, 0, 0, 2) == -1);
+        const int emptyGridDimensions[3]{3, 0, 2};
+        FUNDEM_CHECK(linearGridIndex(emptyGridDimensions, 0, 0, 0) == -1);
+        const int largeGridDimensions[3]{maximumIndex_, maximumIndex_, maximumIndex_};
+        FUNDEM_CHECK(linearGridIndex(largeGridDimensions, 0, 1, 0) == maximumIndex_);
+        FUNDEM_CHECK(linearGridIndex(largeGridDimensions, 1, 1, 0) == -1);
+        FUNDEM_CHECK(linearGridIndex(largeGridDimensions, 0, 0, maximumIndex_ - 1) == -1);
 
-        const int largeSpatialGrid[3]{maximumIndex_, maximumIndex_, 2};
-        FUNDEM_CHECK(spatialGridCellHash(gridCounts_, 2, 3, 1) == 23);
-        FUNDEM_CHECK(spatialGridCellHash(largeSpatialGrid, 1, 1, 0) == 2'147'483'648LL);
-        FUNDEM_CHECK(spatialGridCellHash(largeSpatialGrid, maximumIndex_ - 1, maximumIndex_ - 1, 1) ==
+        const int largeSpatialCellCounts[3]{maximumIndex_, maximumIndex_, 2};
+        FUNDEM_CHECK(spatialGridCellHash(gridDimensions_, 2, 3, 1) == 23);
+        FUNDEM_CHECK(spatialGridCellHash(largeSpatialCellCounts, 1, 1, 0) == 2'147'483'648LL);
+        FUNDEM_CHECK(spatialGridCellHash(largeSpatialCellCounts, maximumIndex_ - 1, maximumIndex_ - 1, 1) ==
                      9'223'372'028'264'841'217LL);
 
         int firstPairIndex = -1;
         int secondPairIndex = -1;
         int expectedPairIndex = 0;
-        for (int larger = 0; larger < gridCounts_[1]; ++larger)
+        for (int larger = 0; larger < gridDimensions_[1]; ++larger)
         {
             for (int smaller = 0; smaller <= larger; ++smaller)
             {

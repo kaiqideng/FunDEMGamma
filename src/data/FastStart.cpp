@@ -179,12 +179,6 @@ namespace fundem
                 column("tangential_spring_deformation", Row::TangentialSpringDeformationField::k_member)));
         }
 
-        auto fields(const SignedDistance*)
-        {
-            return std::make_tuple(
-                column("value", SignedDistance::ValueField::k_member));
-        }
-
         auto fields(const SurfaceNode*)
         {
             return std::make_tuple(
@@ -436,8 +430,10 @@ namespace fundem
             }
         }
 
-        template <class t_value, class t_assign>
-        void readColumn(t_assign assign, hid_t group, const char* name, std::size_t count)
+        /// Reads and validates a packed column before allocating any per-row records.
+        /// @tparam t_value Logical value stored in each row of the column.
+        template <class t_value>
+        std::vector<ColumnScalar<t_value>> readPackedColumn(hid_t group, const char* name, std::size_t count)
         {
             using Scalar = ColumnScalar<t_value>;
             constexpr std::size_t k_width = k_components<t_value>;
@@ -457,7 +453,7 @@ namespace fundem
             }
             if (count == 0)
             {
-                return;
+                return {};
             }
             std::vector<Scalar> values(count * k_width);
             checkRead(H5Dread(dataset.id(), nativeType<Scalar>(), H5S_ALL, H5S_ALL, H5P_DEFAULT, values.data()), name);
@@ -468,6 +464,17 @@ namespace fundem
                     throw std::invalid_argument(std::string("Non-finite fast-start value: ") + name);
                 }
             }
+            return values;
+        }
+
+        /// Unpacks a file column into the corresponding record members.
+        /// @tparam t_value Value stored in one row.
+        /// @tparam t_assign Callback assigning a value to a row.
+        template <class t_value, class t_assign>
+        void readColumn(t_assign assign, hid_t group, const char* name, std::size_t count)
+        {
+            const auto values = readPackedColumn<t_value>(group, name, count);
+            constexpr std::size_t k_width = k_components<t_value>;
             for (std::size_t row = 0; row < count; ++row)
             {
                 assign(row, unpack<t_value>(values.data() + row * k_width));
@@ -587,10 +594,10 @@ namespace fundem
         {
             const auto group = createGroup(parent, "geometries");
             writeCount(group.id(), "geometry_count", geometries.size());
-            for (std::size_t index = 0; index < geometries.size(); ++index)
+            for (std::size_t geometryIndex = 0; geometryIndex < geometries.size(); ++geometryIndex)
             {
-                const auto shape = createGroup(group.id(), std::to_string(index).c_str());
-                const auto& geometry = geometries.geometry(index);
+                const auto shape = createGroup(group.id(), std::to_string(geometryIndex).c_str());
+                const auto& geometry = geometries.geometry(geometryIndex);
                 writeValueColumn(shape.id(), "grid_origin", geometry.gridOrigin());
                 writeValueColumn(shape.id(), "grid_node_counts_per_axis", geometry.gridNodeCountsPerAxis());
                 writeValueColumn(shape.id(), "grid_spacing", geometry.gridSpacing());
@@ -600,26 +607,42 @@ namespace fundem
                 }
                 writeValueColumn(shape.id(), "volume", geometry.volume());
                 writeValueColumn(shape.id(), "unit_density_inertia_tensor", geometry.unitDensityInertiaTensor());
-                writeRows([&](std::size_t row) -> const auto& { return geometries.signedDistance(index, row); },
-                          shape.id(), "signed_distances", geometries.signedDistanceCount(index));
-                writeRows([&](std::size_t row) -> const auto& { return geometries.surfaceNode(index, row); },
-                          shape.id(), "surface_nodes", geometries.surfaceNodeCount(index));
-                writeRows([&](std::size_t row) -> const auto& { return geometries.surfaceTriangle(index, row); },
-                          shape.id(), "surface_triangles", geometries.surfaceTriangleCount(index));
+                const auto samples = createGroup(shape.id(), "signed_distances");
+                const auto sampleCount = geometries.signedDistanceCount(geometryIndex);
+                writeCount(samples.id(), "row_count", sampleCount);
+                writeArray(samples.id(), "value", geometries.signedDistanceData(geometryIndex), sampleCount);
+                writeRows(
+                    [&](std::size_t surfaceNodeIndex) -> const auto&
+                    {
+                        return geometries.surfaceNode(geometryIndex, surfaceNodeIndex);
+                    },
+                    shape.id(),
+                    "surface_nodes",
+                    geometries.surfaceNodeCount(geometryIndex));
+                writeRows(
+                    [&](std::size_t surfaceTriangleIndex) -> const auto&
+                    {
+                        return geometries.surfaceTriangle(geometryIndex, surfaceTriangleIndex);
+                    },
+                    shape.id(),
+                    "surface_triangles",
+                    geometries.surfaceTriangleCount(geometryIndex));
             }
         }
 
         void readGeometries(GeometryStorage& geometries, hid_t parent)
         {
             const Group group{H5Gopen2(parent, "geometries", H5P_DEFAULT)};
-            const auto count = readCount(group.id(), "geometry_count");
-            for (std::size_t index = 0; index < count; ++index)
+            const auto geometryCount = readCount(group.id(), "geometry_count");
+            for (std::size_t geometryIndex = 0; geometryIndex < geometryCount; ++geometryIndex)
             {
-                const Group shape{H5Gopen2(group.id(), std::to_string(index).c_str(), H5P_DEFAULT)};
+                const Group shape{H5Gopen2(group.id(), std::to_string(geometryIndex).c_str(), H5P_DEFAULT)};
                 GeometryInput input;
-                const auto origin = readValueColumn<Vec3>(shape.id(), "grid_origin");
-                const auto dimensions = readValueColumn<FixedArray<int, 3>>(shape.id(), "grid_node_counts_per_axis");
-                input.setGrid(origin, dimensions, readValueColumn<Real>(shape.id(), "grid_spacing"));
+                const auto sdfGridOrigin = readValueColumn<Vec3>(shape.id(), "grid_origin");
+                const auto sdfGridNodeCountsPerAxis =
+                    readValueColumn<FixedArray<int, 3>>(shape.id(), "grid_node_counts_per_axis");
+                input.setGrid(
+                    sdfGridOrigin, sdfGridNodeCountsPerAxis, readValueColumn<Real>(shape.id(), "grid_spacing"));
                 const htri_t hasVerletEnvelopeAxis = H5Lexists(shape.id(), "verlet_envelope_axis", H5P_DEFAULT);
                 checkRead(hasVerletEnvelopeAxis, "verlet_envelope_axis");
                 if (hasVerletEnvelopeAxis > 0)
@@ -629,15 +652,19 @@ namespace fundem
                 }
                 input.setVolume(readValueColumn<Real>(shape.id(), "volume"));
                 input.setUnitDensityInertiaTensor(readValueColumn<Mat3>(shape.id(), "unit_density_inertia_tensor"));
-                std::vector<SignedDistance> distances;
-                std::vector<SurfaceNode> nodes;
-                std::vector<SurfaceTriangle> triangles;
-                readRows(distances, shape.id(), "signed_distances");
-                readRows(nodes, shape.id(), "surface_nodes");
-                readRows(triangles, shape.id(), "surface_triangles");
-                input.setSignedDistances(std::move(distances));
-                input.setSurfaceNodes(std::move(nodes));
-                input.setSurfaceTriangles(std::move(triangles));
+                const Group samples{H5Gopen2(shape.id(), "signed_distances", H5P_DEFAULT)};
+                const auto sampleCount = readCount(samples.id(), "row_count");
+                if (sampleCount > static_cast<std::size_t>(std::numeric_limits<int>::max()))
+                {
+                    throw std::length_error("Fast-start table has too many indexed rows: signed_distances");
+                }
+                input.setSignedDistances(readPackedColumn<Real>(samples.id(), "value", sampleCount));
+                std::vector<SurfaceNode> surfaceNodes;
+                std::vector<SurfaceTriangle> surfaceTriangles;
+                readRows(surfaceNodes, shape.id(), "surface_nodes");
+                readRows(surfaceTriangles, shape.id(), "surface_triangles");
+                input.setSurfaceNodes(std::move(surfaceNodes));
+                input.setSurfaceTriangles(std::move(surfaceTriangles));
                 geometries.add(input);
             }
         }
@@ -672,9 +699,9 @@ namespace fundem
             std::size_t slaves, bool samePopulation)
         {
             const Group group{H5Gopen2(parent, name, H5P_DEFAULT)};
-            readRows(table.ranges, group.id(), "owner_ranges", owners);
+            readRows(table.ranges_, group.id(), "owner_ranges", owners);
             int previousEnd = 0;
-            for (const auto& range : table.ranges)
+            for (const auto& range : table.ranges_)
             {
                 const int end = range.endOffset();
                 if (end < previousEnd || range.count() != end - previousEnd)
@@ -684,19 +711,19 @@ namespace fundem
                 previousEnd = end;
             }
 
-            readRows(table.rows, group.id(), "contacts", static_cast<std::size_t>(previousEnd));
-            if (table.rows.empty())
+            readRows(table.rows_, group.id(), "contacts", static_cast<std::size_t>(previousEnd));
+            if (table.rows_.empty())
             {
                 return;
             }
             std::vector<int> ownerBySlave(slaves, -1);
-            for (std::size_t owner = 0; owner < table.ranges.size(); ++owner)
+            for (std::size_t owner = 0; owner < table.ranges_.size(); ++owner)
             {
-                const auto& range = table.ranges[owner];
+                const auto& range = table.ranges_[owner];
                 const int ownerIndex = static_cast<int>(owner);
                 for (int contactIndex = range.beginOffset(); contactIndex < range.endOffset(); ++contactIndex)
                 {
-                    const auto& contact = table.rows[contactIndex];
+                    const auto& contact = table.rows_[contactIndex];
                     const int master = contact.masterParticleIndex();
                     const int slave = contact.slaveParticleIndex();
                     if (!validIndex(master, masters) || !validIndex(slave, slaves) ||
@@ -757,45 +784,49 @@ namespace fundem
 
         std::vector<int> validateModel(const FastStartData& data)
         {
-            validateRows(data.particleMaterials, "particle_materials");
-            validateRows(data.bondMaterials, "bond_materials");
-            validateRows(data.spheres, "spheres");
-            validateRows(data.levelSetParticles, "level_set_particles");
-            validateMaterialPairs(data.linearContactMaterials, data.particleMaterials.size(), "linear_contact_materials");
-            validateMaterialPairs(data.levelSetContactMaterials, data.particleMaterials.size(), "level_set_contact_materials");
-            for (const auto& sphere : data.spheres)
+            validateRows(data.particleMaterials_, "particle_materials");
+            validateRows(data.bondMaterials_, "bond_materials");
+            validateRows(data.spheres_, "spheres");
+            validateRows(data.levelSetParticles_, "level_set_particles");
+            validateMaterialPairs(
+                data.linearContactMaterials_, data.particleMaterials_.size(), "linear_contact_materials");
+            validateMaterialPairs(
+                data.levelSetContactMaterials_, data.particleMaterials_.size(), "level_set_contact_materials");
+            for (const auto& sphere : data.spheres_)
             {
-                if (!validIndex(sphere.particleMaterialIndex(), data.particleMaterials.size()))
+                if (!validIndex(sphere.particleMaterialIndex(), data.particleMaterials_.size()))
                 {
                     throw std::invalid_argument("Fast-start sphere has an invalid material.");
                 }
             }
 
             std::vector<int> surfaceNodeEnds;
-            surfaceNodeEnds.reserve(data.levelSetParticles.size());
+            surfaceNodeEnds.reserve(data.levelSetParticles_.size());
             std::size_t surfaceNodeCount = 0;
-            for (const auto& particle : data.levelSetParticles)
+            for (const auto& particle : data.levelSetParticles_)
             {
-                if (!validIndex(particle.particleMaterialIndex(), data.particleMaterials.size()) ||
-                    !validIndex(particle.geometryIndex(), data.geometries.size()))
+                if (!validIndex(particle.particleMaterialIndex(), data.particleMaterials_.size()) ||
+                    !validIndex(particle.geometryIndex(), data.geometries_.size()))
                 {
                     throw std::invalid_argument("Fast-start level-set particle has an invalid material or geometry.");
                 }
-                const auto nodeCount = data.geometries.surfaceNodeCount(particle.geometryIndex());
-                if (nodeCount > static_cast<std::size_t>(std::numeric_limits<int>::max()) - surfaceNodeCount)
+                const auto geometrySurfaceNodeCount = data.geometries_.surfaceNodeCount(particle.geometryIndex());
+                if (geometrySurfaceNodeCount >
+                    static_cast<std::size_t>(std::numeric_limits<int>::max()) - surfaceNodeCount)
                 {
                     throw std::length_error("Fast-start surface-node owner count exceeds the index range.");
                 }
-                surfaceNodeCount += nodeCount;
+                surfaceNodeCount += geometrySurfaceNodeCount;
                 surfaceNodeEnds.push_back(static_cast<int>(surfaceNodeCount));
             }
 
-            const auto spheres = data.spheres.size();
-            const auto levelSets = data.levelSetParticles.size();
-            const auto materials = data.bondMaterials.size();
-            validateBonds(data.sphereSphereBonds, Bond::PairType::SphereSphere, spheres, spheres, materials);
-            validateBonds(data.sphereLevelSetBonds, Bond::PairType::SphereLevelSet, spheres, levelSets, materials);
-            validateBonds(data.levelSetLevelSetBonds, Bond::PairType::LevelSetLevelSet, levelSets, levelSets, materials);
+            const auto spheres = data.spheres_.size();
+            const auto levelSets = data.levelSetParticles_.size();
+            const auto materials = data.bondMaterials_.size();
+            validateBonds(data.sphereSphereBonds_, Bond::PairType::SphereSphere, spheres, spheres, materials);
+            validateBonds(data.sphereLevelSetBonds_, Bond::PairType::SphereLevelSet, spheres, levelSets, materials);
+            validateBonds(
+                data.levelSetLevelSetBonds_, Bond::PairType::LevelSetLevelSet, levelSets, levelSets, materials);
             return surfaceNodeEnds;
         }
     } // namespace
@@ -844,50 +875,52 @@ namespace fundem
             throw std::invalid_argument("The fast-start file belongs to a different solver type.");
         }
         const Group simulation{H5Gopen2(file.id(), "simulation", H5P_DEFAULT)};
-        data.stepIndex = readCount(simulation.id(), "step_index");
-        data.extensionPath.clear();
+        data.stepIndex_ = readCount(simulation.id(), "step_index");
+        data.extensionPath_.clear();
         std::optional<File> extension;
         if (hasExtension && version == k_fastStartVersion)
         {
-            extension.emplace(openFastStartExtension(data.extensionPath, path, file.id(), extensionKind, data.stepIndex));
+            extension.emplace(
+                openFastStartExtension(data.extensionPath_, path, file.id(), extensionKind, data.stepIndex_));
         }
-        data.time = readScalar<Real>(simulation.id(), "time");
-        data.timeStep = readScalar<Real>(simulation.id(), "time_step");
-        data.minimumBoundary = readValueColumn<Vec3>(simulation.id(), "minimum_boundary");
-        data.maximumBoundary = readValueColumn<Vec3>(simulation.id(), "maximum_boundary");
-        data.gravity = readValueColumn<Vec3>(simulation.id(), "gravity");
+        data.time_ = readScalar<Real>(simulation.id(), "time");
+        data.timeStep_ = readScalar<Real>(simulation.id(), "time_step");
+        data.minimumBoundary_ = readValueColumn<Vec3>(simulation.id(), "minimum_boundary");
+        data.maximumBoundary_ = readValueColumn<Vec3>(simulation.id(), "maximum_boundary");
+        data.gravity_ = readValueColumn<Vec3>(simulation.id(), "gravity");
         const auto axes = readValueColumn<FixedArray<int, 3>>(simulation.id(), "periodic_axes");
-        if (!isFiniteNonnegative(data.time) || (!isFinite(data.timeStep) || data.timeStep <= 0))
+        if (!isFiniteNonnegative(data.time_) || (!isFinite(data.timeStep_) || data.timeStep_ <= 0))
         {
             throw std::invalid_argument("Invalid time metadata in the fast-start file.");
         }
         for (std::size_t axis = 0; axis < 3; ++axis)
         {
-            if ((axes[axis] != 0 && axes[axis] != 1) || data.minimumBoundary[axis] > data.maximumBoundary[axis])
+            if ((axes[axis] != 0 && axes[axis] != 1) || data.minimumBoundary_[axis] > data.maximumBoundary_[axis])
             {
                 throw std::invalid_argument("Invalid domain metadata in the fast-start file.");
             }
-            data.periodicAxes[axis] = axes[axis] != 0;
+            data.periodicAxes_[axis] = axes[axis] != 0;
         }
 
         const Group model{H5Gopen2(file.id(), "model", H5P_DEFAULT)};
-        readRows(data.particleMaterials, model.id(), "particle_materials");
-        readRows(data.bondMaterials, model.id(), "bond_materials");
-        readRows(data.linearContactMaterials, model.id(), "linear_contact_materials");
-        readRows(data.levelSetContactMaterials, model.id(), "level_set_contact_materials");
-        readGeometries(data.geometries, model.id());
+        readRows(data.particleMaterials_, model.id(), "particle_materials");
+        readRows(data.bondMaterials_, model.id(), "bond_materials");
+        readRows(data.linearContactMaterials_, model.id(), "linear_contact_materials");
+        readRows(data.levelSetContactMaterials_, model.id(), "level_set_contact_materials");
+        readGeometries(data.geometries_, model.id());
 
         const Group state{H5Gopen2(file.id(), "state", H5P_DEFAULT)};
-        readRows(data.spheres, state.id(), "spheres");
-        readRows(data.levelSetParticles, state.id(), "level_set_particles");
-        readRows(data.sphereSphereBonds, state.id(), "sphere_sphere_bonds");
-        readRows(data.sphereLevelSetBonds, state.id(), "sphere_level_set_bonds");
-        readRows(data.levelSetLevelSetBonds, state.id(), "level_set_level_set_bonds");
+        readRows(data.spheres_, state.id(), "spheres");
+        readRows(data.levelSetParticles_, state.id(), "level_set_particles");
+        readRows(data.sphereSphereBonds_, state.id(), "sphere_sphere_bonds");
+        readRows(data.sphereLevelSetBonds_, state.id(), "sphere_level_set_bonds");
+        readRows(data.levelSetLevelSetBonds_, state.id(), "level_set_level_set_bonds");
 
         const auto surfaceNodeEnds = validateModel(data);
-        const auto nodes = surfaceNodeEnds.empty() ? 0 : static_cast<std::size_t>(surfaceNodeEnds.back());
-        const auto spheres = data.spheres.size();
-        const auto levelSets = data.levelSetParticles.size();
+        const auto globalSurfaceNodeCount =
+            surfaceNodeEnds.empty() ? 0 : static_cast<std::size_t>(surfaceNodeEnds.back());
+        const auto spheres = data.spheres_.size();
+        const auto levelSets = data.levelSetParticles_.size();
         const auto ownsSphereContact = [](const SphereRelatedContact& contact, int owner)
         {
             return contact.masterParticleIndex() == owner;
@@ -898,12 +931,12 @@ namespace fundem
             return contact.globalSurfaceNodeIndex() == owner && owner < surfaceNodeEnds[master] &&
                    (master == 0 || owner >= surfaceNodeEnds[master - 1]);
         };
-        readContacts(data.sphereSphereContacts, ownsSphereContact,
+        readContacts(data.sphereSphereContacts_, ownsSphereContact,
                      state.id(), "sphere_sphere_contacts", spheres, spheres, spheres, true);
-        readContacts(data.sphereLevelSetContacts, ownsSphereContact,
+        readContacts(data.sphereLevelSetContacts_, ownsSphereContact,
                      state.id(), "sphere_level_set_contacts", spheres, spheres, levelSets, false);
-        readContacts(data.levelSetLevelSetContacts, ownsNodeContact,
-                     state.id(), "level_set_level_set_contacts", nodes, levelSets, levelSets, true);
+        readContacts(data.levelSetLevelSetContacts_, ownsNodeContact,
+                     state.id(), "level_set_level_set_contacts", globalSurfaceNodeCount, levelSets, levelSets, true);
         readExtension(FastStartFile{extension ? extension->id() : file.id()}, data);
     }
 
@@ -942,33 +975,33 @@ namespace fundem
                 writeTextAttribute(file, "extension_file", sidecarPath.filename().string());
             }
             const auto simulation = createGroup(file, "simulation");
-            writeCount(simulation.id(), "step_index", output.stepIndex);
-            writeScalar(simulation.id(), "time", output.time);
-            writeScalar(simulation.id(), "time_step", output.timeStep);
-            writeValueColumn(simulation.id(), "minimum_boundary", output.minimumBoundary);
-            writeValueColumn(simulation.id(), "maximum_boundary", output.maximumBoundary);
-            writeValueColumn(simulation.id(), "gravity", output.gravity);
+            writeCount(simulation.id(), "step_index", output.stepIndex_);
+            writeScalar(simulation.id(), "time", output.time_);
+            writeScalar(simulation.id(), "time_step", output.timeStep_);
+            writeValueColumn(simulation.id(), "minimum_boundary", output.minimumBoundary_);
+            writeValueColumn(simulation.id(), "maximum_boundary", output.maximumBoundary_);
+            writeValueColumn(simulation.id(), "gravity", output.gravity_);
             writeValueColumn(simulation.id(), "periodic_axes", FixedArray<int, 3>{
-                output.periodicAxes[0], output.periodicAxes[1], output.periodicAxes[2]});
+                output.periodicAxes_[0], output.periodicAxes_[1], output.periodicAxes_[2]});
 
             const auto model = createGroup(file, "model");
-            writeRows(output.particleMaterials, model.id(), "particle_materials");
-            writeRows(output.bondMaterials, model.id(), "bond_materials");
-            writeRows(output.linearContactMaterials, model.id(), "linear_contact_materials");
-            writeRows(output.levelSetContactMaterials, model.id(), "level_set_contact_materials");
-            writeGeometries(output.geometries, model.id());
+            writeRows(output.particleMaterials_, model.id(), "particle_materials");
+            writeRows(output.bondMaterials_, model.id(), "bond_materials");
+            writeRows(output.linearContactMaterials_, model.id(), "linear_contact_materials");
+            writeRows(output.levelSetContactMaterials_, model.id(), "level_set_contact_materials");
+            writeGeometries(output.geometries_, model.id());
 
             const auto state = createGroup(file, "state");
-            writeRows(output.spheres, state.id(), "spheres");
-            writeRows(output.levelSetParticles, state.id(), "level_set_particles");
-            writeRows(output.sphereSphere.bonds(), state.id(), "sphere_sphere_bonds");
-            writeRows(output.sphereLevelSet.bonds(), state.id(), "sphere_level_set_bonds");
-            writeRows(output.levelSetLevelSet.bonds(), state.id(), "level_set_level_set_bonds");
-            writeContacts(output.sphereSphere.contactRanges(), output.sphereSphere.contacts(),
+            writeRows(output.spheres_, state.id(), "spheres");
+            writeRows(output.levelSetParticles_, state.id(), "level_set_particles");
+            writeRows(output.sphereSphere_.bonds(), state.id(), "sphere_sphere_bonds");
+            writeRows(output.sphereLevelSet_.bonds(), state.id(), "sphere_level_set_bonds");
+            writeRows(output.levelSetLevelSet_.bonds(), state.id(), "level_set_level_set_bonds");
+            writeContacts(output.sphereSphere_.contactRanges(), output.sphereSphere_.contacts(),
                           state.id(), "sphere_sphere_contacts");
-            writeContacts(output.sphereLevelSet.contactRanges(), output.sphereLevelSet.contacts(),
+            writeContacts(output.sphereLevelSet_.contactRanges(), output.sphereLevelSet_.contacts(),
                           state.id(), "sphere_level_set_contacts");
-            writeContacts(output.levelSetLevelSet.nodeContactRanges(), output.levelSetLevelSet.contacts(),
+            writeContacts(output.levelSetLevelSet_.nodeContactRanges(), output.levelSetLevelSet_.contacts(),
                           state.id(), "level_set_level_set_contacts");
         };
         if (!hasExtension)
@@ -987,7 +1020,7 @@ namespace fundem
         {
             writeTextAttribute(file, "extension_kind", extensionKind);
             writeTextAttribute(file, "checkpoint_id", checkpointID);
-            writeCount(file, "dem_step", output.stepIndex);
+            writeCount(file, "dem_step", output.stepIndex_);
             writeExtension(FastStartFile{file});
         });
 

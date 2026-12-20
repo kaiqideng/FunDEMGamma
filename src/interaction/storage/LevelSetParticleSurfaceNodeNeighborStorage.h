@@ -1,7 +1,6 @@
 /// @file LevelSetParticleSurfaceNodeNeighborStorage.h
 #pragma once
 
-#include "data/DeviceLayout.h"
 #include "data/HostDeviceStorage.h"
 #include "interaction/storage/NeighborRangeStorage.h"
 
@@ -12,21 +11,10 @@ namespace fundem
     class LevelSetParticleSurfaceNodeNeighborStorage
     {
     public:
-        /// Stores one global node index or one row index into the buffered particle candidates.
-        class Index
-        {
-        public:
-            int value{-1}; ///< Original global node index or buffered particle candidate row index.
-
-            inline static constexpr auto k_valueMember = &Index::value;
-            using ValueField = MemberField<&k_valueMember>;
-            using Layout = DeviceLayout<ValueField>;
-        };
-
         /// Borrows the compact owner-to-global-node mapping for writable access.
-        HostDeviceStorage<Index>& activeGlobalSurfaceNodeIndices() noexcept;
+        HostDeviceStorage<int>& activeGlobalSurfaceNodeIndices() noexcept;
         /// Borrows the compact owner-to-global-node mapping for read-only access.
-        const HostDeviceStorage<Index>& activeGlobalSurfaceNodeIndices() const noexcept;
+        const HostDeviceStorage<int>& activeGlobalSurfaceNodeIndices() const noexcept;
 
         /// Borrows the candidate ranges in compact owner order for writable access.
         NeighborRangeStorage& nodeNeighborRanges() noexcept;
@@ -34,13 +22,13 @@ namespace fundem
         const NeighborRangeStorage& nodeNeighborRanges() const noexcept;
 
         /// Borrows the buffered particle candidate row references for writable access.
-        HostDeviceStorage<Index>& particleNeighborRowIndices() noexcept;
+        HostDeviceStorage<int>& particleNeighborRowIndices() noexcept;
         /// Borrows the buffered particle candidate row references for read-only access.
-        const HostDeviceStorage<Index>& particleNeighborRowIndices() const noexcept;
+        const HostDeviceStorage<int>& particleNeighborRowIndices() const noexcept;
 
     private:
-        HostDeviceStorage<Index> activeGlobalSurfaceNodeIndices_; ///< Global node per retained owner row.
+        HostDeviceStorage<int> activeGlobalSurfaceNodeIndices_{0, -1}; ///< Global node per retained owner row.
         NeighborRangeStorage nodeNeighborRanges_; ///< Ranges aligned with the retained owners.
-        HostDeviceStorage<Index> particleNeighborRowIndices_; ///< References into the buffered particle table.
+        HostDeviceStorage<int> particleNeighborRowIndices_{0, -1}; ///< References into the buffered particle table.
     };
 } // namespace fundem

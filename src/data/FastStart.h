@@ -35,56 +35,56 @@ namespace fundem
     template <class t_contact>
     struct FastStartContactTable
     {
-        std::vector<NeighborRange> ranges;
-        std::vector<t_contact> rows;
+        std::vector<NeighborRange> ranges_;
+        std::vector<t_contact> rows_;
     };
 
     /// A validated host checkpoint staged before it is installed in the solver.
     struct FastStartData
     {
-        Vec3 minimumBoundary{};
-        Vec3 maximumBoundary{};
-        Vec3 gravity{};
-        FixedArray<bool, 3> periodicAxes{};
-        std::size_t stepIndex{};
-        Real time{};
-        Real timeStep{};
-        GeometryStorage geometries;
-        std::vector<ParticleMaterial> particleMaterials;
-        std::vector<BondMaterial> bondMaterials;
-        std::vector<LinearContactMaterial> linearContactMaterials;
-        std::vector<LevelSetContactMaterial> levelSetContactMaterials;
-        std::vector<Sphere> spheres;
-        std::vector<LevelSetParticle> levelSetParticles;
-        std::vector<Bond> sphereSphereBonds;
-        std::vector<Bond> sphereLevelSetBonds;
-        std::vector<Bond> levelSetLevelSetBonds;
-        FastStartContactTable<SphereRelatedContact> sphereSphereContacts;
-        FastStartContactTable<SphereRelatedContact> sphereLevelSetContacts;
-        FastStartContactTable<LevelSetContact> levelSetLevelSetContacts;
-        std::filesystem::path extensionPath;
+        Vec3 minimumBoundary_{};
+        Vec3 maximumBoundary_{};
+        Vec3 gravity_{};
+        FixedArray<bool, 3> periodicAxes_{};
+        std::size_t stepIndex_{};
+        Real time_{};
+        Real timeStep_{};
+        GeometryStorage geometries_;
+        std::vector<ParticleMaterial> particleMaterials_;
+        std::vector<BondMaterial> bondMaterials_;
+        std::vector<LinearContactMaterial> linearContactMaterials_;
+        std::vector<LevelSetContactMaterial> levelSetContactMaterials_;
+        std::vector<Sphere> spheres_;
+        std::vector<LevelSetParticle> levelSetParticles_;
+        std::vector<Bond> sphereSphereBonds_;
+        std::vector<Bond> sphereLevelSetBonds_;
+        std::vector<Bond> levelSetLevelSetBonds_;
+        FastStartContactTable<SphereRelatedContact> sphereSphereContacts_;
+        FastStartContactTable<SphereRelatedContact> sphereLevelSetContacts_;
+        FastStartContactTable<LevelSetContact> levelSetLevelSetContacts_;
+        std::filesystem::path extensionPath_;
     };
 
     /// Borrows synchronized solver tables for the duration of a checkpoint write.
     struct FastStartOutput
     {
-        const GeometryStorage& geometries;
-        const ParticleMaterialStorage& particleMaterials;
-        const BondMaterialStorage& bondMaterials;
-        const LinearContactMaterialStorage& linearContactMaterials;
-        const LevelSetContactMaterialStorage& levelSetContactMaterials;
-        const SphereStorage& spheres;
-        const LevelSetParticleStorage& levelSetParticles;
-        const SphereRelatedInteractionStorage& sphereSphere;
-        const SphereRelatedInteractionStorage& sphereLevelSet;
-        const LevelSetInteractionStorage& levelSetLevelSet;
-        Vec3 minimumBoundary;
-        Vec3 maximumBoundary;
-        Vec3 gravity;
-        FixedArray<bool, 3> periodicAxes;
-        std::size_t stepIndex;
-        Real time;
-        Real timeStep;
+        const GeometryStorage& geometries_;
+        const ParticleMaterialStorage& particleMaterials_;
+        const BondMaterialStorage& bondMaterials_;
+        const LinearContactMaterialStorage& linearContactMaterials_;
+        const LevelSetContactMaterialStorage& levelSetContactMaterials_;
+        const SphereStorage& spheres_;
+        const LevelSetParticleStorage& levelSetParticles_;
+        const SphereRelatedInteractionStorage& sphereSphere_;
+        const SphereRelatedInteractionStorage& sphereLevelSet_;
+        const LevelSetInteractionStorage& levelSetLevelSet_;
+        Vec3 minimumBoundary_;
+        Vec3 maximumBoundary_;
+        Vec3 gravity_;
+        FixedArray<bool, 3> periodicAxes_;
+        std::size_t stepIndex_;
+        Real time_;
+        Real timeStep_;
     };
 
     /// Finds the valid sibling extension of a split checkpoint, if present.

@@ -3,13 +3,13 @@
 
 namespace fundem
 {
-    HostDeviceStorage<LevelSetParticleSurfaceNodeNeighborStorage::Index>&
+    HostDeviceStorage<int>&
     LevelSetParticleSurfaceNodeNeighborStorage::activeGlobalSurfaceNodeIndices() noexcept
     {
         return activeGlobalSurfaceNodeIndices_;
     }
 
-    const HostDeviceStorage<LevelSetParticleSurfaceNodeNeighborStorage::Index>&
+    const HostDeviceStorage<int>&
     LevelSetParticleSurfaceNodeNeighborStorage::activeGlobalSurfaceNodeIndices() const noexcept
     {
         return activeGlobalSurfaceNodeIndices_;
@@ -25,13 +25,13 @@ namespace fundem
         return nodeNeighborRanges_;
     }
 
-    HostDeviceStorage<LevelSetParticleSurfaceNodeNeighborStorage::Index>&
+    HostDeviceStorage<int>&
     LevelSetParticleSurfaceNodeNeighborStorage::particleNeighborRowIndices() noexcept
     {
         return particleNeighborRowIndices_;
     }
 
-    const HostDeviceStorage<LevelSetParticleSurfaceNodeNeighborStorage::Index>&
+    const HostDeviceStorage<int>&
     LevelSetParticleSurfaceNodeNeighborStorage::particleNeighborRowIndices() const noexcept
     {
         return particleNeighborRowIndices_;

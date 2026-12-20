@@ -27,19 +27,19 @@ namespace
     constexpr std::size_t k_outputInterval{2500};
     constexpr std::size_t k_fluidParticleCount{80'376};
     constexpr int k_defaultCpuThreadCount{8};
-    constexpr int k_gridPadding{3};
+    constexpr int k_sdfGridPadding{3};
     constexpr Vec3 k_tankDimensions{1.60, 0.61, 0.75};
     constexpr Vec3 k_tankCenter{0.80, 0.305, 0.375};
     constexpr Vec3 k_columnDimensions{0.12, 0.12, 0.75};
     constexpr Vec3 k_columnCenter{0.96, 0.30, 0.375};
     constexpr Real k_wallDepth{2 * k_smoothingLength};
-    static_assert(k_wallDepth < k_gridPadding * k_spacing);
+    static_assert(k_wallDepth < k_sdfGridPadding * k_spacing);
 
     /// One water block indexed on the original one-based inclusive FunDEM lattice.
     struct FluidBlock
     {
-        std::array<int, 3> first; ///< First lattice index along each axis.
-        std::array<int, 3> last;  ///< Last lattice index along each axis.
+        std::array<int, 3> first_; ///< First lattice index along each axis.
+        std::array<int, 3> last_;  ///< Last lattice index along each axis.
     };
 
     constexpr std::array<FluidBlock, 5> k_fluidBlocks{{
@@ -63,7 +63,7 @@ namespace
         /// Configures the original physical model and couples both fixed DEM bodies to SPH.
         void configure() override
         {
-            const Vec3 domainPadding{k_gridPadding * k_spacing};
+            const Vec3 domainPadding{k_sdfGridPadding * k_spacing};
             const Vec3 domainMinimum = -domainPadding;
             const Vec3 domainMaximum = k_tankDimensions + domainPadding;
             setExecutionCpu(cpuThreadCount_);
@@ -87,11 +87,11 @@ namespace
             const auto materialIndex = static_cast<int>(add(wallMaterial));
 
             example::BoxWallBand tank{k_tankDimensions, true, k_wallDepth};
-            tank.buildLevelsetGrid(k_spacing, k_gridPadding);
+            tank.buildLevelsetGrid(k_spacing, k_sdfGridPadding);
             addFixedWall(tank, k_tankCenter, materialIndex);
 
             example::BoxWallBand column{k_columnDimensions, false, k_wallDepth};
-            column.buildLevelsetGrid(k_spacing, k_gridPadding);
+            column.buildLevelsetGrid(k_spacing, k_sdfGridPadding);
             addFixedWall(column, k_columnCenter, materialIndex);
 
             for (const auto& block : k_fluidBlocks)
@@ -117,11 +117,11 @@ namespace
         void addWaterBlock(const FluidBlock& block)
         {
             constexpr Real k_particleMass = k_referenceDensity * k_spacing * k_spacing * k_spacing;
-            for (int z = block.first[2]; z <= block.last[2]; ++z)
+            for (int z = block.first_[2]; z <= block.last_[2]; ++z)
             {
-                for (int y = block.first[1]; y <= block.last[1]; ++y)
+                for (int y = block.first_[1]; y <= block.last_[1]; ++y)
                 {
-                    for (int x = block.first[0]; x <= block.last[0]; ++x)
+                    for (int x = block.first_[0]; x <= block.last_[0]; ++x)
                     {
                         const Vec3 position = k_spacing * Vec3{x - 0.5, y - 0.5, z - 0.5};
                         add(FluidParticleInput{position, {}, k_particleMass, k_referenceDensity, std::nullopt});
@@ -186,12 +186,12 @@ int main(int argc, char* argv[])
         solver.configure();
         solver.run();
         const auto& result = solver.result();
-        if (result.fluid.size() != k_fluidParticleCount)
+        if (result.fluid_.size() != k_fluidParticleCount)
         {
             throw std::runtime_error("The square-column example did not retain the original fluid population.");
         }
-        std::cout << "Completed " << steps << " DEM steps with " << result.fluid.size()
-                  << " fluid particles. Accepted SPH time " << result.acceptedTime << " s.\n";
+        std::cout << "Completed " << steps << " DEM steps with " << result.fluid_.size()
+                  << " fluid particles. Accepted SPH time " << result.acceptedTime_ << " s.\n";
     }
     catch (const std::exception& error)
     {

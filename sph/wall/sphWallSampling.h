@@ -17,9 +17,9 @@ namespace fundem
     /// @param[in,out] samples Receives the new samples if the shape can be sampled.
     /// @param geometries Storage owning the level-set shape.
     /// @param initialMotion Initial rigid-body pose used to map lattice centers to the local frame.
-    /// @param origin World position of the corner of lattice cell zero [m].
+    /// @param wallLatticeOrigin World position of the corner of lattice cell zero [m].
     /// @param geometryIndex Index of the shape in storage.
-    /// @param spacing Lattice cell edge length [m].
+    /// @param wallSampleSpacing Lattice cell edge length [m].
     /// @param ownerIndex Owner index recorded on the samples.
     /// @param moving Whether the wall follows moving-body kinematics.
     /// @param normalShape Optional analytic shape shared by the members of a wall enclosure.
@@ -28,9 +28,9 @@ namespace fundem
         std::vector<WallSample>& samples,
         const GeometryStorage& geometries,
         const WallMotion& initialMotion,
-        const Vec3& origin,
+        const Vec3& wallLatticeOrigin,
         int geometryIndex,
-        Real spacing,
+        Real wallSampleSpacing,
         std::size_t ownerIndex,
         bool moving,
         const SPHWallNormalShape* normalShape = nullptr,

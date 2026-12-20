@@ -10,29 +10,29 @@
 
 namespace fundem
 {
-    /// Updates cell hashes, sorted particle rows and occupied cell ranges from uploaded sphere positions.
-    /// Initialize the grid with build(), then upload it once. Call this function again when device positions change.
+    /// Updates spatial cell hashes and particle ranges from uploaded sphere positions.
+    /// Build and upload the spatial grid once. Update the mapping when device positions change.
     /// Positions outside the domain map to its nearest boundary cell. Cell ranges use global sorted particle rows.
     /// The caller's stream orders subsequent access. Sparse updates synchronize it to publish occupied cell counts.
-    /// @param[in,out] sphereGrid Initialized grid receiving the mapping for the current particle positions.
+    /// @param[in,out] sphereSpatialGrid Spatial grid for the current particle positions.
     /// @param stream Stream receiving the mapping work and any sparse occupied-count read.
     void launchUpdateParticleGridCellMapping(
-        SpatialGridStorage& sphereGrid,
+        SpatialGridStorage& sphereSpatialGrid,
         const SphereStorage& spheres,
         cudaStream_t stream);
 
-    /// Updates the particle-to-cell mapping from uploaded level-set positions within their initialized grid levels.
-    /// @param[in,out] levelSetGrid Initialized grid receiving the mapping for the current particle positions.
+    /// Updates spatial cell assignments of uploaded level-set particles in each spatial grid level.
+    /// @param[in,out] levelSetParticleSpatialGrid Spatial grid for the current particle positions.
     /// @param stream Stream receiving the mapping work and any sparse occupied-count read.
     void launchUpdateParticleGridCellMapping(
-        SpatialGridStorage& levelSetGrid,
+        SpatialGridStorage& levelSetParticleSpatialGrid,
         const LevelSetParticleStorage& levelSetParticles,
         cudaStream_t stream);
 
     /// Maps device sphere positions after wrapping the enabled axes into the domain.
     /// Particle positions are unchanged. Other axes use the ordinary boundary-cell mapping.
     void launchUpdateParticleGridCellMapping(
-        SpatialGridStorage& sphereGrid,
+        SpatialGridStorage& sphereSpatialGrid,
         const SphereStorage& spheres,
         const Vec3& domainLength,
         const cuda::std::array<bool, 3>& periodicAxes,
@@ -41,7 +41,7 @@ namespace fundem
     /// Maps device level-set particle positions after wrapping the enabled axes into the domain.
     /// Particle positions are unchanged. Other axes use the ordinary boundary-cell mapping.
     void launchUpdateParticleGridCellMapping(
-        SpatialGridStorage& levelSetGrid,
+        SpatialGridStorage& levelSetParticleSpatialGrid,
         const LevelSetParticleStorage& levelSetParticles,
         const Vec3& domainLength,
         const cuda::std::array<bool, 3>& periodicAxes,

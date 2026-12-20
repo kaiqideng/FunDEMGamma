@@ -37,12 +37,12 @@ namespace
         batch.upload(stream);
         batch.contacts().ensureRowsDevice(8, stream);
 
-        SpatialGridStorage grid;
-        grid.build(spheres, {-1, -1, -1}, {3, 1, 1});
-        grid.upload(stream);
-        launchUpdateParticleGridCellMapping(grid, spheres, stream);
-        const int activeContactCount = launchSearchSphereSphereContacts(batch, spheres, grid, stream);
-        if (activeContactCount != 0 || batch.contacts().device().size != 8)
+        SpatialGridStorage sphereSpatialGrid;
+        sphereSpatialGrid.build(spheres, {-1, -1, -1}, {3, 1, 1});
+        sphereSpatialGrid.upload(stream);
+        launchUpdateParticleGridCellMapping(sphereSpatialGrid, spheres, stream);
+        const int activeContactCount = launchSearchSphereSphereContacts(batch, spheres, sphereSpatialGrid, stream);
+        if (activeContactCount != 0 || batch.contacts().device().size_ != 8)
         {
             throw std::runtime_error("Expected zero detected contacts with eight retained device rows");
         }
@@ -65,53 +65,66 @@ int main()
     const auto stream = testStream.get();
     checkBondWithEmptyContactPrefix(stream);
     test::InteractionForceAssemblyCase fixture;
-    fixture.particleMaterials.upload(stream);
-    fixture.bondMaterials.upload(stream);
-    fixture.linearMaterials.upload(stream);
-    fixture.nodeMaterials.upload(stream);
-    fixture.spheres.upload(stream);
-    fixture.levelSets.upload(stream);
-    fixture.spherePairs.contacts().upload(stream);
-    fixture.spherePairs.contactRanges().upload(stream);
-    fixture.spherePairs.bonds().upload(stream);
-    fixture.mixedPairs.contacts().upload(stream);
-    fixture.mixedPairs.contactRanges().upload(stream);
-    fixture.mixedPairs.bonds().upload(stream);
-    fixture.levelSetPairs.contacts().upload(stream);
-    fixture.levelSetPairs.nodeContactRanges().upload(stream);
-    fixture.levelSetPairs.bonds().upload(stream);
+    fixture.particleMaterials_.upload(stream);
+    fixture.bondMaterials_.upload(stream);
+    fixture.linearMaterials_.upload(stream);
+    fixture.nodeMaterials_.upload(stream);
+    fixture.spheres_.upload(stream);
+    fixture.levelSets_.upload(stream);
+    fixture.spherePairs_.contacts().upload(stream);
+    fixture.spherePairs_.contactRanges().upload(stream);
+    fixture.spherePairs_.bonds().upload(stream);
+    fixture.mixedPairs_.contacts().upload(stream);
+    fixture.mixedPairs_.contactRanges().upload(stream);
+    fixture.mixedPairs_.bonds().upload(stream);
+    fixture.levelSetPairs_.contacts().upload(stream);
+    fixture.levelSetPairs_.nodeContactRanges().upload(stream);
+    fixture.levelSetPairs_.bonds().upload(stream);
 
     // These prepared contact rows stand in for the results of detection on this stream.
-    const int sphereContactCount = fixture.spherePairs.downloadContactCount(stream);
-    const int mixedContactCount = fixture.mixedPairs.downloadContactCount(stream);
-    const int nodeContactCount = fixture.levelSetPairs.downloadContactCount(stream);
-    fixture.spherePairs.contactRanges().host(1).setEndOffset(0);
-    fixture.levelSetPairs.nodeContactRanges().host(fixture.k_nodeCount - 1).setEndOffset(0);
+    const int sphereContactCount = fixture.spherePairs_.downloadContactCount(stream);
+    const int mixedContactCount = fixture.mixedPairs_.downloadContactCount(stream);
+    const int nodeContactCount = fixture.levelSetPairs_.downloadContactCount(stream);
+    fixture.spherePairs_.contactRanges().host(1).setEndOffset(0);
+    fixture.levelSetPairs_.nodeContactRanges().host(fixture.k_nodeCount - 1).setEndOffset(0);
     const auto assemble = [&]
     {
-        launchAssembleInteractionForces(fixture.spheres, fixture.spherePairs,
-            fixture.particleMaterials, fixture.linearMaterials, fixture.bondMaterials, sphereContactCount, fixture.k_timeStep, stream);
-        launchAssembleInteractionForces(fixture.spheres, fixture.levelSets, fixture.mixedPairs,
-            fixture.particleMaterials, fixture.linearMaterials, fixture.bondMaterials, mixedContactCount, fixture.k_timeStep, stream);
-        launchAssembleInteractionForces(fixture.levelSets, fixture.levelSetPairs,
-            fixture.nodeMaterials, fixture.bondMaterials, nodeContactCount, fixture.k_timeStep, stream);
+        launchAssembleInteractionForces(fixture.spheres_,
+                                        fixture.spherePairs_,
+                                        fixture.particleMaterials_,
+                                        fixture.linearMaterials_,
+                                        fixture.bondMaterials_,
+                                        sphereContactCount,
+                                        fixture.k_timeStep,
+                                        stream);
+        launchAssembleInteractionForces(fixture.spheres_,
+                                        fixture.levelSets_,
+                                        fixture.mixedPairs_,
+                                        fixture.particleMaterials_,
+                                        fixture.linearMaterials_,
+                                        fixture.bondMaterials_,
+                                        mixedContactCount,
+                                        fixture.k_timeStep,
+                                        stream);
+        launchAssembleInteractionForces(fixture.levelSets_, fixture.levelSetPairs_,
+            fixture.nodeMaterials_, fixture.bondMaterials_, nodeContactCount, fixture.k_timeStep, stream);
     };
     const auto download = [&]
     {
-        fixture.spheres.download<PointMass::ForceField, RigidBody::TorqueField>(stream);
-        fixture.levelSets.download<PointMass::ForceField, RigidBody::TorqueField>(stream);
-        fixture.spherePairs.contacts().download(stream);
-        fixture.mixedPairs.contacts().download(stream);
-        fixture.levelSetPairs.contacts().download(stream);
-        fixture.spherePairs.bonds().download(stream);
-        fixture.mixedPairs.bonds().download(stream);
-        fixture.levelSetPairs.bonds().download(stream);
+        fixture.spheres_.download<PointMass::ForceField, RigidBody::TorqueField>(stream);
+        fixture.levelSets_.download<PointMass::ForceField, RigidBody::TorqueField>(stream);
+        fixture.spherePairs_.contacts().download(stream);
+        fixture.mixedPairs_.contacts().download(stream);
+        fixture.levelSetPairs_.contacts().download(stream);
+        fixture.spherePairs_.bonds().download(stream);
+        fixture.mixedPairs_.bonds().download(stream);
+        fixture.levelSetPairs_.bonds().download(stream);
     };
     assemble();
     download();
     fixture.checkResponse(1, true);
-    launchClearParticleLoads(fixture.spheres, stream);
-    launchClearParticleLoads(fixture.levelSets, stream);
+    launchClearParticleLoads(fixture.spheres_, stream);
+    launchClearParticleLoads(fixture.levelSets_, stream);
     download();
     fixture.checkClearedLoads();
     assemble();
@@ -120,11 +133,11 @@ int main()
 
     SphereStorage collapsedSpheres(2);
     SphereRelatedInteractionStorage collapsedPair;
-    test::setUpCoincidentBondAnchors(collapsedSpheres, collapsedPair, fixture.bondMaterials.host(0));
+    test::setUpCoincidentBondAnchors(collapsedSpheres, collapsedPair, fixture.bondMaterials_.host(0));
     collapsedSpheres.upload(stream);
     collapsedPair.bonds().upload(stream);
     launchAssembleInteractionForces(collapsedSpheres, collapsedPair,
-        fixture.particleMaterials, fixture.linearMaterials, fixture.bondMaterials, 0, fixture.k_timeStep, stream);
+        fixture.particleMaterials_, fixture.linearMaterials_, fixture.bondMaterials_, 0, fixture.k_timeStep, stream);
     collapsedSpheres.download<PointMass::ForceField, RigidBody::TorqueField>(stream);
     test::checkCoincidentBondAnchorLoads(collapsedSpheres);
 
@@ -134,12 +147,16 @@ int main()
         {
             SphereStorage spheres(4);
             SphereRelatedInteractionStorage interactions;
-            test::setUpReversedCollapsedBonds(
-                spheres, interactions, fixture.particleMaterials, fixture.bondMaterials.host(0), rotation, coincidentCenters);
+            test::setUpReversedCollapsedBonds(spheres,
+                                              interactions,
+                                              fixture.particleMaterials_,
+                                              fixture.bondMaterials_.host(0),
+                                              rotation,
+                                              coincidentCenters);
             spheres.upload(stream);
             interactions.bonds().upload(stream);
-            launchAssembleInteractionForces(spheres, interactions, fixture.particleMaterials, fixture.linearMaterials,
-                fixture.bondMaterials, 0, fixture.k_timeStep, stream);
+            launchAssembleInteractionForces(spheres, interactions, fixture.particleMaterials_, fixture.linearMaterials_,
+                fixture.bondMaterials_, 0, fixture.k_timeStep, stream);
             spheres.download<PointMass::ForceField, RigidBody::TorqueField>(stream);
             test::checkReversedCollapsedBonds(spheres, rotation, coincidentCenters);
         }
@@ -147,8 +164,8 @@ int main()
 
     SphereRelatedInteractionStorage emptyBatch;
     emptyBatch.upload(stream);
-    launchAssembleInteractionForces(fixture.spheres, emptyBatch,
-        fixture.particleMaterials, fixture.linearMaterials, fixture.bondMaterials, 0, fixture.k_timeStep, stream);
+    launchAssembleInteractionForces(fixture.spheres_, emptyBatch,
+        fixture.particleMaterials_, fixture.linearMaterials_, fixture.bondMaterials_, 0, fixture.k_timeStep, stream);
     download();
     fixture.checkResponse(2, false);
 }

@@ -42,89 +42,98 @@ namespace fundem
                    std::max({geometry.gridSpacing(), std::abs(point.x), std::abs(point.y), std::abs(point.z)});
         }
 
-        /// Reads the native signed distance at validated grid coordinates.
-        Real wallGridDistance(
-            const LevelSetGeometry& geometry, const SignedDistance* distances, int x, int y, int z) noexcept
+        /// Reads the native signed distance at validated SDF grid coordinates.
+        Real wallSignedDistanceAtNode(
+            const LevelSetGeometry& geometry, const Real* signedDistances, int x, int y, int z) noexcept
         {
-            const auto& counts = geometry.gridNodeCountsPerAxis();
-            const int index = (z * counts[1] + y) * counts[0] + x;
-            return distances[index].value();
+            const auto& sdfGridNodeCountsPerAxis = geometry.gridNodeCountsPerAxis();
+            const int sdfGridNodeIndex = (z * sdfGridNodeCountsPerAxis[1] + y) * sdfGridNodeCountsPerAxis[0] + x;
+            return signedDistances[sdfGridNodeIndex];
         }
 
-        /// Returns a native grid node in geometry coordinates.
-        Vec3 wallGridPosition(const LevelSetGeometry& geometry, int x, int y, int z) noexcept
+        /// Returns a wall SDF grid node in geometry coordinates.
+        Vec3 wallSdfGridNodePosition(const LevelSetGeometry& geometry, int x, int y, int z) noexcept
         {
             return geometry.gridOrigin() +
                    geometry.gridSpacing() * Vec3{static_cast<Real>(x), static_cast<Real>(y), static_cast<Real>(z)};
         }
 
         /// Evaluates signed distance and its gradient in the wall field.
-        /// @param acceptOuterFace Uses the adjacent cell for an exact upper grid face when enabled.
+        /// @param acceptOuterSdfGridFace Uses the adjacent cell for an exact upper SDF grid face when enabled.
         bool evaluateWallField(Real& distance,
                                Vec3& gradient,
                                const Vec3& point,
                                const LevelSetGeometry& geometry,
-                               const SignedDistance* distances,
-                               bool acceptOuterFace = true) noexcept
+                               const Real* signedDistances,
+                               bool acceptOuterSdfGridFace = true) noexcept
         {
-            int corners[8];
-            Vec3 nodeOffset;
-            if (!findLevelSetCell(corners,
-                                  nodeOffset,
-                                  point,
-                                  geometry.gridOrigin(),
-                                  geometry.gridNodeCountsPerAxis(),
-                                  geometry.gridSpacing(),
-                                  geometry.inverseGridSpacing()))
+            int sdfCellCornerNodeIndices[8];
+            Vec3 nearestSdfGridNodeOffset;
+            if (!findSdfInterpolationCell(sdfCellCornerNodeIndices,
+                                          nearestSdfGridNodeOffset,
+                                          point,
+                                          geometry.gridOrigin(),
+                                          geometry.gridNodeCountsPerAxis(),
+                                          geometry.gridSpacing(),
+                                          geometry.inverseGridSpacing()))
             {
-                if (!acceptOuterFace)
+                if (!acceptOuterSdfGridFace)
                 {
                     return false;
                 }
-                // Cell lookup uses a half-open domain. Use the adjacent cell for an exact outer grid face.
+                // Cell lookup uses a half-open domain. Use the adjacent cell for an exact outer SDF grid face.
                 Vec3 interiorPoint = point;
-                bool onOuterGridFace = false;
+                bool onOuterSdfGridFace = false;
                 for (int axis = 0; axis < 3; ++axis)
                 {
-                    const Real origin = geometry.gridOrigin()[axis];
-                    const Real maximum = std::fma(
-                        static_cast<Real>(geometry.gridNodeCountsPerAxis()[axis] - 1), geometry.gridSpacing(), origin);
-                    if (point[axis] == maximum)
+                    const Real sdfGridMinimum = geometry.gridOrigin()[axis];
+                    const Real sdfGridMaximum = std::fma(static_cast<Real>(geometry.gridNodeCountsPerAxis()[axis] - 1),
+                                                         geometry.gridSpacing(),
+                                                         sdfGridMinimum);
+                    if (point[axis] == sdfGridMaximum)
                     {
-                        interiorPoint[axis] = std::nextafter(maximum, origin);
-                        onOuterGridFace = true;
+                        interiorPoint[axis] = std::nextafter(sdfGridMaximum, sdfGridMinimum);
+                        onOuterSdfGridFace = true;
                     }
                 }
-                if (!onOuterGridFace || !findLevelSetCell(corners,
-                                                          nodeOffset,
-                                                          interiorPoint,
-                                                          geometry.gridOrigin(),
-                                                          geometry.gridNodeCountsPerAxis(),
-                                                          geometry.gridSpacing(),
-                                                          geometry.inverseGridSpacing()))
+                if (!onOuterSdfGridFace || !findSdfInterpolationCell(sdfCellCornerNodeIndices,
+                                                                     nearestSdfGridNodeOffset,
+                                                                     interiorPoint,
+                                                                     geometry.gridOrigin(),
+                                                                     geometry.gridNodeCountsPerAxis(),
+                                                                     geometry.gridSpacing(),
+                                                                     geometry.inverseGridSpacing()))
                 {
                     return false;
                 }
             }
 
-            Real values[8];
+            Real cornerDistances[8];
             for (int cornerIndex = 0; cornerIndex < 8; ++cornerIndex)
             {
-                values[cornerIndex] = distances[corners[cornerIndex]].value();
+                cornerDistances[cornerIndex] = signedDistances[sdfCellCornerNodeIndices[cornerIndex]];
             }
-            using detail::interpolateDistance;
-            const Real bottomLeft = interpolateDistance(values[0], values[1], nodeOffset.x);
-            const Real bottomRight = interpolateDistance(values[2], values[3], nodeOffset.x);
-            const Real topLeft = interpolateDistance(values[4], values[5], nodeOffset.x);
-            const Real topRight = interpolateDistance(values[6], values[7], nodeOffset.x);
-            const Real bottom = interpolateDistance(bottomLeft, bottomRight, nodeOffset.y);
-            const Real top = interpolateDistance(topLeft, topRight, nodeOffset.y);
-            distance = interpolateDistance(bottom, top, nodeOffset.z);
-            const Real dx0 = interpolateDistance(values[1] - values[0], values[3] - values[2], nodeOffset.y);
-            const Real dx1 = interpolateDistance(values[5] - values[4], values[7] - values[6], nodeOffset.y);
+            using detail::interpolateSignedDistance;
+            const Real bottomLeft =
+                interpolateSignedDistance(cornerDistances[0], cornerDistances[1], nearestSdfGridNodeOffset.x);
+            const Real bottomRight =
+                interpolateSignedDistance(cornerDistances[2], cornerDistances[3], nearestSdfGridNodeOffset.x);
+            const Real topLeft =
+                interpolateSignedDistance(cornerDistances[4], cornerDistances[5], nearestSdfGridNodeOffset.x);
+            const Real topRight =
+                interpolateSignedDistance(cornerDistances[6], cornerDistances[7], nearestSdfGridNodeOffset.x);
+            const Real bottom = interpolateSignedDistance(bottomLeft, bottomRight, nearestSdfGridNodeOffset.y);
+            const Real top = interpolateSignedDistance(topLeft, topRight, nearestSdfGridNodeOffset.y);
+            distance = interpolateSignedDistance(bottom, top, nearestSdfGridNodeOffset.z);
+            const Real dx0 = interpolateSignedDistance(cornerDistances[1] - cornerDistances[0],
+                                                       cornerDistances[3] - cornerDistances[2],
+                                                       nearestSdfGridNodeOffset.y);
+            const Real dx1 = interpolateSignedDistance(cornerDistances[5] - cornerDistances[4],
+                                                       cornerDistances[7] - cornerDistances[6],
+                                                       nearestSdfGridNodeOffset.y);
             gradient = geometry.inverseGridSpacing() * Vec3{
-                interpolateDistance(dx0, dx1, nodeOffset.z),
-                interpolateDistance(bottomRight - bottomLeft, topRight - topLeft, nodeOffset.z),
+                interpolateSignedDistance(dx0, dx1, nearestSdfGridNodeOffset.z),
+                interpolateSignedDistance(bottomRight - bottomLeft, topRight - topLeft, nearestSdfGridNodeOffset.z),
                 top - bottom};
             return true;
         }
@@ -143,24 +152,24 @@ namespace fundem
         /// Uses the direction from the interior sample to the closest point on the mesh.
         /// @param[out] normal The closest outward mesh normal, if found.
         /// @param position Interior sample in shape coordinates [m].
-        /// @param triangles Start of the packed surface triangles, or null when empty.
-        /// @param nodes Start of the packed local surface nodes, or null when there are no triangles.
-        /// @param triangleCount Number of triangles in the shape.
+        /// @param surfaceTriangles Start of the packed surface triangles, or null when empty.
+        /// @param surfaceNodes Start of the packed local surface nodes, or null when there are no triangles.
+        /// @param surfaceTriangleCount Number of triangles in the shape.
         bool nearestWallMeshNormal(
             Vec3& normal,
             const Vec3& position,
-            const SurfaceTriangle* triangles,
-            const SurfaceNode* nodes,
-            std::size_t triangleCount) noexcept
+            const SurfaceTriangle* surfaceTriangles,
+            const SurfaceNode* surfaceNodes,
+            std::size_t surfaceTriangleCount) noexcept
         {
-            Real bestDistance = std::numeric_limits<Real>::infinity();
-            for (std::size_t index = 0; index < triangleCount; ++index)
+            Real minimumSquaredDistance = std::numeric_limits<Real>::infinity();
+            for (std::size_t index = 0; index < surfaceTriangleCount; ++index)
             {
                 // GeometryStorage::add validates that all three indices are local to this shape.
-                const auto& vertices = triangles[index].nodeIndices();
-                const Vec3& first = nodes[vertices[0]].localPosition();
-                const Vec3& second = nodes[vertices[1]].localPosition();
-                const Vec3& third = nodes[vertices[2]].localPosition();
+                const auto& vertices = surfaceTriangles[index].nodeIndices();
+                const Vec3& first = surfaceNodes[vertices[0]].localPosition();
+                const Vec3& second = surfaceNodes[vertices[1]].localPosition();
+                const Vec3& third = surfaceNodes[vertices[2]].localPosition();
                 Vec3 candidate = cross(second - first, third - first);
                 if (!normalizeWallNormal(candidate, 0))
                 {
@@ -182,9 +191,9 @@ namespace fundem
                         { return distanceSquared(position, a) < distanceSquared(position, b); });
                 }
                 const Real squaredDistance = distanceSquared(position, closest);
-                if (squaredDistance < bestDistance)
+                if (squaredDistance < minimumSquaredDistance)
                 {
-                    bestDistance = squaredDistance;
+                    minimumSquaredDistance = squaredDistance;
                     normal = closest - position;
                     if (!normalizeWallNormal(normal, std::numeric_limits<Real>::epsilon()))
                     {
@@ -196,122 +205,128 @@ namespace fundem
                     }
                 }
             }
-            return bestDistance < std::numeric_limits<Real>::infinity();
+            return minimumSquaredDistance < std::numeric_limits<Real>::infinity();
         }
 
         /// Uses the closest sign-changing native edge for the outward normal.
-        bool nearestWallGridNormal(Vec3& normal,
-                                   const Vec3& position,
-                                   const LevelSetGeometry& geometry,
-                                   const SignedDistance* distances) noexcept
+        bool nearestWallSdfNormal(Vec3& normal,
+                                  const Vec3& position,
+                                  const LevelSetGeometry& geometry,
+                                  const Real* signedDistances) noexcept
         {
-            Real bestDistance = std::numeric_limits<Real>::infinity();
-            const auto& counts = geometry.gridNodeCountsPerAxis();
-            for (int z = 0; z < counts[2]; ++z)
+            Real minimumSquaredDistance = std::numeric_limits<Real>::infinity();
+            const auto& sdfGridNodeCountsPerAxis = geometry.gridNodeCountsPerAxis();
+            for (int z = 0; z < sdfGridNodeCountsPerAxis[2]; ++z)
             {
-                for (int y = 0; y < counts[1]; ++y)
+                for (int y = 0; y < sdfGridNodeCountsPerAxis[1]; ++y)
                 {
-                    for (int x = 0; x < counts[0]; ++x)
+                    for (int x = 0; x < sdfGridNodeCountsPerAxis[0]; ++x)
                     {
-                        const int indices[3]{x, y, z};
-                        const Real firstDistance = wallGridDistance(geometry, distances, x, y, z);
+                        const int sdfGridCoordinates[3]{x, y, z};
+                        const Real firstDistance = wallSignedDistanceAtNode(geometry, signedDistances, x, y, z);
                         for (int axis = 0; axis < 3; ++axis)
                         {
-                            if (indices[axis] == counts[axis] - 1)
+                            if (sdfGridCoordinates[axis] == sdfGridNodeCountsPerAxis[axis] - 1)
                             {
                                 continue;
                             }
-                            const Real nextDistance = wallGridDistance(
-                                geometry, distances, x + (axis == 0), y + (axis == 1), z + (axis == 2));
+                            const Real nextDistance = wallSignedDistanceAtNode(
+                                geometry, signedDistances, x + (axis == 0), y + (axis == 1), z + (axis == 2));
                             if ((firstDistance < 0) == (nextDistance < 0))
                             {
                                 continue;
                             }
-                            Vec3 surface = wallGridPosition(geometry, x, y, z);
+                            Vec3 edgeIntersection = wallSdfGridNodePosition(geometry, x, y, z);
                             // On a sign-changing edge firstDistance - nextDistance is nonzero.
-                            surface[axis] += geometry.gridSpacing() * (firstDistance / (firstDistance - nextDistance));
-                            const Real squaredDistance = distanceSquared(position, surface);
-                            if (squaredDistance >= bestDistance)
+                            edgeIntersection[axis] +=
+                                geometry.gridSpacing() * (firstDistance / (firstDistance - nextDistance));
+                            const Real squaredDistance = distanceSquared(position, edgeIntersection);
+                            if (squaredDistance >= minimumSquaredDistance)
                             {
                                 continue;
                             }
-                            Vec3 candidate = surface - position;
+                            Vec3 candidate = edgeIntersection - position;
                             if (!normalizeWallNormal(candidate, std::numeric_limits<Real>::epsilon()))
                             {
                                 candidate = {};
                                 candidate[axis] = nextDistance > firstDistance ? 1 : -1;
                             }
-                            bestDistance = squaredDistance;
+                            minimumSquaredDistance = squaredDistance;
                             normal = candidate;
                         }
                     }
                 }
             }
-            return bestDistance < std::numeric_limits<Real>::infinity();
+            return minimumSquaredDistance < std::numeric_limits<Real>::infinity();
         }
 
         /// Bounds all cells that can contain negative trilinear distance and checks enclosure.
         void findWallInteriorBounds(Vec3& minimum,
                                     Vec3& maximum,
                                     const LevelSetGeometry& geometry,
-                                    const SignedDistance* distances)
+                                    const Real* signedDistances)
         {
-            const auto& counts = geometry.gridNodeCountsPerAxis();
-            int first[3]{counts[0], counts[1], counts[2]};
-            int last[3]{-1, -1, -1};
-            for (int z = 0; z < counts[2]; ++z)
+            const auto& sdfGridNodeCountsPerAxis = geometry.gridNodeCountsPerAxis();
+            int firstInteriorNode[3]{
+                sdfGridNodeCountsPerAxis[0], sdfGridNodeCountsPerAxis[1], sdfGridNodeCountsPerAxis[2]};
+            int lastInteriorNode[3]{-1, -1, -1};
+            for (int z = 0; z < sdfGridNodeCountsPerAxis[2]; ++z)
             {
-                for (int y = 0; y < counts[1]; ++y)
+                for (int y = 0; y < sdfGridNodeCountsPerAxis[1]; ++y)
                 {
-                    for (int x = 0; x < counts[0]; ++x)
+                    for (int x = 0; x < sdfGridNodeCountsPerAxis[0]; ++x)
                     {
-                        if (wallGridDistance(geometry, distances, x, y, z) >= 0)
+                        if (wallSignedDistanceAtNode(geometry, signedDistances, x, y, z) >= 0)
                         {
                             continue;
                         }
-                        const int index[3]{x, y, z};
+                        const int sdfGridNodeCoordinates[3]{x, y, z};
                         for (int axis = 0; axis < 3; ++axis)
                         {
-                            if (index[axis] == 0 || index[axis] == counts[axis] - 1)
+                            if (sdfGridNodeCoordinates[axis] == 0 ||
+                                sdfGridNodeCoordinates[axis] == sdfGridNodeCountsPerAxis[axis] - 1)
                             {
                                 throw std::invalid_argument("SPH wall level set intersects the edge of its field.");
                             }
-                            first[axis] = std::min(first[axis], index[axis]);
-                            last[axis] = std::max(last[axis], index[axis]);
+                            firstInteriorNode[axis] = std::min(firstInteriorNode[axis], sdfGridNodeCoordinates[axis]);
+                            lastInteriorNode[axis] = std::max(lastInteriorNode[axis], sdfGridNodeCoordinates[axis]);
                         }
                     }
                 }
             }
-            if (last[0] < 0)
+            if (lastInteriorNode[0] < 0)
             {
                 throw std::invalid_argument("SPH wall shape has no resolvable solid interior.");
             }
 
-            // A cell can have negative trilinear distance only if it touches a negative node.
-            minimum = wallGridPosition(geometry, first[0] - 1, first[1] - 1, first[2] - 1);
-            maximum = wallGridPosition(geometry, last[0] + 1, last[1] + 1, last[2] + 1);
+            // A SDF cell can have negative trilinear distance only if it touches a negative node.
+            minimum = wallSdfGridNodePosition(
+                geometry, firstInteriorNode[0] - 1, firstInteriorNode[1] - 1, firstInteriorNode[2] - 1);
+            maximum = wallSdfGridNodePosition(
+                geometry, lastInteriorNode[0] + 1, lastInteriorNode[1] + 1, lastInteriorNode[2] + 1);
         }
 
         /// Finds an outward normal by projecting to the surface or using a nearby unambiguous face.
         /// @param position Interior sample in shape coordinates [m].
         /// @param geometry Metadata for the wall shape.
-        /// @param distances Packed signed distance samples for the shape [m].
-        /// @param triangles Start of the packed surface triangles, or null when empty.
-        /// @param nodes Start of the packed local surface nodes, or null when there are no triangles.
-        /// @param triangleCount Number of triangles in the shape.
+        /// @param signedDistances Packed signed distance samples for the shape [m].
+        /// @param surfaceTriangles Start of the packed surface triangles, or null when empty.
+        /// @param surfaceNodes Start of the packed local surface nodes, or null when there are no triangles.
+        /// @param surfaceTriangleCount Number of triangles in the shape.
         Vec3 computeWallSurfaceNormal(
             const Vec3& position,
             const LevelSetGeometry& geometry,
-            const SignedDistance* distances,
-            const SurfaceTriangle* triangles,
-            const SurfaceNode* nodes,
-            std::size_t triangleCount)
+            const Real* signedDistances,
+            const SurfaceTriangle* surfaceTriangles,
+            const SurfaceNode* surfaceNodes,
+            std::size_t surfaceTriangleCount)
         {
             Vec3 normal{};
             // Few-facet walls can use their exact face winding at essentially the cost of SDF projection.
             constexpr std::size_t k_directTriangleLimit = 32;
-            const bool searchMeshFirst = triangleCount <= k_directTriangleLimit;
-            if (searchMeshFirst && nearestWallMeshNormal(normal, position, triangles, nodes, triangleCount))
+            const bool searchMeshFirst = surfaceTriangleCount <= k_directTriangleLimit;
+            if (searchMeshFirst &&
+                nearestWallMeshNormal(normal, position, surfaceTriangles, surfaceNodes, surfaceTriangleCount))
             {
                 return normal;
             }
@@ -323,7 +338,7 @@ namespace fundem
             constexpr Real k_projectionToleranceFraction = 0.01;
             for (int iteration = 0; iteration < k_projectionIterations; ++iteration)
             {
-                if (!evaluateWallField(distance, gradient, surfacePoint, geometry, distances) ||
+                if (!evaluateWallField(distance, gradient, surfacePoint, geometry, signedDistances) ||
                     !normalizeWallNormal(gradient))
                 {
                     break;
@@ -336,8 +351,9 @@ namespace fundem
                 surfacePoint -= distance * gradient;
             }
 
-            if ((!searchMeshFirst && nearestWallMeshNormal(normal, position, triangles, nodes, triangleCount)) ||
-                nearestWallGridNormal(normal, position, geometry, distances))
+            if ((!searchMeshFirst &&
+                 nearestWallMeshNormal(normal, position, surfaceTriangles, surfaceNodes, surfaceTriangleCount)) ||
+                nearestWallSdfNormal(normal, position, geometry, signedDistances))
             {
                 return normal;
             }
@@ -380,9 +396,9 @@ namespace fundem
         std::vector<WallSample>& samples,
         const GeometryStorage& geometries,
         const WallMotion& initialMotion,
-        const Vec3& origin,
+        const Vec3& wallLatticeOrigin,
         int geometryIndex,
-        Real spacing,
+        Real wallSampleSpacing,
         std::size_t ownerIndex,
         bool moving,
         const SPHWallNormalShape* normalShape,
@@ -392,26 +408,26 @@ namespace fundem
         {
             throw std::out_of_range("SPH wall geometry index cannot be negative.");
         }
-        const Vec3 ownerOffset = initialMotion.position - origin;
-        const Quaternion& orientation = initialMotion.orientation;
+        const Vec3 ownerOffset = initialMotion.position_ - wallLatticeOrigin;
+        const Quaternion& orientation = initialMotion.orientation_;
         if (!isFinite(ownerOffset) || !(std::abs(normSquared(orientation) - 1) <= k_defaultTolerance))
         {
             throw std::invalid_argument(
                 "SPH wall sampling requires a finite world lattice offset and unit orientation.");
         }
-        const Real volume = spacing * spacing * spacing;
-        if (!(spacing > 0 && volume > 0 && isFinite(volume)))
+        const Real volume = wallSampleSpacing * wallSampleSpacing * wallSampleSpacing;
+        if (!(wallSampleSpacing > 0 && volume > 0 && isFinite(volume)))
         {
             throw std::invalid_argument("SPH wall spacing and sample volume must be finite and positive.");
         }
 
         const std::size_t shapeIndex = static_cast<std::size_t>(geometryIndex);
         const auto& geometry = geometries.geometry(shapeIndex);
-        const auto* distances = geometries.signedDistanceData(shapeIndex);
+        const auto* signedDistances = geometries.signedDistanceData(shapeIndex);
         // Borrow contiguous shape ranges once. Nonempty triangles reference a nonempty node range.
-        const auto triangleCount = geometries.surfaceTriangleCount(shapeIndex);
-        const auto* triangles = triangleCount == 0 ? nullptr : &geometries.surfaceTriangle(shapeIndex, 0);
-        const auto* nodes = triangleCount == 0 ? nullptr : &geometries.surfaceNode(shapeIndex, 0);
+        const auto surfaceTriangleCount = geometries.surfaceTriangleCount(shapeIndex);
+        const auto* surfaceTriangles = surfaceTriangleCount == 0 ? nullptr : &geometries.surfaceTriangle(shapeIndex, 0);
+        const auto* surfaceNodes = surfaceTriangleCount == 0 ? nullptr : &geometries.surfaceNode(shapeIndex, 0);
         const auto localBox = normalShape ? std::nullopt : findSPHWallBox(geometries, shapeIndex);
         if (localBox)
         {
@@ -419,44 +435,49 @@ namespace fundem
         }
         Vec3 localMinimum;
         Vec3 localMaximum;
-        findWallInteriorBounds(localMinimum, localMaximum, geometry, distances);
+        findWallInteriorBounds(localMinimum, localMaximum, geometry, signedDistances);
         Vec3 latticeMinimum;
         Vec3 latticeMaximum;
         findWorldLatticeBounds(latticeMinimum, latticeMaximum, localMinimum, localMaximum, ownerOffset, orientation);
-        const Real halfSpacing = 0.5 * spacing;
+        const Real halfSampleSpacing = 0.5 * wallSampleSpacing;
         bool matchesSphinxsysLattice = sphinxsysLatticeOrigin != nullptr;
         Vec3 sphinxsysIndexOffset{};
         if (matchesSphinxsysLattice)
         {
             // Spacing was checked above. Only reindex the normal probe when the lattices coincide.
-            const Vec3 offset = (origin - *sphinxsysLatticeOrigin) / spacing;
-            sphinxsysIndexOffset = {std::round(offset.x), std::round(offset.y), std::round(offset.z)};
+            const Vec3 latticeIndexOffset = (wallLatticeOrigin - *sphinxsysLatticeOrigin) / wallSampleSpacing;
+            sphinxsysIndexOffset = {
+                std::round(latticeIndexOffset.x), std::round(latticeIndexOffset.y), std::round(latticeIndexOffset.z)};
             const Real tolerance = 64 * std::numeric_limits<Real>::epsilon() *
-                std::max({Real{1}, std::abs(offset.x), std::abs(offset.y), std::abs(offset.z)});
-            matchesSphinxsysLattice = norm(offset - sphinxsysIndexOffset) <= tolerance;
+                                   std::max({Real{1},
+                                             std::abs(latticeIndexOffset.x),
+                                             std::abs(latticeIndexOffset.y),
+                                             std::abs(latticeIndexOffset.z)});
+            matchesSphinxsysLattice = norm(latticeIndexOffset - sphinxsysIndexOffset) <= tolerance;
         }
 
-        int first[3];
-        int end[3];
+        int latticeBegin[3];
+        int latticeEnd[3];
         for (int axis = 0; axis < 3; ++axis)
         {
             // Spacing was checked above. Round the range outward before mapping centers to geometry coordinates.
-            const Real lower = std::floor(latticeMinimum[axis] / spacing - 0.5);
-            const Real upper = std::ceil(latticeMaximum[axis] / spacing - 0.5) + 1;
+            const Real lower = std::floor(latticeMinimum[axis] / wallSampleSpacing - 0.5);
+            const Real upper = std::ceil(latticeMaximum[axis] / wallSampleSpacing - 0.5) + 1;
             if (!(lower >= std::numeric_limits<int>::min() && upper <= std::numeric_limits<int>::max() &&
                   lower < upper))
             {
                 throw std::length_error("SPH wall lattice exceeds its supported index range.");
             }
-            first[axis] = static_cast<int>(lower);
-            end[axis] = static_cast<int>(upper);
+            latticeBegin[axis] = static_cast<int>(lower);
+            latticeEnd[axis] = static_cast<int>(upper);
         }
 
-        const std::int64_t sliceCount = static_cast<std::int64_t>(end[2]) - first[2];
+        const std::int64_t sliceCount = static_cast<std::int64_t>(latticeEnd[2]) - latticeBegin[2];
         std::vector<std::vector<WallSample>> sliceSamples(static_cast<std::size_t>(sliceCount));
         std::vector<std::exception_ptr> sliceErrors(sliceSamples.size());
 #ifdef _OPENMP
-        const Real candidateCount = (static_cast<Real>(end[0]) - first[0]) * (static_cast<Real>(end[1]) - first[1]) *
+        const Real candidateCount = (static_cast<Real>(latticeEnd[0]) - latticeBegin[0]) *
+                                    (static_cast<Real>(latticeEnd[1]) - latticeBegin[1]) *
                                     static_cast<Real>(sliceCount);
         const int threadCount = static_cast<int>(std::min<std::int64_t>(sliceCount, omp_get_max_threads()));
 #pragma omp parallel for schedule(static) if (threadCount > 1 && candidateCount >= 1024) num_threads(threadCount)
@@ -464,15 +485,15 @@ namespace fundem
         for (std::int64_t sliceOffset = 0; sliceOffset < sliceCount; ++sliceOffset)
         {
             const auto sliceIndex = static_cast<std::size_t>(sliceOffset);
-            const int z = static_cast<int>(first[2] + sliceOffset);
+            const int z = static_cast<int>(latticeBegin[2] + sliceOffset);
             auto& sampled = sliceSamples[sliceIndex];
             try
             {
-                for (int y = first[1]; y < end[1]; ++y)
+                for (int y = latticeBegin[1]; y < latticeEnd[1]; ++y)
                 {
-                    for (int x = first[0]; x < end[0]; ++x)
+                    for (int x = latticeBegin[0]; x < latticeEnd[0]; ++x)
                     {
-                        const Vec3 latticeCenter = spacing * Vec3{x + 0.5, y + 0.5, z + 0.5};
+                        const Vec3 latticeCenter = wallSampleSpacing * Vec3{x + 0.5, y + 0.5, z + 0.5};
                         const Vec3 center = inverseRotateUnit(orientation, latticeCenter - ownerOffset);
                         const Real tolerance = wallDistanceRoundoff(geometry, center);
                         if (!isWithinWallBounds(center, localMinimum, localMaximum, tolerance))
@@ -482,31 +503,38 @@ namespace fundem
 
                         Real distance{};
                         Vec3 gradient{};
-                        if (evaluateWallField(distance, gradient, center, geometry, distances, false) && distance < 0)
+                        if (evaluateWallField(distance, gradient, center, geometry, signedDistances, false) &&
+                            distance < 0)
                         {
                             WallSample sample{};
-                            sample.ownerIndex = ownerIndex;
-                            sample.localPosition = center;
+                            sample.ownerIndex_ = ownerIndex;
+                            sample.localPosition_ = center;
                             bool foundNormal = false;
                             if (normalShape)
                             {
-                                Vec3 probe = origin + latticeCenter;
+                                Vec3 probe = wallLatticeOrigin + latticeCenter;
                                 if (matchesSphinxsysLattice)
                                 {
                                     // Evaluate the SPHinXsys cell's lower corner before adding the half spacing.
-                                    const Vec3 index = Vec3{static_cast<Real>(x), static_cast<Real>(y),
+                                    const Vec3 sphLatticeCoordinates = Vec3{static_cast<Real>(x), static_cast<Real>(y),
                                                             static_cast<Real>(z)} + sphinxsysIndexOffset;
-                                    probe = *sphinxsysLatticeOrigin + spacing * index + Vec3{halfSpacing};
+                                    probe = *sphinxsysLatticeOrigin + wallSampleSpacing * sphLatticeCoordinates +
+                                            Vec3{halfSampleSpacing};
                                 }
-                                foundNormal = computeSPHBoxNormal(sample.localNormal, *normalShape, initialMotion, probe);
+                                foundNormal =
+                                    computeSPHBoxNormal(sample.localNormal_, *normalShape, initialMotion, probe);
                             }
                             if (!foundNormal)
                             {
-                                sample.localNormal = computeWallSurfaceNormal(
-                                    center, geometry, distances, triangles, nodes, triangleCount);
+                                sample.localNormal_ = computeWallSurfaceNormal(center,
+                                                                              geometry,
+                                                                              signedDistances,
+                                                                              surfaceTriangles,
+                                                                              surfaceNodes,
+                                                                              surfaceTriangleCount);
                             }
-                            sample.volume = volume;
-                            sample.moving = moving;
+                            sample.volume_ = volume;
+                            sample.moving_ = moving;
                             sampled.push_back(sample);
                         }
                     }
@@ -555,12 +583,12 @@ namespace fundem
         const WallSample& sample,
         const WallMotion& motion) noexcept
     {
-        const Vec3 offset = rotateUnit(motion.orientation, sample.localPosition);
-        const Vec3 rotationalVelocity = cross(motion.angularVelocity, offset);
-        position = motion.position + offset;
-        normal = rotateUnit(motion.orientation, sample.localNormal);
-        velocity = motion.linearVelocity + rotationalVelocity;
-        acceleration = motion.linearAcceleration + cross(motion.angularAcceleration, offset) +
-                       cross(motion.angularVelocity, rotationalVelocity);
+        const Vec3 offset = rotateUnit(motion.orientation_, sample.localPosition_);
+        const Vec3 rotationalVelocity = cross(motion.angularVelocity_, offset);
+        position = motion.position_ + offset;
+        normal = rotateUnit(motion.orientation_, sample.localNormal_);
+        velocity = motion.linearVelocity_ + rotationalVelocity;
+        acceleration = motion.linearAcceleration_ + cross(motion.angularAcceleration_, offset) +
+                       cross(motion.angularVelocity_, rotationalVelocity);
     }
 } // namespace fundem

@@ -1,6 +1,6 @@
 # Single-liquid free-surface tension
 
-Set `FluidProperties::surfaceTension` in N/m. The default is zero. In that
+Set `FluidProperties::surfaceTension_` in N/m. The default is zero. In that
 case the CPU backend skips capillary forces, work arrays, native force
 registration and the capillary time-step limit. Positive values apply
 to one liquid shared by initial particles and circular inlets.

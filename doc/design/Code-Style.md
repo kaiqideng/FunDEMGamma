@@ -6,17 +6,51 @@
 
 - Define domain objects, storage and device views as classes. Reserve `struct` for `Vec3`, `Mat3` and `Quaternion`. Use functions for calculations. Return a single result directly or write multiple results to named output references.
 - Use the exact class name, including capitalization, as the base name of both its header and source file. For example, the class `ContactPair` uses `ContactPair.h` and `ContactPair.cpp`.
-- Name types with nouns in `PascalCase`, such as `Sphere`, `ContactPair` and `ContactState`. Use `GridLevel` in names for spatial grid levels, for example `GridLevel`, `gridLevelIndex` and `k_maximumGridLevelCount`.
+- Name types with nouns in `PascalCase`, such as `Sphere`, `ContactPair` and `ContactState`. Use `spatialGridLevel` for a particle search level and `spatialGridLevelIndex` for its index. The nested type `SpatialGridStorage::GridLevel` already identifies its domain.
 - Prefix every template parameter with `t_` followed by a `lowerCamelCase` name that describes its role, such as `t_hostRow`, `t_field` or `t_readOnly`. Give parameter packs plural names such as `t_selectedFields`. Name class templates and their nested classes in `PascalCase`, such as `HostDeviceStorage` and `FieldView`.
 - Use `lowerCamelCase` for functions. Start actions with a verb (`computeEffectiveMass()`, `updatePosition()`). Use the property name for a getter (`mass()`) and `set` for its setter (`setMass()`). Start boolean queries with `is`, `has` or `can`, as in `isActive()` and `hasContact()`.
 - Use `compute` to calculate a result from the supplied state. Use `update` when the call advances persistent history, even if it also returns a force or torque. Particle loads include both force and torque.
 - Use the same name for the same quantity in CPU and GPU calculations. Distinguish the contact material from a particle pair, and anchor separation from center separation.
 - Pair CPU and GPU execution files by operation. For example, use `cpu/updateParticleGridCellMapping.h` and `gpu/updateParticleGridCellMappingKernel.h` for particle-to-cell mapping updates, and `cpu/contactSearch.h` and `gpu/contactSearchKernel.h` for contact search. Use the same launcher name for the same operation on both backends, with the GPU overload taking its CUDA stream.
-- Prefix host functions that launch parallel work on CPU or GPU threads with `launch`, as in `launchUpdateParticleGridCellMapping()` and `NeighborRange::launchComputePrefixSumOnDevice()`. This includes launches through CUDA parallel algorithms. Suffix the `__global__` entry point executed by each thread with `Kernel`, as in `computeParticleCellHashesKernel()`. Storage transfers such as `upload(stream)` and `download(stream)` keep their operation names.
-- Use nouns in `lowerCamelCase` for variables, parameters and public fields, such as `particleId`, `timeStep` and `normalForce`. Append an underscore to private data members, as in `position_`. When an operand or direction matters, make it explicit. For example, `forceOnA` identifies the receiving particle and `normalFromAToB` identifies the normal direction.
+- Prefix host functions that launch parallel work on CPU or GPU threads with `launch`, as in `launchUpdateParticleGridCellMapping()` and `NeighborRange::launchComputePrefixSumOnDevice()`. This includes launches through CUDA parallel algorithms. Suffix the `__global__` entry point executed by each thread with `Kernel`, as in `computeParticleSpatialCellHashesKernel()`. Storage transfers such as `upload(stream)` and `download(stream)` keep their operation names.
+- End every non-static data member outside `src/math/` with exactly one underscore, as in `position_`, `force_` and `size_`. This applies to public, protected and private fields of classes and structs, including nested types, host and device views, arrays and references. Apply the rule throughout the repository, including examples, tutorials and validation cases.
+- Only the mathematical types defined in `src/math/` retain their mathematical notation. For example, `sphereStates[i].position_.x` combines a member of a host view with a component of `Vec3`. The type of a field does not exempt its owner from the rule.
+- Keep functions and static constants under their own naming rules. For example, `view.size_` is a data member, `storage.size()` is a function call and `k_pi` is a constant.
+- Use nouns in `lowerCamelCase` for local variables and parameters, such as `particleId`, `timeStep` and `normalForce`. When an operand or direction matters, make it explicit. For example, `forceOnA` identifies the receiving particle and `normalFromAToB` identifies the normal direction.
 - Use `torque` for any torque, including the torque from a force about a particle center and the section torque in a bond.
 - In every function, name each local variable, including short-lived intermediates, for the precise quantity or role it represents. For example, sphere initialization uses `momentOfInertia` for the scalar and `inertiaTensor` for the matrix. Mathematical functions may use conventional notation when its meaning is clear, such as `i` and `j` for matrix indices.
 - Prefix fixed named constants with `k_` followed by a `lowerCamelCase` name, such as `k_pi`, `k_defaultTimeStep` or `k_threadsPerBlock`. Use plain `lowerCamelCase` for a local `const` variable that holds a computed result, such as `const Real normalForce = computeNormalForce();`.
+
+### Contact search names
+
+Apply the same vocabulary to declarations, definitions, lambda parameters, kernel arguments and local variables.
+
+- Use `Index` for an object's identifier in its source table or local coordinate system, `Row` for a location in a reordered or packed table, `Offset` for a distance from a stated origin and `Count` for a length. A `sortedParticleRow` resolves to a `slaveParticleIndex`. Keep them separate even when both are integers.
+- Use `Begin` and `End` for half-open ranges. An inclusive prefix sum supplies the exclusive end offset. Use `minimum` and `maximum` for inclusive geometric limits. A grid level and a grid cell have different indices.
+- Identify the owner and target with `master` and `slave`. Use the particle type when it identifies the role unambiguously. Distinguish `surfaceNodeWorldPosition`, `queryLocalPosition`, `foldedMasterPosition` and `nearestSdfGridNodeOffset`. Record units and direction in the declaration when needed.
+- Distinguish a physical radius, a surface-node bounding radius and a conservative search bound. Use `particleVerletSkin` and `surfaceNodeVerletSkin` for the two buffer distances. When several batches share a signature, include the pair type, for example `sphereLevelSetVerletSkin`. Mark squared distances explicitly.
+- Use `find` for lookup, `detect` for a geometric contact test and `launchSearch` for parallel contact production. Keep `launchUpdateParticleGridCellMapping` distinct from the initial grid `build`. Use `hasEligible…Pairs` for model eligibility and `hasValid…` for cache state. A search may be eligible and return zero contacts.
+- Give each temporary a single role. In particular, distinguish candidate counts from active contact counts and node numbers from particle indices. Avoid shortened names such as `idx`, `pos` and `tmp` when they hide that distinction. Conventional coordinates such as `x`, `y` and `z` are appropriate inside interpolation formulas.
+
+### Grids, cells and coordinate frames
+
+A grid name must tell the reader what the grid represents. Use the same names in both execution backends, including lambda parameters and temporary variables.
+
+| Meaning | Examples |
+| --- | --- |
+| Particle search in world space | `spatialGrid`, `sphereSpatialGrid`, `levelSetParticleSpatialGrid`, `spatialGridLevelIndex` |
+| Search cell and occupied storage row | `minimumSpatialCellCoordinates`, `spatialCellHash`, `spatialCellRow`, `spatialCellRowEnd` |
+| Signed-distance field (SDF) in the geometry frame | `sdfGridOrigin`, `sdfGridSpacing`, `inverseSdfGridSpacing`, `sdfGridNodeCountsPerAxis` |
+| Interpolation in an SDF cell | `minimumSdfCellCoordinates`, `sdfCornerNodeIndices`, `nearestSdfGridNodeOffset` |
+| SPH neighbor lists | `fluidCellListUpdate_`, `wallCellListUpdate_` |
+| VTK output topology | `vtkCellCount`, `pointsPerVtkCell`, `vtkCellOffsets` |
+
+- Use `levelSetParticleSpatialGrid` for the spatial grid that indexes level-set particle centers. Every geometry supplies its own SDF samples. Use `spatialGrid` and `spatialCell` for particle search, and `sdfGrid` and `sdfCell` for geometry sampling. Avoid ambiguous names such as `grid`, `levelSetGrid` and `cell`.
+- Use the same grid terminology in member names, parameters, local variables and device views. Use `BySpatialGridLevel` for a collection indexed directly by level, such as `particleIndicesBySpatialGridLevel[spatialGridLevelIndex]`. Use `InSpatialGridLevelOrder` for a flat sequence, such as `particleIndicesInSpatialGridLevelOrder_`. Each level occupies a contiguous range in that sequence.
+- Keep spatial cell coordinates, hashes and packed rows distinct. The exclusive end of an occupied spatial cell range is the row just past its last entry. The maximum coordinates of a search box are inclusive. For SDF samples distinguish a local node index from the packed row obtained by adding `signedDistanceOffset`.
+- For triangle meshes, distinguish a surface vertex (`vertexIndex`), a triangle (`triangleIndex`) and a bounding volume hierarchy node (`hierarchyNodeIndex`).
+- Distinguish the surface node in the master frame, its world position and its position in the slave frame. Use `surfaceNodeInMasterFrame`, `surfaceNodeWorldPosition` and `surfaceNodeInSlaveFrame`. A periodic image can change the spatial query position without changing a particle's stored position.
+- Existing domain-qualified accessors such as `SpatialGridStorage::cells()` and `LevelSetGeometry::gridSpacing()` identify the grid through the owning type. Carry that meaning into the name of a local variable receiving their result. Generic indexing functions such as `linearGridIndex` can be used for multiple layouts.
 
 ## Declarations and definitions
 

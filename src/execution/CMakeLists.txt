@@ -1,6 +1,10 @@
 add_library(
     FunDEMGamma_execution STATIC
     cpu/contactSearch.cpp
+    cpu/contactSearchInternal.h
+    cpu/levelSetLevelSetContactSearch.cpp
+    cpu/sphereLevelSetContactSearch.cpp
+    cpu/sphereSphereContactSearch.cpp
     cpu/interactionForceAssembly.cpp
     cpu/motionIntegration.cpp
     cpu/updateParticleGridCellMapping.cpp

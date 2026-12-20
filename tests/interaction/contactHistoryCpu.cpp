@@ -1,5 +1,4 @@
 /// @file contactHistoryCpu.cpp
-#include "interaction/types/ContactHistoryRange.h"
 #include "interaction/types/LevelSetContact.h"
 #include "interaction/types/LevelSetContactHistory.h"
 #include "interaction/types/SphereRelatedContact.h"
@@ -60,33 +59,34 @@ namespace
     void checkLevelSetHistory()
     {
         std::array<LevelSetContactHistory, 2> histories{};
-        std::array<ContactHistoryRange, 2> ranges{};
+        std::array<int, 2> historyEndOffsets{};
         LevelSetContact previous;
         require(histories[0].slaveParticleIndex() == -1 && histories[0].tangentialSpringDeformation() == Vec3{} &&
                 !histories[0].tryRestore(previous), "unassigned nodal history");
 
         const std::array<Vec3, 2> nodeDeformations{Vec3::unitX(), Vec3::unitY()};
         previous.setParticleIndices(2, 5);
-        for (int nodeIndex = 0; nodeIndex < 2; ++nodeIndex)
+        for (int globalSurfaceNodeIndex = 0; globalSurfaceNodeIndex < 2; ++globalSurfaceNodeIndex)
         {
-            previous.setGlobalSurfaceNodeIndex(nodeIndex);
-            previous.setTangentialSpringDeformation(nodeDeformations[nodeIndex]);
-            histories[nodeIndex].capture(previous);
-            ranges[nodeIndex].setEndOffset(nodeIndex + 1);
+            previous.setGlobalSurfaceNodeIndex(globalSurfaceNodeIndex);
+            previous.setTangentialSpringDeformation(nodeDeformations[globalSurfaceNodeIndex]);
+            histories[globalSurfaceNodeIndex].capture(previous);
+            historyEndOffsets[globalSurfaceNodeIndex] = globalSurfaceNodeIndex + 1;
         }
         LevelSetContact current;
         current.setArea(0.25);
         current.setTangentialElasticEnergy(3);
-        for (int nodeIndex = 0; nodeIndex < 2; ++nodeIndex)
+        for (int globalSurfaceNodeIndex = 0; globalSurfaceNodeIndex < 2; ++globalSurfaceNodeIndex)
         {
             current.setParticleIndices(2, 5);
-            current.setGlobalSurfaceNodeIndex(nodeIndex);
-            const int beginOffset = nodeIndex == 0 ? 0 : ranges[nodeIndex - 1].endOffset();
-            const int endOffset = ranges[nodeIndex].endOffset();
+            current.setGlobalSurfaceNodeIndex(globalSurfaceNodeIndex);
+            const int beginOffset = globalSurfaceNodeIndex == 0 ? 0 : historyEndOffsets[globalSurfaceNodeIndex - 1];
+            const int endOffset = historyEndOffsets[globalSurfaceNodeIndex];
             require(endOffset == beginOffset + 1 && histories[beginOffset].tryRestore(current) &&
-                    current.tangentialSpringDeformation() == nodeDeformations[nodeIndex] &&
-                    current.area() == 0.25 && current.tangentialElasticEnergy() == 3 &&
-                    current.globalSurfaceNodeIndex() == nodeIndex, "nodal history within the selected owner range");
+                        current.tangentialSpringDeformation() == nodeDeformations[globalSurfaceNodeIndex] &&
+                        current.area() == 0.25 && current.tangentialElasticEnergy() == 3 &&
+                        current.globalSurfaceNodeIndex() == globalSurfaceNodeIndex,
+                    "nodal history within the selected owner range");
         }
         current.setParticleIndices(2, 9);
         require(!histories[1].tryRestore(current) && current.tangentialSpringDeformation() == Vec3::unitY(),

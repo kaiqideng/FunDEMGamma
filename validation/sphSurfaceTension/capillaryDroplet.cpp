@@ -97,24 +97,24 @@ namespace
             Vec3 center{};
             Real corePressure = 0, speedSquared = 0, peakSpeed = 0;
             std::size_t coreCount = 0;
-            for (const auto& particle : state.fluid)
+            for (const auto& particle : state.fluid_)
             {
-                center += particle.position;
-                speedSquared += dot(particle.velocity, particle.velocity);
-                peakSpeed = std::max(peakSpeed, norm(particle.velocity));
+                center += particle.position_;
+                speedSquared += dot(particle.velocity_, particle.velocity_);
+                peakSpeed = std::max(peakSpeed, norm(particle.velocity_));
             }
-            if (state.fluid.size() != count_ || !isFinite(speedSquared))
+            if (state.fluid_.size() != count_ || !isFinite(speedSquared))
             {
                 throw std::runtime_error("Invalid droplet particle count or velocity.");
             }
             center = center / count_;
             Real axial = 0, radial = 0;
-            for (const auto& particle : state.fluid)
+            for (const auto& particle : state.fluid_)
             {
-                const Vec3 point = particle.position - center;
+                const Vec3 point = particle.position_ - center;
                 if (norm(point) < 0.5 * k_radius)
                 {
-                    corePressure += particle.pressure;
+                    corePressure += particle.pressure_;
                     ++coreCount;
                 }
                 axial += point.z * point.z;
@@ -124,7 +124,7 @@ namespace
             {
                 throw std::runtime_error("Empty or non-finite droplet sample.");
             }
-            trace_ << state.acceptedTime << ',' << state.positionCommitTime << ',' << corePressure / coreCount << ','
+            trace_ << state.acceptedTime_ << ',' << state.positionCommitTime_ << ',' << corePressure / coreCount << ','
                    << std::sqrt(speedSquared / count_) << ',' << peakSpeed << ',' << norm(center) << ','
                    << (2 * axial - radial) / (axial + radial) << '\n';
         }

@@ -8,7 +8,7 @@
 
 namespace fundem
 {
-    /// A geometry-local axis through the grid frame origin used for the swept search envelope.
+    /// A geometry-local axis through the shape origin used for the swept search envelope.
     enum class LevelSetVerletEnvelopeAxis : int
     {
         None = -1,
@@ -29,25 +29,28 @@ namespace fundem
     namespace detail
     {
         inline constexpr Real k_trilinearRoundoff = 12 * std::numeric_limits<Real>::epsilon();
-        inline constexpr Real k_levelSetParticleCellInterpolationRoundoff = 16 * std::numeric_limits<Real>::epsilon();
+        inline constexpr Real k_sdfCellInterpolationRoundoff = 16 * std::numeric_limits<Real>::epsilon();
     } // namespace detail
 
-    /// Checks whether a trilinear cell can contain a point at the contact threshold or below.
-    /// @param cornerDistances Eight finite SDF samples [m].
+    /// Checks whether a trilinear SDF cell can contain a point at the contact threshold or below.
+    /// @param sdfCellCornerDistances Eight finite SDF samples [m].
     /// @param contactThreshold Maximum distance for a possible contact. Zero for a surface node [m].
-    FUNDEM_MATH_HD inline bool canLevelSetParticleContactCellContainContact(
-        const Real (&cornerDistances)[8], Real contactThreshold = 0) noexcept
+    FUNDEM_MATH_HD inline bool canSdfCellContainContact(
+        const Real (&sdfCellCornerDistances)[8], Real contactThreshold = 0) noexcept
     {
-        Real minimumDistance = cornerDistances[0];
-        Real maximumMagnitude = detail::abs(minimumDistance);
-        for (int corner = 1; corner < 8; ++corner)
+        Real minimumSignedDistance = sdfCellCornerDistances[0];
+        Real maximumDistanceMagnitude = detail::abs(minimumSignedDistance);
+        for (int sdfCornerIndex = 1; sdfCornerIndex < 8; ++sdfCornerIndex)
         {
-            minimumDistance = cornerDistances[corner] < minimumDistance ? cornerDistances[corner] : minimumDistance;
-            maximumMagnitude = detail::max(maximumMagnitude, detail::abs(cornerDistances[corner]));
+            minimumSignedDistance = sdfCellCornerDistances[sdfCornerIndex] < minimumSignedDistance
+                                        ? sdfCellCornerDistances[sdfCornerIndex]
+                                        : minimumSignedDistance;
+            maximumDistanceMagnitude =
+                detail::max(maximumDistanceMagnitude, detail::abs(sdfCellCornerDistances[sdfCornerIndex]));
         }
         // Pad only the candidate cell bound. Contact detection uses the unadjusted interpolated distance.
-        const Real roundoff = (detail::k_trilinearRoundoff + detail::k_levelSetParticleCellInterpolationRoundoff) *
-            (contactThreshold + maximumMagnitude);
-        return minimumDistance <= contactThreshold + roundoff;
+        const Real sdfInterpolationRoundoff = (detail::k_trilinearRoundoff + detail::k_sdfCellInterpolationRoundoff) *
+            (contactThreshold + maximumDistanceMagnitude);
+        return minimumSignedDistance <= contactThreshold + sdfInterpolationRoundoff;
     }
 } // namespace fundem

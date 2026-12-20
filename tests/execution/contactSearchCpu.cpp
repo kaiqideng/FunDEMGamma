@@ -3,7 +3,9 @@
 #include "execution/cpu/updateParticleGridCellMapping.h"
 #include "geometry/storage/GeometryStorage.h"
 #include "interaction/storage/LevelSetInteractionStorage.h"
+#include "interaction/storage/LevelSetParticleSurfaceNodeNeighborStorage.h"
 #include "interaction/storage/SphereRelatedInteractionStorage.h"
+#include "interaction/storage/SphereRelatedVerletStorage.h"
 #include "spatialGrid/storage/SpatialGridStorage.h"
 
 #include <algorithm>
@@ -23,6 +25,24 @@ namespace
         if (!condition)
         {
             throw std::runtime_error(message);
+        }
+    }
+
+    /// Checks the unassigned indices and zero reference centers of newly exposed host cache rows.
+    void checkNeighborCacheDefaults()
+    {
+        SphereRelatedVerletStorage sphereNeighbors;
+        sphereNeighbors.reset(1, 1);
+        require(sphereNeighbors.masterReferencePositions().host(0) == Vec3{} &&
+                    sphereNeighbors.slaveReferencePositions().host(0) == Vec3{},
+                "CPU neighbor reference position defaults");
+        LevelSetParticleSurfaceNodeNeighborStorage nodeNeighbors;
+        for (auto* indices : {&sphereNeighbors.slaveParticleIndices(), &nodeNeighbors.activeGlobalSurfaceNodeIndices(),
+                              &nodeNeighbors.particleNeighborRowIndices()})
+        {
+            indices->add(7);
+            indices->resizeHost(2);
+            require(indices->host(0) == 7 && indices->host(1) == -1, "CPU neighbor index growth");
         }
     }
 
@@ -52,9 +72,9 @@ namespace
             const Vec3 position{(sphereIndex % 17) * 0.375, (sphereIndex / 17 % 7) * 0.375, (sphereIndex / 119) * 0.375};
             addSphere(spheres, position, sphereIndex % 31 == 0 ? 1.125 : (sphereIndex % 2 == 0 ? 0.25 : 0.125), sphereIndex % 13 == 0 ? 0 : 1);
         }
-        SpatialGridStorage grid;
+        SpatialGridStorage sphereSpatialGrid;
         // Deliberately place a few spheres beyond the grid boundaries.
-        grid.build(spheres, {0.25, 0, 0}, {6, 2, 1});
+        sphereSpatialGrid.build(spheres, {0.25, 0, 0}, {6, 2, 1});
         SphereRelatedInteractionStorage batch;
         batch.build(spheres);
         for (int step = 0; step < 2; ++step)
@@ -64,8 +84,8 @@ namespace
                 spheres.host(0).setPosition({20, 2, 1});
                 spheres.host(34).setPosition(spheres.host(1).position());
             }
-            launchUpdateParticleGridCellMapping(grid, spheres);
-            const int count = launchSearchSphereSphereContacts(batch, spheres, grid);
+            launchUpdateParticleGridCellMapping(sphereSpatialGrid, spheres);
+            const int count = launchSearchSphereSphereContacts(batch, spheres, sphereSpatialGrid);
             std::map<Pair, Real> expected;
             for (int sphereIndex = 0; sphereIndex < static_cast<int>(spheres.size()); ++sphereIndex)
             {
@@ -109,28 +129,31 @@ namespace
         GeometryStorage geometries;
         SphereStorage spheres;
         LevelSetParticleStorage particles;
-        SpatialGridStorage sphereGrid, levelSetGrid;
-        sphereGrid.build(spheres, {}, {1, 1, 1});
-        levelSetGrid.build(particles, geometries, {}, {1, 1, 1});
-        launchUpdateParticleGridCellMapping(sphereGrid, spheres);
-        launchUpdateParticleGridCellMapping(levelSetGrid, particles);
+        SpatialGridStorage sphereSpatialGrid, levelSetParticleSpatialGrid;
+        sphereSpatialGrid.build(spheres, {}, {1, 1, 1});
+        levelSetParticleSpatialGrid.build(particles, geometries, {}, {1, 1, 1});
+        launchUpdateParticleGridCellMapping(sphereSpatialGrid, spheres);
+        launchUpdateParticleGridCellMapping(levelSetParticleSpatialGrid, particles);
         SphereRelatedInteractionStorage sphereBatch;
         LevelSetInteractionStorage levelSetBatch;
         sphereBatch.build(spheres);
         levelSetBatch.build(particles, geometries);
-        require(launchSearchSphereSphereContacts(sphereBatch, spheres, sphereGrid) == 0 &&
-                launchSearchSphereLevelSetContacts(sphereBatch, spheres, particles, geometries, levelSetGrid) == 0 &&
-                launchSearchLevelSetLevelSetContacts(levelSetBatch, particles, geometries, levelSetGrid) == 0, "empty searches");
+        require(launchSearchSphereSphereContacts(sphereBatch, spheres, sphereSpatialGrid) == 0 &&
+                    launchSearchSphereLevelSetContacts(
+                        sphereBatch, spheres, particles, geometries, levelSetParticleSpatialGrid) == 0 &&
+                    launchSearchLevelSetLevelSetContacts(
+                        levelSetBatch, particles, geometries, levelSetParticleSpatialGrid) == 0,
+                "empty searches");
         sphereBatch.captureContactHistory();
         levelSetBatch.captureContactHistory();
     }
 
-    void checkHistoryAcrossGridLevels()
+    void checkHistoryAcrossSpatialGridLevels()
     {
         SphereStorage spheres;
         addSphere(spheres, {}, 1.5, 1);
         addSphere(spheres, {1.8, 0, 0}, 0.5, 1);
-        SpatialGridStorage grid;
+        SpatialGridStorage levelSetParticleSpatialGrid;
         SphereRelatedInteractionStorage batch;
         for (int step = 0; step < 3; ++step)
         {
@@ -143,11 +166,12 @@ namespace
                 // Retain the third owner and enlarge its radius to return to the original single size band.
                 spheres.host<Sphere::RadiusField>(2) = 0.5;
             }
-            grid.build(spheres, {-3, -3, -3}, {13, 3, 3});
-            require(grid.gridLevelCount() == (step == 1 ? 2 : 1), "grid repartition fixture");
+            levelSetParticleSpatialGrid.build(spheres, {-3, -3, -3}, {13, 3, 3});
+            require(levelSetParticleSpatialGrid.gridLevelCount() == (step == 1 ? 2 : 1), "grid repartition fixture");
             batch.build(spheres);
-            launchUpdateParticleGridCellMapping(grid, spheres);
-            require(launchSearchSphereSphereContacts(batch, spheres, grid) == 1, "missing persistent sphere contact");
+            launchUpdateParticleGridCellMapping(levelSetParticleSpatialGrid, spheres);
+            require(launchSearchSphereSphereContacts(batch, spheres, levelSetParticleSpatialGrid) == 1,
+                    "missing persistent sphere contact");
             auto& contact = batch.contacts().host(0);
             require(contact.masterParticleIndex() == 1 && contact.slaveParticleIndex() == 0, "reversed sphere history");
             if (step > 0)
@@ -176,24 +200,24 @@ namespace
     int addShape(GeometryStorage& geometries, bool capsule, Real halfWidth)
     {
         GeometryInput shape;
-        constexpr Real k_spacing = 0.125;
-        const int halfCount = capsule ? 16 : static_cast<int>(halfWidth / k_spacing) + 1;
-        const Real lower = -halfCount * k_spacing;
+        constexpr Real k_sdfGridSpacing = 0.125;
+        const int halfCount = capsule ? 16 : static_cast<int>(halfWidth / k_sdfGridSpacing) + 1;
+        const Real lower = -halfCount * k_sdfGridSpacing;
         const int count = 2 * halfCount + 1;
-        shape.setGrid({lower, lower, lower}, {count, count, count}, k_spacing);
-        std::vector<SignedDistance> samples;
+        shape.setGrid({lower, lower, lower}, {count, count, count}, k_sdfGridSpacing);
+        std::vector<Real> samples;
         for (int z = -halfCount; z <= halfCount; ++z)
         {
             for (int y = -halfCount; y <= halfCount; ++y)
             {
                 for (int x = -halfCount; x <= halfCount; ++x)
                 {
-                    const Vec3 samplePosition{k_spacing * x, k_spacing * y, k_spacing * z};
+                    const Vec3 samplePosition{k_sdfGridSpacing * x, k_sdfGridSpacing * y, k_sdfGridSpacing * z};
                     const Vec3 cubeOffset{std::abs(samplePosition.x) - halfWidth, std::abs(samplePosition.y) - halfWidth, std::abs(samplePosition.z) - halfWidth};
                     const Real distanceValue = capsule ? norm(Vec3{std::max(0., std::abs(samplePosition.x) - 1), samplePosition.y, samplePosition.z}) - 0.625 :
                         norm(Vec3{std::max(0., cubeOffset.x), std::max(0., cubeOffset.y), std::max(0., cubeOffset.z)}) +
                         std::min(0., std::max({cubeOffset.x, cubeOffset.y, cubeOffset.z}));
-                    samples.emplace_back().setValue(distanceValue);
+                    samples.push_back(distanceValue);
                 }
             }
         }
@@ -236,12 +260,13 @@ namespace
             addSphere(spheres, center - Vec3{0, 1.875, 0}, 0.3125, 0);
             addSphere(spheres, center + Vec3{0, 2.25, 0}, 0.3125, 1);
         }
-        SpatialGridStorage grid;
-        grid.build(capsules, shapes, {-2, -2, -1}, {320, 2, 1});
+        SpatialGridStorage levelSetParticleSpatialGrid;
+        levelSetParticleSpatialGrid.build(capsules, shapes, {-2, -2, -1}, {320, 2, 1});
         SphereRelatedInteractionStorage batch;
         batch.build(spheres);
-        launchUpdateParticleGridCellMapping(grid, capsules);
-        const int count = launchSearchSphereLevelSetContacts(batch, spheres, capsules, shapes, grid);
+        launchUpdateParticleGridCellMapping(levelSetParticleSpatialGrid, capsules);
+        const int count =
+            launchSearchSphereLevelSetContacts(batch, spheres, capsules, shapes, levelSetParticleSpatialGrid);
         std::map<Pair, Real> expected;
         for (int sphereIndex = 0; sphereIndex < static_cast<int>(spheres.size()); ++sphereIndex)
         {
@@ -284,8 +309,8 @@ namespace
             addLevelSet(particles, center + Vec3{1.125, 0.875, 0.875}, smallCube, 0.25);
             addLevelSet(particles, center, cube, 0);
         }
-        SpatialGridStorage grid;
-        grid.build(particles, shapes, {-2, -2, -2}, {8.0 * k_groups, 2, 2});
+        SpatialGridStorage levelSetParticleSpatialGrid;
+        levelSetParticleSpatialGrid.build(particles, shapes, {-2, -2, -2}, {8.0 * k_groups, 2, 2});
         // Enumerate all slave cubes directly, including contacts exactly on a face, edge or corner.
         std::map<Pair, Real> allNodePairs;
         for (int master = 1; master < static_cast<int>(particles.size()); master += 3)
@@ -312,10 +337,11 @@ namespace
         }
         LevelSetInteractionStorage batch;
         batch.build(particles, shapes);
-        launchUpdateParticleGridCellMapping(grid, particles);
+        launchUpdateParticleGridCellMapping(levelSetParticleSpatialGrid, particles);
         for (int step = 0; step < 2; ++step)
         {
-            const int count = launchSearchLevelSetLevelSetContacts(batch, particles, shapes, grid);
+            const int count =
+                launchSearchLevelSetLevelSetContacts(batch, particles, shapes, levelSetParticleSpatialGrid);
             auto expected = allNodePairs;
             require(count == 8 * k_groups && count == static_cast<int>(expected.size()) && batch.contactCount() == count,
                     "cube face node count");
@@ -368,9 +394,10 @@ int main()
     const int capsule = addShape(shapes, true, 0);
     const int cube = addShape(shapes, false, 1);
     const int smallCube = addShape(shapes, false, 0.125);
+    checkNeighborCacheDefaults();
     checkSpherePairs();
     checkSphereCapsule(shapes, capsule);
     checkCubeCorners(shapes, smallCube, cube);
     checkEmptyBatches();
-    checkHistoryAcrossGridLevels();
+    checkHistoryAcrossSpatialGridLevels();
 }

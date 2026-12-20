@@ -43,20 +43,20 @@ namespace
     {
     public:
         TemporaryDirectory()
-            : path(fs::temp_directory_path() /
+            : path_(fs::temp_directory_path() /
                   ("fundemgamma-periodic-history-" + std::to_string(
                       std::chrono::steady_clock::now().time_since_epoch().count())))
         {
-            require(fs::create_directory(path), "Could not create the periodic history test directory.");
+            require(fs::create_directory(path_), "Could not create the periodic history test directory.");
         }
 
         ~TemporaryDirectory()
         {
             std::error_code error;
-            fs::remove_all(path, error);
+            fs::remove_all(path_, error);
         }
 
-        const fs::path path;
+        const fs::path path_;
     };
 
     /// Clears the loads after observing the spring so both particles keep their prescribed initial velocities.
@@ -64,11 +64,11 @@ namespace
     template <class t_particle>
     void clearLoads(const DEMParticleStatesHost<t_particle>& states)
     {
-        for (std::size_t row = 0; row < states.size; ++row)
+        for (std::size_t row = 0; row < states.size_; ++row)
         {
             const auto state = states[row];
-            state.force = {};
-            state.torque = {};
+            state.force_ = {};
+            state.torque_ = {};
         }
     }
 
@@ -78,12 +78,12 @@ namespace
     template <class t_particleStorage>
     void clearLoads(const DEMParticleStatesDevice<t_particleStorage>& states, cudaStream_t stream)
     {
-        if (states.size != 0)
+        if (states.size_ != 0)
         {
             throwOnCudaError(cudaMemsetAsync(
-                states.template fieldData<PointMass::ForceField>(), 0, states.size * sizeof(Vec3), stream));
+                states.template fieldData<PointMass::ForceField>(), 0, states.size_ * sizeof(Vec3), stream));
             throwOnCudaError(cudaMemsetAsync(
-                states.template fieldData<RigidBody::TorqueField>(), 0, states.size * sizeof(Vec3), stream));
+                states.template fieldData<RigidBody::TorqueField>(), 0, states.size_ * sizeof(Vec3), stream));
         }
     }
 
@@ -131,8 +131,8 @@ namespace
 
     struct LevelSetParticleVerletSkins
     {
-        Real particle;
-        Real surfaceNode;
+        Real particle_;
+        Real surfaceNode_;
     };
 
     /// Runs an overlapping pair with constant slip while the periodic master crosses an x face.
@@ -180,7 +180,7 @@ namespace
             setSphereSphereVerletSkin(sphereSkin_);
             if (verletSkins_)
             {
-                setLevelSetParticleVerletSkin(verletSkins_->particle, verletSkins_->surfaceNode);
+                setLevelSetParticleVerletSkin(verletSkins_->particle_, verletSkins_->surfaceNode_);
             }
             addSteps(k_steps);
 
@@ -207,17 +207,19 @@ namespace
                 cube.setTargetSurfaceSpacing(0.375);
                 cube.buildLevelsetGrid(Real{0.125});
                 const int geometryIndex = static_cast<int>(add(cube));
-                const auto nodeCount = geometries().surfaceNodeCount(geometryIndex);
-                for (std::size_t node = 0; node < nodeCount; ++node)
+                const auto geometrySurfaceNodeCount = geometries().surfaceNodeCount(geometryIndex);
+                for (std::size_t localSurfaceNodeIndex = 0; localSurfaceNodeIndex < geometrySurfaceNodeCount;
+                     ++localSurfaceNodeIndex)
                 {
-                    const Vec3 position = geometries().surfaceNode(geometryIndex, node).localPosition();
+                    const Vec3 position =
+                        geometries().surfaceNode(geometryIndex, localSurfaceNodeIndex).localPosition();
                     if (norm(position - Vec3{0.375, 0, 0}) < 1e-12)
                     {
-                        masterSurfaceNode_ = node;
+                        masterSurfaceNode_ = localSurfaceNodeIndex;
                         break;
                     }
                 }
-                require(masterSurfaceNode_ < nodeCount, "Could not find the master face center.");
+                require(masterSurfaceNode_ < geometrySurfaceNodeCount, "Could not find the master face center.");
                 LevelSetParticle master;
                 master.setGeometryAndParticleMaterialIndices(geometries(), particleMaterials(), geometryIndex, 0);
                 master.setPosition(masterPosition);
@@ -347,8 +349,8 @@ namespace
         /// Checks that this fixture uses the requested caches after force evaluation.
         void checkVerletCaches(const LevelSetInteractionStorage& interactions) const
         {
-            const bool usesParticleCache = !verletSkins_ || verletSkins_->particle > 0;
-            const bool usesSurfaceNodeCache = !verletSkins_ || verletSkins_->surfaceNode > 0;
+            const bool usesParticleCache = !verletSkins_ || verletSkins_->particle_ > 0;
+            const bool usesSurfaceNodeCache = !verletSkins_ || verletSkins_->surfaceNode_ > 0;
             require(interactions.hasValidParticleNeighborCache() == usesParticleCache,
                     "The level-set particle neighbor cache did not match the requested skin.");
             require(interactions.hasValidSurfaceNodeNeighborCache() == usesSurfaceNodeCache,
@@ -565,22 +567,22 @@ int main(int argc, char* argv[])
             throw std::invalid_argument("Unknown periodic history execution mode.");
         }
         const TemporaryDirectory directory;
-        compareHistories(directory.path / "spheres", mode, false);
-        compareHistories(directory.path / "sphere-verlet", mode, false, std::nullopt, 0.60);
-        compareHistories(directory.path / "level-set", mode, true);
+        compareHistories(directory.path_ / "spheres", mode, false);
+        compareHistories(directory.path_ / "sphere-verlet", mode, false, std::nullopt, 0.60);
+        compareHistories(directory.path_ / "level-set", mode, true);
         // The two skins trigger at different steps as the master crosses the seam.
         compareHistories(
-            directory.path / "level-set-particle-verlet", mode, true, LevelSetParticleVerletSkins{0.60, 0});
-        compareHistories(directory.path / "level-set-particle-surface-node-verlet", mode, true,
+            directory.path_ / "level-set-particle-verlet", mode, true, LevelSetParticleVerletSkins{0.60, 0});
+        compareHistories(directory.path_ / "level-set-particle-surface-node-verlet", mode, true,
                          LevelSetParticleVerletSkins{0.60, 0.38});
-        checkBoundaryChanges(directory.path / "sphere-boundary-changes", mode, false);
-        checkBoundaryChanges(directory.path / "sphere-verlet-reinitialize", mode, false, std::nullopt, 0.60);
-        checkBoundaryChanges(directory.path / "level-set-boundary-changes", mode, true);
-        checkBoundaryChanges(directory.path / "level-set-particle-verlet-reinitialize", mode, true,
+        checkBoundaryChanges(directory.path_ / "sphere-boundary-changes", mode, false);
+        checkBoundaryChanges(directory.path_ / "sphere-verlet-reinitialize", mode, false, std::nullopt, 0.60);
+        checkBoundaryChanges(directory.path_ / "level-set-boundary-changes", mode, true);
+        checkBoundaryChanges(directory.path_ / "level-set-particle-verlet-reinitialize", mode, true,
                              LevelSetParticleVerletSkins{0.60, 0.38});
         if (mode == DEMExecutionMode::Cpu)
         {
-            checkAutomaticPeriodicReach(directory.path / "automatic-verlet-periodic-reach");
+            checkAutomaticPeriodicReach(directory.path_ / "automatic-verlet-periodic-reach");
         }
     }
     catch (const std::exception& error)

@@ -4,7 +4,7 @@
 int main()
 {
     using namespace fundem;
-    for (int result : {test::checkSphereDetection(), test::checkCellBoundaries(), test::checkLevelSetDetection()})
+    for (int result : {test::checkSphereDetection(), test::checkSdfCellBoundaries(), test::checkLevelSetDetection()})
     {
         if (result != 0)
         {
@@ -13,19 +13,26 @@ int main()
     }
 
     GeometryStorage storage;
-    test::addDetectionGrids(storage);
-    const auto& grid = storage.geometry(1);
-    int corners[8]{};
-    Vec3 nodeOffset;
-    if (!findLevelSetCell(corners, nodeOffset, {2.625, -2.75, 5.125}, grid.gridOrigin(), grid.gridNodeCountsPerAxis(),
-                          grid.gridSpacing(), grid.inverseGridSpacing()))
+    test::addDetectionSdfGrids(storage);
+    const auto& sampledGeometry = storage.geometry(1);
+    int sdfCornerNodeIndices[8]{};
+    Vec3 nearestSdfGridNodeOffset;
+    if (!findSdfInterpolationCell(sdfCornerNodeIndices,
+                                  nearestSdfGridNodeOffset,
+                                  {2.625, -2.75, 5.125},
+                                  sampledGeometry.gridOrigin(),
+                                  sampledGeometry.gridNodeCountsPerAxis(),
+                                  sampledGeometry.gridSpacing(),
+                                  sampledGeometry.inverseGridSpacing()))
     {
         return test::reportDetectionResult(__LINE__);
     }
-    Real distances[8];
-    for (int cornerIndex = 0; cornerIndex < 8; ++cornerIndex)
+    Real sdfCornerSignedDistances[8];
+    for (int sdfCornerIndex = 0; sdfCornerIndex < 8; ++sdfCornerIndex)
     {
-        distances[cornerIndex] = storage.signedDistance(1, corners[cornerIndex]).value();
+        sdfCornerSignedDistances[sdfCornerIndex] =
+            storage.signedDistance(1, sdfCornerNodeIndices[sdfCornerIndex]);
     }
-    return test::reportDetectionResult(test::checkTrilinearContact(nodeOffset, distances, grid.inverseGridSpacing()));
+    return test::reportDetectionResult(test::checkTrilinearContact(
+        nearestSdfGridNodeOffset, sdfCornerSignedDistances, sampledGeometry.inverseGridSpacing()));
 }

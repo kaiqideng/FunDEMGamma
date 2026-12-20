@@ -3,9 +3,9 @@
 
 namespace fundem
 {
-    void GridCell::setCellHash(std::int64_t cellHash) noexcept
+    void GridCell::setCellHash(std::int64_t spatialCellHash) noexcept
     {
-        cellHash_ = cellHash;
+        cellHash_ = spatialCellHash;
     }
 
     void GridCell::setSortedParticleRowBegin(int sortedParticleRowBegin) noexcept

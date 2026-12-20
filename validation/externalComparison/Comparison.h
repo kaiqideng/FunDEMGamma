@@ -16,25 +16,25 @@ namespace fundem::validation
     class Check
     {
     public:
-        int step{0};
-        std::string metric;
-        std::string target;
-        std::string errorKind;
-        Real expected{0};
-        Real tolerance{0};
+        int step_{0};
+        std::string metric_;
+        std::string target_;
+        std::string errorKind_;
+        Real expected_{0};
+        Real tolerance_{0};
     };
 
     /// Stores the original case duration, loading and numerical criteria.
     class CaseSettings
     {
     public:
-        const char* id{nullptr};
-        const char* family{nullptr};
-        const char* historicalOutcome{nullptr};
-        Real timeStep{0};
-        int steps{0};
-        Vec3 gravity{};
-        std::vector<Check> checks;
+        const char* id_{nullptr};
+        const char* family_{nullptr};
+        const char* historicalOutcome_{nullptr};
+        Real timeStep_{0};
+        int steps_{0};
+        Vec3 gravity_{};
+        std::vector<Check> checks_;
     };
 
     /// Runs a reference case through the ordinary CPU DEMSolver lifecycle.
@@ -74,13 +74,13 @@ namespace fundem::validation
         class Body
         {
         public:
-            std::string id;
-            bool sphere{false};
-            std::size_t index{0};
-            Vec3 initialPosition{};
-            Vec3 initialVelocity{};
-            Vec3 completedVelocity{};
-            Vec3 completedAngularVelocity{};
+            std::string id_;
+            bool sphere_{false};
+            std::size_t index_{0};
+            Vec3 initialPosition_{};
+            Vec3 initialVelocity_{};
+            Vec3 completedVelocity_{};
+            Vec3 completedAngularVelocity_{};
         };
 
         /// Returns a particle row corresponding to a source body identity.

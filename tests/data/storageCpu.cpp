@@ -1,4 +1,5 @@
 /// @file storageCpu.cpp
+#include "data/HostDeviceStorage.h"
 #include "material/storage/ParticleMaterialStorage.h"
 #include "material/types/ParticleMaterial.h"
 
@@ -25,6 +26,21 @@ namespace
 int main()
 {
     using namespace fundem;
+    HostDeviceStorage<int> indices(2, -1);
+    HostDeviceStorage<int> endOffsets(2);
+    const auto& readOnlyIndices = indices;
+    static_assert(std::is_same_v<decltype(indices.host(0)), int&>);
+    static_assert(std::is_same_v<decltype(readOnlyIndices.host(0)), const int&>);
+    require(indices.host(1) == -1 && endOffsets.host(1) == 0, "independent defaults for integer tables");
+    indices.host(0) = 6;
+    indices.add(12);
+    indices.removeAt(1);
+    indices.resizeHost(4);
+    require(indices.host(0) == 6 && indices.host(1) == 12 && indices.host(3) == -1, "grow index rows");
+    indices.resizeHost(1);
+    indices.resizeHost(2);
+    require(indices.host(1) == -1 && indices.viewHost().host(0) == 6, "reuse index capacity");
+
     ParticleMaterialStorage particleMaterials;
     ParticleMaterial row;
     static_assert(std::is_same_v<decltype(particleMaterials.add(row)), std::size_t>);

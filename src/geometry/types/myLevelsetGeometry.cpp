@@ -2,7 +2,6 @@
 #include "myLevelsetGeometry.h"
 #include "math/FixedArray.h"
 
-#include "geometry/types/SignedDistance.h"
 #include "geometry/types/SurfaceNode.h"
 #include "math/Mat3.h"
 
@@ -55,17 +54,17 @@ namespace fundem
             isFixed);
     }
 
-    void myLevelsetGeometry::buildLevelsetGrid(Real gridSpacing, int paddingNodeCountPerSide)
+    void myLevelsetGeometry::buildLevelsetGrid(Real sdfGridSpacing, int paddingNodeCountPerSide)
     {
-        buildLevelsetGrid(gridSpacing, paddingNodeCountPerSide, isFixedByDefault());
+        buildLevelsetGrid(sdfGridSpacing, paddingNodeCountPerSide, isFixedByDefault());
     }
 
-    void myLevelsetGeometry::buildLevelsetGrid(Real gridSpacing, int paddingNodeCountPerSide, bool isFixed)
+    void myLevelsetGeometry::buildLevelsetGrid(Real sdfGridSpacing, int paddingNodeCountPerSide, bool isFixed)
     {
         Vec3 minimumSamplingPosition, maximumSamplingPosition;
         samplingBounds(minimumSamplingPosition, maximumSamplingPosition);
         buildSampledGeometry(
-            minimumSamplingPosition, maximumSamplingPosition, gridSpacing, paddingNodeCountPerSide, isFixed);
+            minimumSamplingPosition, maximumSamplingPosition, sdfGridSpacing, paddingNodeCountPerSide, isFixed);
     }
 
     bool myLevelsetGeometry::isFixedByDefault() const noexcept
@@ -82,7 +81,7 @@ namespace fundem
     void myLevelsetGeometry::buildSampledGeometry(
         const Vec3& minimumSamplingPosition,
         const Vec3& maximumSamplingPosition,
-        Real gridSpacing,
+        Real sdfGridSpacing,
         int paddingNodeCountPerSide,
         bool isFixed)
     {
@@ -93,33 +92,33 @@ namespace fundem
         {
             throw std::invalid_argument("Level-set sampling bounds must be finite with positive extent.");
         }
-        if (!isFinite(gridSpacing) || gridSpacing <= 0 || paddingNodeCountPerSide < 0)
+        if (!isFinite(sdfGridSpacing) || sdfGridSpacing <= 0 || paddingNodeCountPerSide < 0)
         {
             throw std::invalid_argument("Expected positive finite level-set spacing and nonnegative padding.");
         }
         // The spacing is positive. GeometryStorage requires its reciprocal for interpolation.
-        const Real inverseGridSpacing = 1 / gridSpacing;
-        if (!isFinite(inverseGridSpacing))
+        const Real inverseSdfGridSpacing = 1 / sdfGridSpacing;
+        if (!isFinite(inverseSdfGridSpacing))
         {
             throw std::invalid_argument("Level-set spacing does not have a finite reciprocal.");
         }
 
         GeometryInput input;
-        const std::size_t gridNodeCount = configureSamplingGrid(
-            input, minimumSamplingPosition, maximumSamplingPosition, gridSpacing, paddingNodeCountPerSide);
-        std::vector<SignedDistance> signedDistances(gridNodeCount);
+        const std::size_t sdfGridNodeCount = configureSdfGrid(
+            input, minimumSamplingPosition, maximumSamplingPosition, sdfGridSpacing, paddingNodeCountPerSide);
+        std::vector<Real> signedDistances(sdfGridNodeCount);
         launchSampleSignedDistances(signedDistances, input);
         input.setSignedDistances(std::move(signedDistances));
 
         Vec3 centroidInSourceFrame;
         if (!isFixed)
         {
-            integrateMassProperties(centroidInSourceFrame, input, inverseGridSpacing);
+            integrateMassProperties(centroidInSourceFrame, input, inverseSdfGridSpacing);
         }
-        std::vector<Vec3> surfacePositions;
+        std::vector<Vec3> surfaceNodePositions;
         std::vector<SurfaceTriangle> surfaceTriangles;
-        sampleSurface(surfacePositions, surfaceTriangles, gridSpacing);
-        input.setSurfaceNodes(buildSurfaceNodes(surfacePositions, surfaceTriangles, centroidInSourceFrame));
+        sampleSurface(surfaceNodePositions, surfaceTriangles, sdfGridSpacing);
+        input.setSurfaceNodes(buildSurfaceNodes(surfaceNodePositions, surfaceTriangles, centroidInSourceFrame));
         input.setSurfaceTriangles(std::move(surfaceTriangles));
 
         static_cast<GeometryInput&>(*this) = std::move(input);
@@ -127,55 +126,55 @@ namespace fundem
     }
 
     void myLevelsetGeometry::launchSampleSignedDistances(
-        std::vector<SignedDistance>& signedDistances,
-        const GeometryInput& samplingGrid) const
+        std::vector<Real>& signedDistances,
+        const GeometryInput& sdfGrid) const
     {
-        const auto& gridNodeCountsPerAxis = samplingGrid.gridNodeCountsPerAxis();
-        const Vec3& gridOriginInSourceFrame = samplingGrid.gridOrigin();
-        const Real gridSpacing = samplingGrid.gridSpacing();
-        const std::size_t gridNodesPerPlane =
-            static_cast<std::size_t>(gridNodeCountsPerAxis[0]) * gridNodeCountsPerAxis[1];
-        const int gridPlaneCount = gridNodeCountsPerAxis[2];
-        const auto sampleGridPlane = [&](int z)
+        const auto& sdfGridNodeCountsPerAxis = sdfGrid.gridNodeCountsPerAxis();
+        const Vec3& sdfGridOriginInSourceFrame = sdfGrid.gridOrigin();
+        const Real sdfGridSpacing = sdfGrid.gridSpacing();
+        const std::size_t sdfGridNodesPerPlane =
+            static_cast<std::size_t>(sdfGridNodeCountsPerAxis[0]) * sdfGridNodeCountsPerAxis[1];
+        const int sdfGridPlaneCount = sdfGridNodeCountsPerAxis[2];
+        const auto sampleSdfGridPlane = [&](int z)
         {
-            std::size_t gridNodeIndex = static_cast<std::size_t>(z) * gridNodesPerPlane;
-            for (int y = 0; y < gridNodeCountsPerAxis[1]; ++y)
+            std::size_t sdfGridNodeIndex = static_cast<std::size_t>(z) * sdfGridNodesPerPlane;
+            for (int y = 0; y < sdfGridNodeCountsPerAxis[1]; ++y)
             {
-                for (int x = 0; x < gridNodeCountsPerAxis[0]; ++x)
+                for (int x = 0; x < sdfGridNodeCountsPerAxis[0]; ++x)
                 {
-                    const Vec3 position =
-                        gridOriginInSourceFrame + Vec3{x * gridSpacing, y * gridSpacing, z * gridSpacing};
-                    const Real distance = evaluateSignedDistance(position);
-                    if (!isFinite(distance))
+                    const Vec3 sdfGridNodePosition =
+                        sdfGridOriginInSourceFrame + Vec3{x * sdfGridSpacing, y * sdfGridSpacing, z * sdfGridSpacing};
+                    const Real signedDistance = evaluateSignedDistance(sdfGridNodePosition);
+                    if (!isFinite(signedDistance))
                     {
                         throw std::domain_error("Level-set sampling produced a non-finite distance.");
                     }
-                    signedDistances[gridNodeIndex++].setValue(distance);
+                    signedDistances[sdfGridNodeIndex++] = signedDistance;
                 }
             }
         };
 
 #ifdef _OPENMP
-        constexpr std::size_t k_minimumParallelGridNodeCount = 4096;
-        if (signedDistances.size() >= k_minimumParallelGridNodeCount && omp_get_max_threads() > 1)
+        constexpr std::size_t k_minimumParallelSdfGridNodeCount = 4096;
+        if (signedDistances.size() >= k_minimumParallelSdfGridNodeCount && omp_get_max_threads() > 1)
         {
             std::exception_ptr firstSamplingError;
-            int firstFailedGridPlaneIndex = gridPlaneCount;
+            int firstFailedSdfGridPlaneIndex = sdfGridPlaneCount;
 #pragma omp parallel for schedule(static)
-            for (int z = 0; z < gridPlaneCount; ++z)
+            for (int z = 0; z < sdfGridPlaneCount; ++z)
             {
                 try
                 {
-                    sampleGridPlane(z);
+                    sampleSdfGridPlane(z);
                 }
                 catch (...)
                 {
                     // Keep the earliest error in grid order and rethrow it on the caller's thread.
 #pragma omp critical(fundem_level_set_sampling_error)
                     {
-                        if (z < firstFailedGridPlaneIndex)
+                        if (z < firstFailedSdfGridPlaneIndex)
                         {
-                            firstFailedGridPlaneIndex = z;
+                            firstFailedSdfGridPlaneIndex = z;
                             firstSamplingError = std::current_exception();
                         }
                     }
@@ -188,125 +187,125 @@ namespace fundem
             return;
         }
 #endif
-        for (int z = 0; z < gridPlaneCount; ++z)
+        for (int z = 0; z < sdfGridPlaneCount; ++z)
         {
-            sampleGridPlane(z);
+            sampleSdfGridPlane(z);
         }
     }
 
-    std::size_t myLevelsetGeometry::configureSamplingGrid(
+    std::size_t myLevelsetGeometry::configureSdfGrid(
         GeometryInput& input,
         const Vec3& minimumSamplingPosition,
         const Vec3& maximumSamplingPosition,
-        Real gridSpacing,
+        Real sdfGridSpacing,
         int paddingNodeCountPerSide)
     {
         constexpr int k_maxHalfAxisIntervalCount = (std::numeric_limits<int>::max() - 1) / 2;
-        constexpr std::size_t k_maxNodeCount = std::numeric_limits<int>::max();
+        constexpr std::size_t k_maxSdfGridNodeCount = std::numeric_limits<int>::max();
         const Vec3 halfExtent = (maximumSamplingPosition - minimumSamplingPosition) * 0.5;
         const Vec3 center = minimumSamplingPosition + halfExtent;
-        const Real paddingLength = paddingNodeCountPerSide * gridSpacing;
-        Vec3 gridOriginInSourceFrame;
-        FixedArray<int, 3> gridNodeCountsPerAxis{};
-        std::size_t gridNodeCount = 1;
-        for (std::size_t axis = 0; axis < gridNodeCountsPerAxis.size(); ++axis)
+        const Real paddingLength = paddingNodeCountPerSide * sdfGridSpacing;
+        Vec3 sdfGridOriginInSourceFrame;
+        FixedArray<int, 3> sdfGridNodeCountsPerAxis{};
+        std::size_t sdfGridNodeCount = 1;
+        for (std::size_t axis = 0; axis < sdfGridNodeCountsPerAxis.size(); ++axis)
         {
-            // The caller has verified that the grid spacing is positive.
-            const Real halfAxisIntervalCount = std::ceil((halfExtent[axis] + paddingLength) / gridSpacing);
+            // The caller has verified that the SDF grid spacing is positive.
+            const Real halfAxisIntervalCount = std::ceil((halfExtent[axis] + paddingLength) / sdfGridSpacing);
             if (!(halfAxisIntervalCount >= 1 && halfAxisIntervalCount <= k_maxHalfAxisIntervalCount))
             {
                 throw std::length_error("Level-set grid axis exceeds the int index range.");
             }
-            gridNodeCountsPerAxis[axis] = 2 * static_cast<int>(halfAxisIntervalCount) + 1;
+            sdfGridNodeCountsPerAxis[axis] = 2 * static_cast<int>(halfAxisIntervalCount) + 1;
             // Each axis has at least three nodes.
-            if (gridNodeCount > k_maxNodeCount / static_cast<std::size_t>(gridNodeCountsPerAxis[axis]))
+            if (sdfGridNodeCount > k_maxSdfGridNodeCount / static_cast<std::size_t>(sdfGridNodeCountsPerAxis[axis]))
             {
                 throw std::length_error("Level-set grid size exceeds the int index range.");
             }
-            gridNodeCount *= static_cast<std::size_t>(gridNodeCountsPerAxis[axis]);
-            gridOriginInSourceFrame[axis] = center[axis] - gridSpacing * halfAxisIntervalCount;
+            sdfGridNodeCount *= static_cast<std::size_t>(sdfGridNodeCountsPerAxis[axis]);
+            sdfGridOriginInSourceFrame[axis] = center[axis] - sdfGridSpacing * halfAxisIntervalCount;
         }
-        input.setGrid(gridOriginInSourceFrame, gridNodeCountsPerAxis, gridSpacing);
-        return gridNodeCount;
+        input.setGrid(sdfGridOriginInSourceFrame, sdfGridNodeCountsPerAxis, sdfGridSpacing);
+        return sdfGridNodeCount;
     }
 
-    Real myLevelsetGeometry::computeSmoothedSolidFraction(Real distanceInGridSpacings) noexcept
+    Real myLevelsetGeometry::computeSmoothedSolidFraction(Real distanceInSdfGridSpacings) noexcept
     {
         constexpr Real k_smoothingHalfWidth = 1.5;
-        if (distanceInGridSpacings <= -k_smoothingHalfWidth)
+        if (distanceInSdfGridSpacings <= -k_smoothingHalfWidth)
         {
             return 1;
         }
-        if (distanceInGridSpacings >= k_smoothingHalfWidth)
+        if (distanceInSdfGridSpacings >= k_smoothingHalfWidth)
         {
             return 0;
         }
-        const Real scaledDistance = -distanceInGridSpacings / k_smoothingHalfWidth;
+        const Real scaledDistance = -distanceInSdfGridSpacings / k_smoothingHalfWidth;
         return 0.5 * (1 + scaledDistance + std::sin(k_pi * scaledDistance) / k_pi);
     }
 
     void myLevelsetGeometry::integrateMassProperties(
-        Vec3& centroidInSourceFrame, GeometryInput& input, Real inverseGridSpacing)
+        Vec3& centroidInSourceFrame, GeometryInput& input, Real inverseSdfGridSpacing)
     {
-        const auto& gridNodeCountsPerAxis = input.gridNodeCountsPerAxis();
+        const auto& sdfGridNodeCountsPerAxis = input.gridNodeCountsPerAxis();
         const auto& signedDistances = input.signedDistances();
-        const Real spacing = input.gridSpacing();
-        const Real nodeVolume = spacing * spacing * spacing;
+        const Real sdfGridSpacing = input.gridSpacing();
+        const Real sdfNodeVolume = sdfGridSpacing * sdfGridSpacing * sdfGridSpacing;
 
         Real solidFractionSum = 0;
         Vec3 solidFractionWeightedPositionSum;
-        std::size_t gridNodeIndex = 0;
-        for (int z = 0; z < gridNodeCountsPerAxis[2]; ++z)
+        std::size_t sdfGridNodeIndex = 0;
+        for (int z = 0; z < sdfGridNodeCountsPerAxis[2]; ++z)
         {
-            for (int y = 0; y < gridNodeCountsPerAxis[1]; ++y)
+            for (int y = 0; y < sdfGridNodeCountsPerAxis[1]; ++y)
             {
-                for (int x = 0; x < gridNodeCountsPerAxis[0]; ++x)
+                for (int x = 0; x < sdfGridNodeCountsPerAxis[0]; ++x)
                 {
-                    const Real fraction =
-                        computeSmoothedSolidFraction(signedDistances[gridNodeIndex++].value() * inverseGridSpacing);
-                    const Vec3 positionFromGridOrigin{x * spacing, y * spacing, z * spacing};
-                    solidFractionSum += fraction;
-                    solidFractionWeightedPositionSum += fraction * positionFromGridOrigin;
+                    const Real solidFraction = computeSmoothedSolidFraction(
+                        signedDistances[sdfGridNodeIndex++] * inverseSdfGridSpacing);
+                    const Vec3 positionFromSdfGridOrigin{x * sdfGridSpacing, y * sdfGridSpacing, z * sdfGridSpacing};
+                    solidFractionSum += solidFraction;
+                    solidFractionWeightedPositionSum += solidFraction * positionFromSdfGridOrigin;
                 }
             }
         }
-        const Real volume = solidFractionSum * nodeVolume;
+        const Real volume = solidFractionSum * sdfNodeVolume;
         if (!isFinite(volume) || volume <= 0)
         {
             throw std::domain_error("Moving level-set geometry must have positive sampled volume.");
         }
         // Positive volume requires a positive solid fraction sum and node volume.
-        const Vec3 centroidFromGridOrigin = solidFractionWeightedPositionSum / solidFractionSum;
-        centroidInSourceFrame = input.gridOrigin() + centroidFromGridOrigin;
+        const Vec3 centroidFromSdfGridOrigin = solidFractionWeightedPositionSum / solidFractionSum;
+        centroidInSourceFrame = input.gridOrigin() + centroidFromSdfGridOrigin;
 
         Mat3 unitDensityInertiaTensor;
-        gridNodeIndex = 0;
-        for (int z = 0; z < gridNodeCountsPerAxis[2]; ++z)
+        sdfGridNodeIndex = 0;
+        for (int z = 0; z < sdfGridNodeCountsPerAxis[2]; ++z)
         {
-            for (int y = 0; y < gridNodeCountsPerAxis[1]; ++y)
+            for (int y = 0; y < sdfGridNodeCountsPerAxis[1]; ++y)
             {
-                for (int x = 0; x < gridNodeCountsPerAxis[0]; ++x)
+                for (int x = 0; x < sdfGridNodeCountsPerAxis[0]; ++x)
                 {
-                    const Real distance = signedDistances[gridNodeIndex++].value();
-                    const Real nodeMassAtUnitDensity =
-                        nodeVolume * computeSmoothedSolidFraction(distance * inverseGridSpacing);
+                    const Real signedDistance = signedDistances[sdfGridNodeIndex++];
+                    const Real sdfNodeMassAtUnitDensity =
+                        sdfNodeVolume * computeSmoothedSolidFraction(signedDistance * inverseSdfGridSpacing);
                     const Vec3 positionFromCentroid =
-                        Vec3{x * spacing, y * spacing, z * spacing} - centroidFromGridOrigin;
+                        Vec3{x * sdfGridSpacing, y * sdfGridSpacing, z * sdfGridSpacing} - centroidFromSdfGridOrigin;
                     unitDensityInertiaTensor(0, 0) +=
-                        nodeMassAtUnitDensity * (positionFromCentroid.y * positionFromCentroid.y +
+                        sdfNodeMassAtUnitDensity * (positionFromCentroid.y * positionFromCentroid.y +
                                                  positionFromCentroid.z * positionFromCentroid.z);
                     unitDensityInertiaTensor(1, 1) +=
-                        nodeMassAtUnitDensity * (positionFromCentroid.x * positionFromCentroid.x +
+                        sdfNodeMassAtUnitDensity * (positionFromCentroid.x * positionFromCentroid.x +
                                                  positionFromCentroid.z * positionFromCentroid.z);
                     unitDensityInertiaTensor(2, 2) +=
-                        nodeMassAtUnitDensity * (positionFromCentroid.x * positionFromCentroid.x +
+                        sdfNodeMassAtUnitDensity * (positionFromCentroid.x * positionFromCentroid.x +
                                                  positionFromCentroid.y * positionFromCentroid.y);
                     unitDensityInertiaTensor(0, 1) -=
-                        nodeMassAtUnitDensity * positionFromCentroid.x * positionFromCentroid.y;
+                        sdfNodeMassAtUnitDensity * positionFromCentroid.x * positionFromCentroid.y;
                     unitDensityInertiaTensor(0, 2) -=
-                        nodeMassAtUnitDensity * positionFromCentroid.x * positionFromCentroid.z;
+                        sdfNodeMassAtUnitDensity * positionFromCentroid.x * positionFromCentroid.z;
                     unitDensityInertiaTensor(1, 2) -=
-                        nodeMassAtUnitDensity * positionFromCentroid.y * positionFromCentroid.z;
+                        sdfNodeMassAtUnitDensity * positionFromCentroid.y * positionFromCentroid.z;
                 }
             }
         }
@@ -318,72 +317,74 @@ namespace fundem
             throw std::domain_error(
                 "Moving level-set geometry requires a positive definite unitDensityInertiaTensor tensor.");
         }
-        input.setGrid(-centroidFromGridOrigin, gridNodeCountsPerAxis, spacing);
+        input.setGrid(-centroidFromSdfGridOrigin, sdfGridNodeCountsPerAxis, sdfGridSpacing);
         input.setVolume(volume);
         input.setUnitDensityInertiaTensor(unitDensityInertiaTensor);
     }
 
     std::vector<SurfaceNode> myLevelsetGeometry::buildSurfaceNodes(
-        const std::vector<Vec3>& positions,
-        const std::vector<SurfaceTriangle>& triangles,
+        const std::vector<Vec3>& surfaceNodePositions,
+        const std::vector<SurfaceTriangle>& surfaceTriangles,
         const Vec3& centroidInSourceFrame)
     {
-        std::vector<SurfaceNode> nodes(positions.size());
-        for (std::size_t surfaceNodeIndex = 0; surfaceNodeIndex < nodes.size(); ++surfaceNodeIndex)
+        std::vector<SurfaceNode> surfaceNodes(surfaceNodePositions.size());
+        for (std::size_t surfaceNodeIndex = 0; surfaceNodeIndex < surfaceNodes.size(); ++surfaceNodeIndex)
         {
-            nodes[surfaceNodeIndex].setLocalPosition(positions[surfaceNodeIndex] - centroidInSourceFrame);
+            surfaceNodes[surfaceNodeIndex].setLocalPosition(surfaceNodePositions[surfaceNodeIndex] -
+                                                            centroidInSourceFrame);
         }
 
-        if (triangles.empty() && !nodes.empty())
+        if (surfaceTriangles.empty() && !surfaceNodes.empty())
         {
-            Real boundingRadius = 0;
-            for (const auto& node : nodes)
+            Real surfaceNodeBoundingRadius = 0;
+            for (const auto& surfaceNode : surfaceNodes)
             {
-                boundingRadius = std::max(boundingRadius, norm(node.localPosition()));
+                surfaceNodeBoundingRadius = std::max(surfaceNodeBoundingRadius, norm(surfaceNode.localPosition()));
             }
             // This fallback runs only when there is at least one node.
-            const Real nodeArea = 4 * k_pi * boundingRadius * boundingRadius / static_cast<Real>(nodes.size());
-            for (auto& node : nodes)
+            const Real surfaceNodeArea = 4 * k_pi * surfaceNodeBoundingRadius * surfaceNodeBoundingRadius /
+                                         static_cast<Real>(surfaceNodes.size());
+            for (auto& surfaceNode : surfaceNodes)
             {
-                node.setArea(nodeArea);
+                surfaceNode.setArea(surfaceNodeArea);
             }
         }
-        for (const auto& triangle : triangles)
+        for (const auto& triangle : surfaceTriangles)
         {
-            const auto& indices = triangle.nodeIndices();
+            const auto& surfaceNodeIndices = triangle.nodeIndices();
             if (!triangle.isValid())
             {
                 throw std::invalid_argument("Level-set surface triangle has invalid node indices.");
             }
-            for (const int index : indices)
+            for (const int surfaceNodeIndex : surfaceNodeIndices)
             {
-                if (static_cast<std::size_t>(index) >= nodes.size())
+                if (static_cast<std::size_t>(surfaceNodeIndex) >= surfaceNodes.size())
                 {
                     throw std::invalid_argument("Level-set triangle references an out-of-range node.");
                 }
             }
-            const Vec3& first = positions[indices[0]];
-            const Vec3& second = positions[indices[1]];
-            const Vec3& third = positions[indices[2]];
+            const Vec3& first = surfaceNodePositions[surfaceNodeIndices[0]];
+            const Vec3& second = surfaceNodePositions[surfaceNodeIndices[1]];
+            const Vec3& third = surfaceNodePositions[surfaceNodeIndices[2]];
             // The cross product gives twice the area. Each of the three nodes receives one third.
-            const Real nodeArea = norm(cross(second - first, third - first)) / 6;
-            if (!isFinite(nodeArea) || nodeArea <= 0)
+            const Real surfaceNodeArea = norm(cross(second - first, third - first)) / 6;
+            if (!isFinite(surfaceNodeArea) || surfaceNodeArea <= 0)
             {
                 throw std::invalid_argument("Level-set surface triangle must have finite positive area.");
             }
-            for (const int index : indices)
+            for (const int surfaceNodeIndex : surfaceNodeIndices)
             {
-                nodes[index].setArea(nodes[index].area() + nodeArea);
+                surfaceNodes[surfaceNodeIndex].setArea(surfaceNodes[surfaceNodeIndex].area() + surfaceNodeArea);
             }
         }
-        for (const auto& node : nodes)
+        for (const auto& surfaceNode : surfaceNodes)
         {
-            if (!node.isValid())
+            if (!surfaceNode.isValid())
             {
                 throw std::invalid_argument("Level-set surface nodes require finite positions and positive areas.");
             }
         }
-        return nodes;
+        return surfaceNodes;
     }
 } // namespace fundem
 
@@ -511,20 +512,20 @@ namespace fundem::levelset
                 {
                     throw std::length_error("Level-set surface nodes exceed the int index range.");
                 }
-                const int index = static_cast<int>(positions.size());
+                const int midpointVertexIndex = static_cast<int>(positions.size());
                 positions.push_back(0.5 * (positions[first] + positions[second]));
-                midpointIndices.emplace(key, index);
-                return index;
+                midpointIndices.emplace(key, midpointVertexIndex);
+                return midpointVertexIndex;
             };
             for (const auto& triangle : triangles)
             {
-                const auto& indices = triangle.nodeIndices();
-                const int firstMidpoint = midpointIndex(indices[0], indices[1]);
-                const int secondMidpoint = midpointIndex(indices[1], indices[2]);
-                const int thirdMidpoint = midpointIndex(indices[2], indices[0]);
-                appendTriangle(refined, indices[0], firstMidpoint, thirdMidpoint);
-                appendTriangle(refined, indices[1], secondMidpoint, firstMidpoint);
-                appendTriangle(refined, indices[2], thirdMidpoint, secondMidpoint);
+                const auto& vertexIndices = triangle.nodeIndices();
+                const int firstMidpoint = midpointIndex(vertexIndices[0], vertexIndices[1]);
+                const int secondMidpoint = midpointIndex(vertexIndices[1], vertexIndices[2]);
+                const int thirdMidpoint = midpointIndex(vertexIndices[2], vertexIndices[0]);
+                appendTriangle(refined, vertexIndices[0], firstMidpoint, thirdMidpoint);
+                appendTriangle(refined, vertexIndices[1], secondMidpoint, firstMidpoint);
+                appendTriangle(refined, vertexIndices[2], thirdMidpoint, secondMidpoint);
                 appendTriangle(refined, firstMidpoint, secondMidpoint, thirdMidpoint);
             }
             triangles = std::move(refined);
@@ -604,10 +605,10 @@ namespace fundem::levelset
         while (record >> token && token.front() != '#')
         {
             const auto slash = token.find('/');
-            const char* end = token.data() + (slash == std::string::npos ? token.size() : slash);
+            const char* vertexIndexEnd = token.data() + (slash == std::string::npos ? token.size() : slash);
             int objVertexIndex = 0;
-            const auto parsed = std::from_chars(token.data(), end, objVertexIndex);
-            if (parsed.ec != std::errc{} || parsed.ptr != end || objVertexIndex == 0)
+            const auto parsed = std::from_chars(token.data(), vertexIndexEnd, objVertexIndex);
+            if (parsed.ec != std::errc{} || parsed.ptr != vertexIndexEnd || objVertexIndex == 0)
             {
                 throw std::invalid_argument("Invalid OBJ vertex index at line " + std::to_string(lineNumber) + '.');
             }
@@ -656,21 +657,21 @@ namespace fundem::levelset
         }
         std::vector<bool> usedPositions(positions_.size());
         std::unordered_map<std::uint64_t, std::array<int, 2>> incidentTriangles;
-        for (int index = 0; index < static_cast<int>(triangles_.size()); ++index)
+        for (int triangleIndex = 0; triangleIndex < static_cast<int>(triangles_.size()); ++triangleIndex)
         {
-            const auto& triangle = triangles_[index];
+            const auto& triangle = triangles_[triangleIndex];
             const auto& nodeIndices = triangle.nodeIndices();
             if (!triangle.isValid())
             {
                 throw std::invalid_argument("Triangle mesh contains invalid connectivity.");
             }
-            for (const int node : nodeIndices)
+            for (const int vertexIndex : nodeIndices)
             {
-                if (static_cast<std::size_t>(node) >= positions_.size() || !isFinite(positions_[node]))
+                if (static_cast<std::size_t>(vertexIndex) >= positions_.size() || !isFinite(positions_[vertexIndex]))
                 {
                     throw std::invalid_argument("Triangle mesh contains an invalid referenced vertex.");
                 }
-                usedPositions[node] = true;
+                usedPositions[vertexIndex] = true;
             }
             const Vec3 normal = cross(
                 positions_[nodeIndices[1]] - positions_[nodeIndices[0]],
@@ -683,14 +684,14 @@ namespace fundem::levelset
             {
                 const int next = (corner + 1) % 3;
                 const auto edge = surfaceEdgeKey(nodeIndices[corner], nodeIndices[next]);
-                auto [entry, inserted] = incidentTriangles.try_emplace(edge, std::array<int, 2>{index, -1});
+                auto [entry, inserted] = incidentTriangles.try_emplace(edge, std::array<int, 2>{triangleIndex, -1});
                 if (!inserted)
                 {
                     if (entry->second[1] >= 0)
                     {
                         throw std::invalid_argument("Triangle mesh has an edge shared by more than two faces.");
                     }
-                    entry->second[1] = index;
+                    entry->second[1] = triangleIndex;
                 }
             }
         }
@@ -720,9 +721,10 @@ namespace fundem::levelset
             isTriangleOriented[startTriangleIndex] = true;
             const Vec3 volumeReferencePosition = positions_[triangles_[startTriangleIndex].nodeIndices()[0]];
             Real signedVolumeTimesSix = 0;
-            for (std::size_t row = 0; row < connectedTriangleIndices.size(); ++row)
+            for (std::size_t connectedTriangleRow = 0; connectedTriangleRow < connectedTriangleIndices.size();
+                 ++connectedTriangleRow)
             {
-                const int currentTriangleIndex = connectedTriangleIndices[row];
+                const int currentTriangleIndex = connectedTriangleIndices[connectedTriangleRow];
                 const auto& nodeIndices = triangles_[currentTriangleIndex].nodeIndices();
                 signedVolumeTimesSix +=
                     dot(positions_[nodeIndices[0]] - volumeReferencePosition,
@@ -758,139 +760,150 @@ namespace fundem::levelset
             }
             if (signedVolumeTimesSix < 0)
             {
-                for (const int index : connectedTriangleIndices)
+                for (const int triangleIndex : connectedTriangleIndices)
                 {
-                    flipTriangle(triangles_[index]);
+                    flipTriangle(triangles_[triangleIndex]);
                 }
             }
         }
     }
 
-    Vec3 TriangleMesh::computeTriangleCenter(std::size_t index) const noexcept
+    Vec3 TriangleMesh::computeTriangleCenter(std::size_t triangleIndex) const noexcept
     {
-        const auto& nodes = triangles_[index].nodeIndices();
-        return (positions_[nodes[0]] + positions_[nodes[1]] + positions_[nodes[2]]) / 3;
+        const auto& vertexIndices = triangles_[triangleIndex].nodeIndices();
+        return (positions_[vertexIndices[0]] + positions_[vertexIndices[1]] + positions_[vertexIndices[2]]) / 3;
     }
 
     std::size_t
     TriangleMesh::buildTriangleHierarchyNode(std::size_t orderedTriangleBegin, std::size_t orderedTriangleEnd)
     {
-        BoundingVolumeNode node;
-        node.orderedTriangleBegin = orderedTriangleBegin;
-        node.triangleCount = orderedTriangleEnd - orderedTriangleBegin;
-        node.minimum = positions_[triangles_[orderedTriangleIndices_[orderedTriangleBegin]].nodeIndices()[0]];
-        node.maximum = node.minimum;
+        BoundingVolumeNode hierarchyNode;
+        hierarchyNode.orderedTriangleBegin_ = orderedTriangleBegin;
+        hierarchyNode.triangleCount_ = orderedTriangleEnd - orderedTriangleBegin;
+        hierarchyNode.minimum_ = positions_[triangles_[orderedTriangleIndices_[orderedTriangleBegin]].nodeIndices()[0]];
+        hierarchyNode.maximum_ = hierarchyNode.minimum_;
         Real areaSum = 0;
-        for (std::size_t row = orderedTriangleBegin; row < orderedTriangleEnd; ++row)
+        for (std::size_t orderedTriangleRow = orderedTriangleBegin; orderedTriangleRow < orderedTriangleEnd;
+             ++orderedTriangleRow)
         {
-            const auto& indices = triangles_[orderedTriangleIndices_[row]].nodeIndices();
-            const Vec3& firstPoint = positions_[indices[0]];
-            const Vec3& secondPoint = positions_[indices[1]];
-            const Vec3& thirdPoint = positions_[indices[2]];
+            const auto& vertexIndices = triangles_[orderedTriangleIndices_[orderedTriangleRow]].nodeIndices();
+            const Vec3& firstPoint = positions_[vertexIndices[0]];
+            const Vec3& secondPoint = positions_[vertexIndices[1]];
+            const Vec3& thirdPoint = positions_[vertexIndices[2]];
             const Vec3 triangleMinimum = componentMin(firstPoint, componentMin(secondPoint, thirdPoint));
             const Vec3 triangleMaximum = componentMax(firstPoint, componentMax(secondPoint, thirdPoint));
-            node.minimum = componentMin(node.minimum, triangleMinimum);
-            node.maximum = componentMax(node.maximum, triangleMaximum);
+            hierarchyNode.minimum_ = componentMin(hierarchyNode.minimum_, triangleMinimum);
+            hierarchyNode.maximum_ = componentMax(hierarchyNode.maximum_, triangleMaximum);
             const Vec3 areaNormal = 0.5 * cross(secondPoint - firstPoint, thirdPoint - firstPoint);
             const Real area = norm(areaNormal);
-            node.areaNormal += areaNormal;
-            node.areaCentroid += (area / 3) * (firstPoint + secondPoint + thirdPoint);
+            hierarchyNode.areaNormal_ += areaNormal;
+            hierarchyNode.areaCentroid_ += (area / 3) * (firstPoint + secondPoint + thirdPoint);
             areaSum += area;
         }
         // Every node covers at least one validated, nondegenerate triangle.
-        node.areaCentroid /= areaSum;
-        const std::size_t index = triangleHierarchy_.size();
-        triangleHierarchy_.push_back(node);
+        hierarchyNode.areaCentroid_ /= areaSum;
+        const std::size_t hierarchyNodeIndex = triangleHierarchy_.size();
+        triangleHierarchy_.push_back(hierarchyNode);
 
         constexpr std::size_t k_trianglesPerLeaf = 8;
-        if (node.triangleCount > k_trianglesPerLeaf)
+        if (hierarchyNode.triangleCount_ > k_trianglesPerLeaf)
         {
-            const Vec3 extent = node.maximum - node.minimum;
+            const Vec3 extent = hierarchyNode.maximum_ - hierarchyNode.minimum_;
             constexpr Real k_farFieldDistanceFactor = 4;
-            triangleHierarchy_[index].farFieldDistanceThreshold = k_farFieldDistanceFactor * norm(extent);
+            triangleHierarchy_[hierarchyNodeIndex].farFieldDistanceThreshold_ = k_farFieldDistanceFactor * norm(extent);
             const std::size_t axis = extent.x > extent.y && extent.x > extent.z ? 0 : (extent.y > extent.z ? 1 : 2);
-            const auto orderedTriangleMiddle = orderedTriangleBegin + node.triangleCount / 2;
-            std::nth_element(
-                orderedTriangleIndices_.begin() + orderedTriangleBegin,
-                orderedTriangleIndices_.begin() + orderedTriangleMiddle,
-                orderedTriangleIndices_.begin() + orderedTriangleEnd,
-                [this, axis](std::size_t left, std::size_t right)
-                {
-                    return computeTriangleCenter(left)[axis] < computeTriangleCenter(right)[axis];
-                });
-            const std::size_t left = buildTriangleHierarchyNode(orderedTriangleBegin, orderedTriangleMiddle);
-            const std::size_t right = buildTriangleHierarchyNode(orderedTriangleMiddle, orderedTriangleEnd);
-            triangleHierarchy_[index].leftChildIndex = left;
-            triangleHierarchy_[index].rightChildIndex = right;
+            const auto orderedTriangleMiddle = orderedTriangleBegin + hierarchyNode.triangleCount_ / 2;
+            std::nth_element(orderedTriangleIndices_.begin() + orderedTriangleBegin,
+                             orderedTriangleIndices_.begin() + orderedTriangleMiddle,
+                             orderedTriangleIndices_.begin() + orderedTriangleEnd,
+                             [this, axis](std::size_t leftTriangleIndex, std::size_t rightTriangleIndex)
+                             {
+                                 return computeTriangleCenter(leftTriangleIndex)[axis] <
+                                        computeTriangleCenter(rightTriangleIndex)[axis];
+                             });
+            const std::size_t leftChildIndex = buildTriangleHierarchyNode(orderedTriangleBegin, orderedTriangleMiddle);
+            const std::size_t rightChildIndex = buildTriangleHierarchyNode(orderedTriangleMiddle, orderedTriangleEnd);
+            triangleHierarchy_[hierarchyNodeIndex].leftChildIndex_ = leftChildIndex;
+            triangleHierarchy_[hierarchyNodeIndex].rightChildIndex_ = rightChildIndex;
         }
-        return index;
+        return hierarchyNodeIndex;
     }
 
-    Real TriangleMesh::computeBoundingBoxDistanceSquared(const Vec3& point, const BoundingVolumeNode& node) noexcept
+    Real TriangleMesh::computeBoundingBoxDistanceSquared(const Vec3& queryPosition,
+                                                         const BoundingVolumeNode& hierarchyNode) noexcept
     {
-        const Vec3 boxOffset = componentMax(componentMax(node.minimum - point, point - node.maximum), Vec3{});
+        const Vec3 boxOffset = componentMax(
+            componentMax(hierarchyNode.minimum_ - queryPosition, queryPosition - hierarchyNode.maximum_), Vec3{});
         return normSquared(boxOffset);
     }
 
-    Real TriangleMesh::computeNearestTriangleDistanceSquared(
-        const Vec3& point, std::size_t nodeIndex, Real boxDistanceSquared, Real bestDistanceSquared) const noexcept
+    Real TriangleMesh::computeNearestTriangleDistanceSquared(const Vec3& queryPosition,
+                                                             std::size_t hierarchyNodeIndex,
+                                                             Real boxDistanceSquared,
+                                                             Real bestDistanceSquared) const noexcept
     {
         if (boxDistanceSquared > bestDistanceSquared)
         {
             return bestDistanceSquared;
         }
-        const auto& node = triangleHierarchy_[nodeIndex];
-        if (node.leftChildIndex != 0)
+        const auto& hierarchyNode = triangleHierarchy_[hierarchyNodeIndex];
+        if (hierarchyNode.leftChildIndex_ != 0)
         {
-            std::size_t firstChildIndex = node.leftChildIndex;
-            std::size_t secondChildIndex = node.rightChildIndex;
+            std::size_t firstChildIndex = hierarchyNode.leftChildIndex_;
+            std::size_t secondChildIndex = hierarchyNode.rightChildIndex_;
             Real firstBoxDistanceSquared =
-                computeBoundingBoxDistanceSquared(point, triangleHierarchy_[firstChildIndex]);
+                computeBoundingBoxDistanceSquared(queryPosition, triangleHierarchy_[firstChildIndex]);
             Real secondBoxDistanceSquared =
-                computeBoundingBoxDistanceSquared(point, triangleHierarchy_[secondChildIndex]);
+                computeBoundingBoxDistanceSquared(queryPosition, triangleHierarchy_[secondChildIndex]);
             if (secondBoxDistanceSquared < firstBoxDistanceSquared)
             {
                 std::swap(firstChildIndex, secondChildIndex);
                 std::swap(firstBoxDistanceSquared, secondBoxDistanceSquared);
             }
             bestDistanceSquared = computeNearestTriangleDistanceSquared(
-                point, firstChildIndex, firstBoxDistanceSquared, bestDistanceSquared);
+                queryPosition, firstChildIndex, firstBoxDistanceSquared, bestDistanceSquared);
             return computeNearestTriangleDistanceSquared(
-                point, secondChildIndex, secondBoxDistanceSquared, bestDistanceSquared);
+                queryPosition, secondChildIndex, secondBoxDistanceSquared, bestDistanceSquared);
         }
-        for (std::size_t row = node.orderedTriangleBegin; row < node.orderedTriangleBegin + node.triangleCount; ++row)
+        for (std::size_t orderedTriangleRow = hierarchyNode.orderedTriangleBegin_;
+             orderedTriangleRow < hierarchyNode.orderedTriangleBegin_ + hierarchyNode.triangleCount_;
+             ++orderedTriangleRow)
         {
-            const auto& indices = triangles_[orderedTriangleIndices_[row]].nodeIndices();
-            bestDistanceSquared = std::min(
-                bestDistanceSquared, pointTriangleDistanceSquared(
-                                         point, positions_[indices[0]], positions_[indices[1]], positions_[indices[2]]
-                                     ));
+            const auto& vertexIndices = triangles_[orderedTriangleIndices_[orderedTriangleRow]].nodeIndices();
+            bestDistanceSquared = std::min(bestDistanceSquared,
+                                           pointTriangleDistanceSquared(queryPosition,
+                                                                        positions_[vertexIndices[0]],
+                                                                        positions_[vertexIndices[1]],
+                                                                        positions_[vertexIndices[2]]));
         }
         return bestDistanceSquared;
     }
 
-    Real TriangleMesh::computeOrientedSolidAngle(const Vec3& point, std::size_t index) const noexcept
+    Real TriangleMesh::computeOrientedSolidAngle(const Vec3& queryPosition,
+                                                 std::size_t hierarchyNodeIndex) const noexcept
     {
-        const auto& node = triangleHierarchy_[index];
-        if (node.leftChildIndex != 0)
+        const auto& hierarchyNode = triangleHierarchy_[hierarchyNodeIndex];
+        if (hierarchyNode.leftChildIndex_ != 0)
         {
-            const Vec3 displacement = node.areaCentroid - point;
+            const Vec3 displacement = hierarchyNode.areaCentroid_ - queryPosition;
             const Real distance = norm(displacement);
-            if (distance > node.farFieldDistanceThreshold)
+            if (distance > hierarchyNode.farFieldDistanceThreshold_)
             {
                 // The distance is positive in the far-field branch.
-                return dot(node.areaNormal, displacement) / (distance * distance * distance);
+                return dot(hierarchyNode.areaNormal_, displacement) / (distance * distance * distance);
             }
-            return computeOrientedSolidAngle(point, node.leftChildIndex) +
-                   computeOrientedSolidAngle(point, node.rightChildIndex);
+            return computeOrientedSolidAngle(queryPosition, hierarchyNode.leftChildIndex_) +
+                   computeOrientedSolidAngle(queryPosition, hierarchyNode.rightChildIndex_);
         }
         Real angle = 0;
-        for (std::size_t row = node.orderedTriangleBegin; row < node.orderedTriangleBegin + node.triangleCount; ++row)
+        for (std::size_t orderedTriangleRow = hierarchyNode.orderedTriangleBegin_;
+             orderedTriangleRow < hierarchyNode.orderedTriangleBegin_ + hierarchyNode.triangleCount_;
+             ++orderedTriangleRow)
         {
-            const auto& indices = triangles_[orderedTriangleIndices_[row]].nodeIndices();
-            const Vec3 first = positions_[indices[0]] - point;
-            const Vec3 second = positions_[indices[1]] - point;
-            const Vec3 third = positions_[indices[2]] - point;
+            const auto& vertexIndices = triangles_[orderedTriangleIndices_[orderedTriangleRow]].nodeIndices();
+            const Vec3 first = positions_[vertexIndices[0]] - queryPosition;
+            const Vec3 second = positions_[vertexIndices[1]] - queryPosition;
+            const Vec3 third = positions_[vertexIndices[2]] - queryPosition;
             const Real firstLength = norm(first);
             const Real secondLength = norm(second);
             const Real thirdLength = norm(third);
@@ -908,15 +921,16 @@ namespace fundem::levelset
         {
             throw std::logic_error("Configure a triangle mesh before building its level-set grid.");
         }
-        minimum = triangleHierarchy_.front().minimum;
-        maximum = triangleHierarchy_.front().maximum;
+        minimum = triangleHierarchy_.front().minimum_;
+        maximum = triangleHierarchy_.front().maximum_;
     }
 
-    Real TriangleMesh::evaluateSignedDistance(const Vec3& point) const
+    Real TriangleMesh::evaluateSignedDistance(const Vec3& queryPosition) const
     {
-        const Real rootBoxDistanceSquared = computeBoundingBoxDistanceSquared(point, triangleHierarchy_.front());
+        const Real rootBoxDistanceSquared =
+            computeBoundingBoxDistanceSquared(queryPosition, triangleHierarchy_.front());
         const Real distance = std::sqrt(computeNearestTriangleDistanceSquared(
-            point, 0, rootBoxDistanceSquared, std::numeric_limits<Real>::infinity()));
+            queryPosition, 0, rootBoxDistanceSquared, std::numeric_limits<Real>::infinity()));
         if (distance == 0)
         {
             return 0;
@@ -926,7 +940,7 @@ namespace fundem::levelset
         {
             return distance;
         }
-        return computeOrientedSolidAngle(point, 0) > k_twoPi ? -distance : distance;
+        return computeOrientedSolidAngle(queryPosition, 0) > k_twoPi ? -distance : distance;
     }
 
     void
@@ -982,23 +996,26 @@ namespace fundem::levelset
         }
 
         /// Checks that a capped two-rim surface can store four triangles per segment.
-        void validateWallSegmentCount(int count)
+        void validateWallSegmentCount(int circumferentialSegmentCount)
         {
-            if (count < 3)
+            if (circumferentialSegmentCount < 3)
             {
                 throw std::invalid_argument("A circular wall requires at least three circumferential segments.");
             }
-            if (count > std::numeric_limits<int>::max() / 4)
+            if (circumferentialSegmentCount > std::numeric_limits<int>::max() / 4)
             {
                 throw std::length_error("Wall triangle count exceeds the surface index range.");
             }
         }
 
         /// Returns the radial unit direction of one rim vertex.
-        Vec3 computeRimRadialDirection(const Vec3& first, const Vec3& second, int index, int count) noexcept
+        Vec3 computeRimRadialDirection(const Vec3& first,
+                                       const Vec3& second,
+                                       int segmentIndex,
+                                       int circumferentialSegmentCount) noexcept
         {
             // The circumferential segment count is at least three.
-            const Real angle = k_twoPi * index / count;
+            const Real angle = k_twoPi * segmentIndex / circumferentialSegmentCount;
             return std::cos(angle) * first + std::sin(angle) * second;
         }
     } // namespace
@@ -1145,15 +1162,15 @@ namespace fundem::levelset
     }
 
     void BoxParticle::sampleSurface(
-        std::vector<Vec3>& positions, std::vector<SurfaceTriangle>& triangles, Real gridSpacing) const
+        std::vector<Vec3>& positions, std::vector<SurfaceTriangle>& triangles, Real sdfGridSpacing) const
     {
         const Vec3& boxDimensions = dimensions();
-        const Real spacing = targetSurfaceSpacing_ > 0 ? targetSurfaceSpacing_ : gridSpacing;
-        // Explicit surface spacing and the base builder's grid spacing are both positive.
+        const Real surfaceSpacing = targetSurfaceSpacing_ > 0 ? targetSurfaceSpacing_ : sdfGridSpacing;
+        // Explicit surface spacing and the SDF grid spacing are both positive.
         const Vec3 subdivisions{
-            std::max(Real{1}, std::ceil(boxDimensions.x / spacing)),
-            std::max(Real{1}, std::ceil(boxDimensions.y / spacing)),
-            std::max(Real{1}, std::ceil(boxDimensions.z / spacing))
+            std::max(Real{1}, std::ceil(boxDimensions.x / surfaceSpacing)),
+            std::max(Real{1}, std::ceil(boxDimensions.y / surfaceSpacing)),
+            std::max(Real{1}, std::ceil(boxDimensions.z / surfaceSpacing))
         };
         const Real triangleCount =
             4 * (subdivisions.x * subdivisions.y + subdivisions.x * subdivisions.z + subdivisions.y * subdivisions.z);
@@ -1161,22 +1178,23 @@ namespace fundem::levelset
         {
             throw std::length_error("Box triangle count exceeds the surface index range.");
         }
-        const int countX = static_cast<int>(subdivisions.x);
-        const int countY = static_cast<int>(subdivisions.y);
-        const int countZ = static_cast<int>(subdivisions.z);
+        const int subdivisionsX = static_cast<int>(subdivisions.x);
+        const int subdivisionsY = static_cast<int>(subdivisions.y);
+        const int subdivisionsZ = static_cast<int>(subdivisions.z);
         // All three subdivision counts are at least one.
-        const Vec3 steps{boxDimensions.x / countX, boxDimensions.y / countY, boxDimensions.z / countZ};
+        const Vec3 steps{
+            boxDimensions.x / subdivisionsX, boxDimensions.y / subdivisionsY, boxDimensions.z / subdivisionsZ};
         const Vec3 halfDimensions = 0.5 * boxDimensions;
-        const int planeSize = (countX + 1) * (countY + 1);
-        const int ringSize = 2 * (countX + countY);
-        positions.reserve(2 * planeSize + (countZ - 1) * ringSize);
+        const int planeVertexCount = (subdivisionsX + 1) * (subdivisionsY + 1);
+        const int ringVertexCount = 2 * (subdivisionsX + subdivisionsY);
+        positions.reserve(2 * planeVertexCount + (subdivisionsZ - 1) * ringVertexCount);
         triangles.reserve(static_cast<std::size_t>(triangleCount));
-        for (int z = 0; z <= countZ; ++z)
+        for (int z = 0; z <= subdivisionsZ; ++z)
         {
-            for (int y = 0; y <= countY; ++y)
+            for (int y = 0; y <= subdivisionsY; ++y)
             {
-                const bool fullRow = z == 0 || z == countZ || y == 0 || y == countY;
-                for (int x = 0; x <= countX; x += fullRow ? 1 : countX)
+                const bool fullRow = z == 0 || z == subdivisionsZ || y == 0 || y == subdivisionsY;
+                for (int x = 0; x <= subdivisionsX; x += fullRow ? 1 : subdivisionsX)
                 {
                     positions.push_back(-halfDimensions + Vec3{x * steps.x, y * steps.y, z * steps.z});
                 }
@@ -1184,54 +1202,72 @@ namespace fundem::levelset
         }
 
         // The two full planes and intermediate perimeter rings share all edge and corner nodes.
-        const auto index = [&](int x, int y, int z)
+        const auto surfaceVertexIndex = [&](int x, int y, int z)
         {
-            if (z == 0 || z == countZ)
+            if (z == 0 || z == subdivisionsZ)
             {
-                const int offset = z == 0 ? 0 : planeSize + (countZ - 1) * ringSize;
-                return offset + y * (countX + 1) + x;
+                const int planeVertexBegin = z == 0 ? 0 : planeVertexCount + (subdivisionsZ - 1) * ringVertexCount;
+                return planeVertexBegin + y * (subdivisionsX + 1) + x;
             }
-            const int ring = planeSize + (z - 1) * ringSize;
+            const int ringVertexBegin = planeVertexCount + (z - 1) * ringVertexCount;
             if (y == 0)
             {
-                return ring + x;
+                return ringVertexBegin + x;
             }
-            const int row = ring + countX + 1 + 2 * (y - 1);
-            return row + (y == countY ? x : static_cast<int>(x != 0));
+            const int rowVertexBegin = ringVertexBegin + subdivisionsX + 1 + 2 * (y - 1);
+            return rowVertexBegin + (y == subdivisionsY ? x : static_cast<int>(x != 0));
         };
         const auto appendQuad = [&](int a, int b, int c, int d, bool reverse)
         {
             appendTriangle(triangles, a, reverse ? c : b, reverse ? b : c);
             appendTriangle(triangles, a, reverse ? d : c, reverse ? c : d);
         };
-        for (int x = 0; x < countX; ++x)
+        for (int x = 0; x < subdivisionsX; ++x)
         {
-            for (int y = 0; y < countY; ++y)
+            for (int y = 0; y < subdivisionsY; ++y)
             {
-                appendQuad(index(x, y, 0), index(x + 1, y, 0), index(x + 1, y + 1, 0), index(x, y + 1, 0), true);
-                appendQuad(
-                    index(x, y, countZ), index(x + 1, y, countZ), index(x + 1, y + 1, countZ), index(x, y + 1, countZ),
-                    false);
+                appendQuad(surfaceVertexIndex(x, y, 0),
+                           surfaceVertexIndex(x + 1, y, 0),
+                           surfaceVertexIndex(x + 1, y + 1, 0),
+                           surfaceVertexIndex(x, y + 1, 0),
+                           true);
+                appendQuad(surfaceVertexIndex(x, y, subdivisionsZ),
+                           surfaceVertexIndex(x + 1, y, subdivisionsZ),
+                           surfaceVertexIndex(x + 1, y + 1, subdivisionsZ),
+                           surfaceVertexIndex(x, y + 1, subdivisionsZ),
+                           false);
             }
         }
-        for (int x = 0; x < countX; ++x)
+        for (int x = 0; x < subdivisionsX; ++x)
         {
-            for (int z = 0; z < countZ; ++z)
+            for (int z = 0; z < subdivisionsZ; ++z)
             {
-                appendQuad(index(x, 0, z), index(x + 1, 0, z), index(x + 1, 0, z + 1), index(x, 0, z + 1), false);
-                appendQuad(
-                    index(x, countY, z), index(x + 1, countY, z), index(x + 1, countY, z + 1), index(x, countY, z + 1),
-                    true);
+                appendQuad(surfaceVertexIndex(x, 0, z),
+                           surfaceVertexIndex(x + 1, 0, z),
+                           surfaceVertexIndex(x + 1, 0, z + 1),
+                           surfaceVertexIndex(x, 0, z + 1),
+                           false);
+                appendQuad(surfaceVertexIndex(x, subdivisionsY, z),
+                           surfaceVertexIndex(x + 1, subdivisionsY, z),
+                           surfaceVertexIndex(x + 1, subdivisionsY, z + 1),
+                           surfaceVertexIndex(x, subdivisionsY, z + 1),
+                           true);
             }
         }
-        for (int y = 0; y < countY; ++y)
+        for (int y = 0; y < subdivisionsY; ++y)
         {
-            for (int z = 0; z < countZ; ++z)
+            for (int z = 0; z < subdivisionsZ; ++z)
             {
-                appendQuad(index(0, y, z), index(0, y + 1, z), index(0, y + 1, z + 1), index(0, y, z + 1), true);
-                appendQuad(
-                    index(countX, y, z), index(countX, y + 1, z), index(countX, y + 1, z + 1), index(countX, y, z + 1),
-                    false);
+                appendQuad(surfaceVertexIndex(0, y, z),
+                           surfaceVertexIndex(0, y + 1, z),
+                           surfaceVertexIndex(0, y + 1, z + 1),
+                           surfaceVertexIndex(0, y, z + 1),
+                           true);
+                appendQuad(surfaceVertexIndex(subdivisionsX, y, z),
+                           surfaceVertexIndex(subdivisionsX, y + 1, z),
+                           surfaceVertexIndex(subdivisionsX, y + 1, z + 1),
+                           surfaceVertexIndex(subdivisionsX, y, z + 1),
+                           false);
             }
         }
     }
@@ -1276,9 +1312,9 @@ namespace fundem::levelset
 
     Real CylinderWall::evaluateSignedDistance(const Vec3& position) const
     {
-        const Vec3 offset = position - bottomCapCenter_;
-        const Real axial = dot(offset, axisDirection_);
-        const Vec3 radial = offset - axial * axisDirection_;
+        const Vec3 offsetFromBottomCenter = position - bottomCapCenter_;
+        const Real axial = dot(offsetFromBottomCenter, axisDirection_);
+        const Vec3 radial = offsetFromBottomCenter - axial * axisDirection_;
         const Real sideDistance = std::hypot(radial.x, radial.y, radial.z) - radius_;
         const Real capDistance = std::max(-axial, axial - axialLength_);
         return std::hypot(std::max(Real{0}, sideDistance), std::max(Real{0}, capDistance)) +
@@ -1292,9 +1328,10 @@ namespace fundem::levelset
         buildWallTangentFrame(first, second, axisDirection_);
         positions.reserve(2 * circumferentialSegmentCount_ + 2);
         triangles.reserve(4 * circumferentialSegmentCount_);
-        for (int index = 0; index < circumferentialSegmentCount_; ++index)
+        for (int segmentIndex = 0; segmentIndex < circumferentialSegmentCount_; ++segmentIndex)
         {
-            const Vec3 radial = radius_ * computeRimRadialDirection(first, second, index, circumferentialSegmentCount_);
+            const Vec3 radial =
+                radius_ * computeRimRadialDirection(first, second, segmentIndex, circumferentialSegmentCount_);
             positions.push_back(bottomCapCenter_ + radial);
             positions.push_back(topCapCenter_ + radial);
         }
@@ -1302,10 +1339,10 @@ namespace fundem::levelset
         const int topCenterIndex = bottomCenterIndex + 1;
         positions.push_back(bottomCapCenter_);
         positions.push_back(topCapCenter_);
-        for (int index = 0; index < circumferentialSegmentCount_; ++index)
+        for (int segmentIndex = 0; segmentIndex < circumferentialSegmentCount_; ++segmentIndex)
         {
-            const int bottom = 2 * index;
-            const int nextBottom = 2 * ((index + 1) % circumferentialSegmentCount_);
+            const int bottom = 2 * segmentIndex;
+            const int nextBottom = 2 * ((segmentIndex + 1) % circumferentialSegmentCount_);
             appendTriangle(triangles, bottom, nextBottom, nextBottom + 1);
             appendTriangle(triangles, bottom, nextBottom + 1, bottom + 1);
             appendTriangle(triangles, bottomCenterIndex, nextBottom, bottom);
@@ -1356,9 +1393,9 @@ namespace fundem::levelset
 
     Real ConeWall::evaluateSignedDistance(const Vec3& position) const
     {
-        const Vec3 offset = position - bottomCapCenter_;
-        const Real axial = dot(offset, axisDirection_);
-        const Vec3 radialOffset = offset - axial * axisDirection_;
+        const Vec3 offsetFromBottomCenter = position - bottomCapCenter_;
+        const Real axial = dot(offsetFromBottomCenter, axisDirection_);
+        const Vec3 radialOffset = offsetFromBottomCenter - axial * axisDirection_;
         const Real radial = std::hypot(radialOffset.x, radialOffset.y, radialOffset.z);
         const Real radiusChange = topRadius_ - bottomRadius_;
         const Real slant = std::hypot(radiusChange, axialLength_);
@@ -1387,10 +1424,10 @@ namespace fundem::levelset
         const bool hasTopRing = topRadius_ > k_defaultTolerance;
         const auto appendRing = [&](const Vec3& center, Real radius)
         {
-            for (int index = 0; index < circumferentialSegmentCount_; ++index)
+            for (int segmentIndex = 0; segmentIndex < circumferentialSegmentCount_; ++segmentIndex)
             {
                 const Vec3 radial =
-                    radius * computeRimRadialDirection(first, second, index, circumferentialSegmentCount_);
+                    radius * computeRimRadialDirection(first, second, segmentIndex, circumferentialSegmentCount_);
                 positions.push_back(center + radial);
             }
         };
@@ -1408,40 +1445,42 @@ namespace fundem::levelset
         {
             positions.push_back(hasBottomRing ? topCapCenter_ : bottomCapCenter_);
         }
-        for (int index = 0; index < circumferentialSegmentCount_; ++index)
+        for (int segmentIndex = 0; segmentIndex < circumferentialSegmentCount_; ++segmentIndex)
         {
-            const int next = (index + 1) % circumferentialSegmentCount_;
+            const int nextSegmentIndex = (segmentIndex + 1) % circumferentialSegmentCount_;
             if (hasBottomRing && hasTopRing)
             {
-                appendTriangle(triangles, index, next, topBegin + next);
-                appendTriangle(triangles, index, topBegin + next, topBegin + index);
+                appendTriangle(triangles, segmentIndex, nextSegmentIndex, topBegin + nextSegmentIndex);
+                appendTriangle(triangles, segmentIndex, topBegin + nextSegmentIndex, topBegin + segmentIndex);
             }
             else if (hasBottomRing)
             {
-                appendTriangle(triangles, index, next, apex);
+                appendTriangle(triangles, segmentIndex, nextSegmentIndex, apex);
             }
             else
             {
-                appendTriangle(triangles, apex, topBegin + next, topBegin + index);
+                appendTriangle(triangles, apex, topBegin + nextSegmentIndex, topBegin + segmentIndex);
             }
         }
         if (hasBottomRing)
         {
             const int center = static_cast<int>(positions.size());
             positions.push_back(bottomCapCenter_);
-            for (int index = 0; index < circumferentialSegmentCount_; ++index)
+            for (int segmentIndex = 0; segmentIndex < circumferentialSegmentCount_; ++segmentIndex)
             {
-                appendTriangle(triangles, center, (index + 1) % circumferentialSegmentCount_, index);
+                appendTriangle(triangles, center, (segmentIndex + 1) % circumferentialSegmentCount_, segmentIndex);
             }
         }
         if (hasTopRing)
         {
             const int center = static_cast<int>(positions.size());
             positions.push_back(topCapCenter_);
-            for (int index = 0; index < circumferentialSegmentCount_; ++index)
+            for (int segmentIndex = 0; segmentIndex < circumferentialSegmentCount_; ++segmentIndex)
             {
-                appendTriangle(
-                    triangles, center, topBegin + index, topBegin + (index + 1) % circumferentialSegmentCount_);
+                appendTriangle(triangles,
+                               center,
+                               topBegin + segmentIndex,
+                               topBegin + (segmentIndex + 1) % circumferentialSegmentCount_);
             }
         }
     }
@@ -1609,7 +1648,7 @@ namespace fundem::levelset
     }
 
     void ConvexPolyhedron::sampleSurface(
-        std::vector<Vec3>& positions, std::vector<SurfaceTriangle>& triangles, Real gridSpacing) const
+        std::vector<Vec3>& positions, std::vector<SurfaceTriangle>& triangles, Real sdfGridSpacing) const
     {
         positions = vertices_;
         triangles = triangles_;
@@ -1626,7 +1665,7 @@ namespace fundem::levelset
                  normSquared(thirdVertex - secondVertex), normSquared(firstVertex - thirdVertex)});
         }
         Real maximumEdgeLength = std::sqrt(maximumEdgeLengthSquared);
-        const Real targetSurfaceSpacing = targetSurfaceSpacing_ > 0 ? targetSurfaceSpacing_ : gridSpacing;
+        const Real targetSurfaceSpacing = targetSurfaceSpacing_ > 0 ? targetSurfaceSpacing_ : sdfGridSpacing;
         constexpr std::size_t k_maximumTriangleCount = 2'000'000;
         std::size_t projectedTriangleCount = triangles.size();
         int subdivisionCount = 0;
@@ -1640,7 +1679,7 @@ namespace fundem::levelset
             projectedTriangleCount *= 4;
             ++subdivisionCount;
         }
-        for (int level = 0; level < subdivisionCount; ++level)
+        for (int subdivisionIndex = 0; subdivisionIndex < subdivisionCount; ++subdivisionIndex)
         {
             subdivideSurface(positions, triangles);
         }
@@ -1928,12 +1967,12 @@ namespace fundem::levelset
         /// Eight refinements of the twenty-face seed fit within the curved-surface budget.
         constexpr int k_maxCurvedSurfaceSubdivisions = 8;
 
-        /// Selects an icosahedron refinement from the surface size and grid spacing.
-        int computeIcosphereSubdivisionCount(Real radius, Real spacing)
+        /// Selects an icosahedron refinement from the surface size and SDF grid spacing.
+        int computeIcosphereSubdivisionCount(Real radius, Real sdfGridSpacing)
         {
             Real edgeLength = 2 * radius;
             int subdivisions = 0;
-            while (edgeLength > spacing)
+            while (edgeLength > sdfGridSpacing)
             {
                 edgeLength *= 0.5;
                 ++subdivisions;
@@ -1950,13 +1989,13 @@ namespace fundem::levelset
         buildUnitIcosphere(std::vector<Vec3>& positions, std::vector<SurfaceTriangle>& triangles, int subdivisions)
         {
             buildIcosahedron(positions, triangles);
-            for (int level = 0; level < subdivisions; ++level)
+            for (int subdivisionIndex = 0; subdivisionIndex < subdivisions; ++subdivisionIndex)
             {
                 const std::size_t previousCount = positions.size();
                 subdivideSurface(positions, triangles);
-                for (std::size_t index = previousCount; index < positions.size(); ++index)
+                for (std::size_t vertexIndex = previousCount; vertexIndex < positions.size(); ++vertexIndex)
                 {
-                    positions[index] = normalizedOrZero(positions[index], 0);
+                    positions[vertexIndex] = normalizedOrZero(positions[vertexIndex], 0);
                 }
             }
         }
@@ -1998,32 +2037,32 @@ namespace fundem::levelset
         }
 
         /// Converts a source arc or straight length [m] to a supported segment count.
-        int computeSurfaceSegmentCount(Real length, Real spacing, int minimumSegments)
+        int computeSurfaceSegmentCount(Real length, Real surfaceSpacing, int minimumSegments)
         {
-            if (!isFiniteAndPositive(spacing))
+            if (!isFiniteAndPositive(surfaceSpacing))
             {
                 throw std::invalid_argument("Surface spacing must be positive and finite.");
             }
-            const Real count = std::ceil(length / spacing);
-            if (!isFinite(count) || count > static_cast<Real>(k_maxCurvedSurfaceNodes))
+            const Real requestedSegmentCount = std::ceil(length / surfaceSpacing);
+            if (!isFinite(requestedSegmentCount) || requestedSegmentCount > static_cast<Real>(k_maxCurvedSurfaceNodes))
             {
                 throw std::length_error("Curved surface spacing exceeds the supported mesh size.");
             }
-            return std::max(minimumSegments, static_cast<int>(count));
+            return std::max(minimumSegments, static_cast<int>(requestedSegmentCount));
         }
 
         /// Reserves nodes and faces within the Beta curved-shape mesh budget.
         void reserveCurvedSurface(
             std::vector<Vec3>& positions,
             std::vector<SurfaceTriangle>& triangles,
-            std::size_t nodeCount,
+            std::size_t surfaceNodeCount,
             std::size_t faceCount)
         {
-            if (nodeCount > k_maxCurvedSurfaceNodes || faceCount > k_maxCurvedSurfaceTriangles)
+            if (surfaceNodeCount > k_maxCurvedSurfaceNodes || faceCount > k_maxCurvedSurfaceTriangles)
             {
                 throw std::length_error("Curved surface spacing exceeds the supported mesh size.");
             }
-            positions.reserve(nodeCount);
+            positions.reserve(surfaceNodeCount);
             triangles.reserve(faceCount);
         }
 
@@ -2136,11 +2175,13 @@ namespace fundem::levelset
         return norm(position) - radius_;
     }
 
-    void Sphere::sampleSurface(std::vector<Vec3>& positions, std::vector<SurfaceTriangle>& triangles, Real gridSpacing)
-        const
+    void Sphere::sampleSurface(std::vector<Vec3>& positions,
+                               std::vector<SurfaceTriangle>& triangles,
+                               Real sdfGridSpacing) const
     {
-        const int subdivisions = surfaceSubdivisionCount_ >= 0 ? surfaceSubdivisionCount_
-                                                               : computeIcosphereSubdivisionCount(radius_, gridSpacing);
+        const int subdivisions = surfaceSubdivisionCount_ >= 0
+                                     ? surfaceSubdivisionCount_
+                                     : computeIcosphereSubdivisionCount(radius_, sdfGridSpacing);
         buildUnitIcosphere(positions, triangles, subdivisions);
         for (Vec3& position : positions)
         {
@@ -2239,23 +2280,23 @@ namespace fundem::levelset
     }
 
     void Superellipsoid::sampleSurface(
-        std::vector<Vec3>& positions, std::vector<SurfaceTriangle>& triangles, Real gridSpacing) const
+        std::vector<Vec3>& positions, std::vector<SurfaceTriangle>& triangles, Real sdfGridSpacing) const
     {
         const int subdivisions = surfaceSubdivisionCount_ >= 0
                                      ? surfaceSubdivisionCount_
-                                     : computeIcosphereSubdivisionCount(norm(semiAxes_), gridSpacing);
+                                     : computeIcosphereSubdivisionCount(norm(semiAxes_), sdfGridSpacing);
         buildIcosahedron(positions, triangles);
         const auto projectRange = [&](std::size_t first)
         {
-            for (std::size_t index = first; index < positions.size(); ++index)
+            for (std::size_t vertexIndex = first; vertexIndex < positions.size(); ++vertexIndex)
             {
-                const Vec3 direction = normalizedOrZero(positions[index], 0);
-                positions[index] =
+                const Vec3 direction = normalizedOrZero(positions[vertexIndex], 0);
+                positions[vertexIndex] =
                     projectRadiallyToSuperellipsoidSurface(direction, semiAxes_, equatorialExponent_, polarExponent_);
             }
         };
         projectRange(0);
-        for (int level = 0; level < subdivisions; ++level)
+        for (int subdivisionIndex = 0; subdivisionIndex < subdivisions; ++subdivisionIndex)
         {
             const std::size_t previousCount = positions.size();
             subdivideSurface(positions, triangles);
@@ -2319,9 +2360,9 @@ namespace fundem::levelset
     }
 
     void CutSphere::sampleSurface(
-        std::vector<Vec3>& positions, std::vector<SurfaceTriangle>& triangles, Real gridSpacing) const
+        std::vector<Vec3>& positions, std::vector<SurfaceTriangle>& triangles, Real sdfGridSpacing) const
     {
-        const Real edgeSpacing = 0.5 * (targetSurfaceSpacing_ > 0 ? targetSurfaceSpacing_ : gridSpacing);
+        const Real edgeSpacing = 0.5 * (targetSurfaceSpacing_ > 0 ? targetSurfaceSpacing_ : sdfGridSpacing);
         const Real radialExtent = cutPlaneZ_ >= 0 ? radius_ : cutRimRadius_;
         // Sampling bounds have already checked the radius.
         const Real polarAngle = std::acos(-cutPlaneZ_ / radius_);
@@ -2398,10 +2439,11 @@ namespace fundem::levelset
         return std::hypot(std::hypot(position.x, bendAxialDistance) - centerlineBendRadius_, position.z) - tubeRadius_;
     }
 
-    void
-    Link::sampleSurface(std::vector<Vec3>& positions, std::vector<SurfaceTriangle>& triangles, Real gridSpacing) const
+    void Link::sampleSurface(std::vector<Vec3>& positions,
+                             std::vector<SurfaceTriangle>& triangles,
+                             Real sdfGridSpacing) const
     {
-        const Real edgeSpacing = 0.5 * (targetSurfaceSpacing_ > 0 ? targetSurfaceSpacing_ : gridSpacing);
+        const Real edgeSpacing = 0.5 * (targetSurfaceSpacing_ > 0 ? targetSurfaceSpacing_ : sdfGridSpacing);
         const Real halfStraightLength = 0.5 * straightSectionLength_;
         const int bendSegments =
             computeSurfaceSegmentCount(k_pi * (centerlineBendRadius_ + tubeRadius_), edgeSpacing, 6);
@@ -2409,8 +2451,8 @@ namespace fundem::levelset
             straightSectionLength_ > 0 ? computeSurfaceSegmentCount(straightSectionLength_, edgeSpacing, 1) : 0;
         const int tubeSegments = computeSurfaceSegmentCount(k_twoPi * tubeRadius_, edgeSpacing, 8);
         const int ringCount = 2 * (bendSegments + straightSegments);
-        const auto nodeCount = static_cast<std::size_t>(ringCount) * tubeSegments;
-        reserveCurvedSurface(positions, triangles, nodeCount, 2 * nodeCount);
+        const auto surfaceNodeCount = static_cast<std::size_t>(ringCount) * tubeSegments;
+        reserveCurvedSurface(positions, triangles, surfaceNodeCount, 2 * surfaceNodeCount);
         for (int sideIndex = 0; sideIndex < 2; ++sideIndex)
         {
             const Real sideSign = sideIndex == 0 ? 1 : -1;
@@ -2480,14 +2522,15 @@ namespace fundem::levelset
         return std::hypot(std::hypot(position.x, position.y) - majorRadius_, position.z) - tubeRadius_;
     }
 
-    void Torus::sampleSurface(std::vector<Vec3>& positions, std::vector<SurfaceTriangle>& triangles, Real gridSpacing)
-        const
+    void Torus::sampleSurface(std::vector<Vec3>& positions,
+                              std::vector<SurfaceTriangle>& triangles,
+                              Real sdfGridSpacing) const
     {
-        const Real edgeSpacing = 0.5 * (targetSurfaceSpacing_ > 0 ? targetSurfaceSpacing_ : gridSpacing);
+        const Real edgeSpacing = 0.5 * (targetSurfaceSpacing_ > 0 ? targetSurfaceSpacing_ : sdfGridSpacing);
         const int ringCount = computeSurfaceSegmentCount(k_twoPi * (majorRadius_ + tubeRadius_), edgeSpacing, 12);
         const int tubeSegments = computeSurfaceSegmentCount(k_twoPi * tubeRadius_, edgeSpacing, 8);
-        const auto nodeCount = static_cast<std::size_t>(ringCount) * tubeSegments;
-        reserveCurvedSurface(positions, triangles, nodeCount, 2 * nodeCount);
+        const auto surfaceNodeCount = static_cast<std::size_t>(ringCount) * tubeSegments;
+        reserveCurvedSurface(positions, triangles, surfaceNodeCount, 2 * surfaceNodeCount);
         // The ring count has a positive lower bound.
         for (int ringIndex = 0; ringIndex < ringCount; ++ringIndex)
         {
@@ -2544,10 +2587,11 @@ namespace fundem::levelset
         return std::hypot(position.x, position.y, axialDistance) - radius_;
     }
 
-    void Capsule::sampleSurface(std::vector<Vec3>& positions, std::vector<SurfaceTriangle>& triangles, Real gridSpacing)
-        const
+    void Capsule::sampleSurface(std::vector<Vec3>& positions,
+                                std::vector<SurfaceTriangle>& triangles,
+                                Real sdfGridSpacing) const
     {
-        const Real edgeSpacing = 0.5 * (targetSurfaceSpacing_ > 0 ? targetSurfaceSpacing_ : gridSpacing);
+        const Real edgeSpacing = 0.5 * (targetSurfaceSpacing_ > 0 ? targetSurfaceSpacing_ : sdfGridSpacing);
         const Real halfCylinderLength = 0.5 * cylinderLength_;
         const int circumferentialSegments = computeSurfaceSegmentCount(k_twoPi * radius_, edgeSpacing, 8);
         const int capSegments = computeSurfaceSegmentCount(k_halfPi * radius_, edgeSpacing, 2);
@@ -2607,7 +2651,7 @@ namespace fundem::levelset
                 throw std::invalid_argument("Random mesh needs ordered finite heights and nonnegative subdivision.");
             }
             int triangleCount = 20;
-            for (int level = 0; level < subdivisionLevel; ++level)
+            for (int subdivisionIndex = 0; subdivisionIndex < subdivisionLevel; ++subdivisionIndex)
             {
                 if (triangleCount > std::numeric_limits<int>::max() / 4)
                 {
@@ -2624,14 +2668,14 @@ namespace fundem::levelset
                 position =
                     projectRadiallyToSuperellipsoidSurface(position, semiAxes, equatorialExponent, polarExponent);
             }
-            for (int level = 0; level < subdivisionLevel; ++level)
+            for (int subdivisionIndex = 0; subdivisionIndex < subdivisionLevel; ++subdivisionIndex)
             {
                 const std::size_t midpointBegin = positions.size();
                 subdivideSurface(positions, triangles);
-                for (std::size_t index = midpointBegin; index < positions.size(); ++index)
+                for (std::size_t vertexIndex = midpointBegin; vertexIndex < positions.size(); ++vertexIndex)
                 {
-                    const Vec3 direction = normalizedOrZero(positions[index], 0);
-                    positions[index] =
+                    const Vec3 direction = normalizedOrZero(positions[vertexIndex], 0);
+                    positions[vertexIndex] =
                         projectRadiallyToSuperellipsoidSurface(direction, semiAxes, equatorialExponent, polarExponent);
                 }
             }
@@ -2665,23 +2709,23 @@ namespace fundem::levelset
                 const Real phase = k_twoPi * uniform();
                 // Band starts at one and increases with the wave index.
                 const Real amplitude = (0.5 + 0.5 * uniform()) / (band * band);
-                for (std::size_t index = 0; index < heights.size(); ++index)
+                for (std::size_t vertexIndex = 0; vertexIndex < heights.size(); ++vertexIndex)
                 {
-                    heights[index] += amplitude * std::sin(dot(waveVector, directions[index]) + phase);
+                    heights[vertexIndex] += amplitude * std::sin(dot(waveVector, directions[vertexIndex]) + phase);
                 }
             }
             const auto [minimum, maximum] = std::minmax_element(heights.begin(), heights.end());
             const Real heightRange = *maximum - *minimum;
-            for (std::size_t index = 0; index < heights.size(); ++index)
+            for (std::size_t vertexIndex = 0; vertexIndex < heights.size(); ++vertexIndex)
             {
-                const Real fraction = heightRange > 0 ? (heights[index] - *minimum) / heightRange : 0.5;
-                const Real radius =
-                    norm(positions[index]) + (1 - fraction) * minimumRadialOffset + fraction * maximumRadialOffset;
+                const Real fraction = heightRange > 0 ? (heights[vertexIndex] - *minimum) / heightRange : 0.5;
+                const Real radius = norm(positions[vertexIndex]) + (1 - fraction) * minimumRadialOffset +
+                                    fraction * maximumRadialOffset;
                 if (!isFinite(radius) || radius <= 0)
                 {
                     throw std::invalid_argument("Random mesh heights must leave every radius positive and finite.");
                 }
-                positions[index] = directions[index] * radius;
+                positions[vertexIndex] = directions[vertexIndex] * radius;
             }
             return std::make_unique<TriangleMesh>(std::move(positions), std::move(triangles));
         }

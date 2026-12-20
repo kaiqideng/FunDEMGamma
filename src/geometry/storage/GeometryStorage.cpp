@@ -21,6 +21,7 @@ namespace fundem
     {
         geometries_.upload(stream);
         signedDistances_.upload(stream);
+        sdfCellContactFlags_.upload(stream);
         surfaceNodes_.upload(stream);
         surfaceTriangles_.upload(stream);
     }
@@ -44,57 +45,79 @@ namespace fundem
 
         /// Multiplies the validated axis counts to obtain the number of grid samples.
         /// @throws std::length_error if the sample count exceeds the supported index range.
-        std::size_t computeGridNodeCount(const FixedArray<int, 3>& gridNodeCountsPerAxis)
+        std::size_t computeSdfGridNodeCount(const FixedArray<int, 3>& sdfGridNodeCountsPerAxis)
         {
-            std::size_t sampleCount = 1;
-            for (const int axisNodeCount : gridNodeCountsPerAxis)
+            std::size_t sdfGridNodeCount = 1;
+            for (const int axisSdfNodeCount : sdfGridNodeCountsPerAxis)
             {
                 // GeometryStorage::add calls LevelSetGeometry::isValid first, requiring at least two nodes per axis.
-                if (sampleCount > k_maxElementCount / static_cast<std::size_t>(axisNodeCount))
+                if (sdfGridNodeCount > k_maxElementCount / static_cast<std::size_t>(axisSdfNodeCount))
                 {
                     throw std::length_error("Geometry grid exceeds the int index range.");
                 }
-                sampleCount *= static_cast<std::size_t>(axisNodeCount);
+                sdfGridNodeCount *= static_cast<std::size_t>(axisSdfNodeCount);
             }
-            return sampleCount;
+            return sdfGridNodeCount;
         }
 
         /// Bounds both surface nodes and interpolated signed-distance hits about the geometry origin [m].
-        /// @param input Validated shape grid and signed-distance samples.
-        /// @param surfaceNodeRadius Distance from the local origin to the farthest surface node [m].
-        Real computeSearchBoundingRadius(const GeometryInput& input, Real surfaceNodeRadius)
+        /// @param input Validated shape SDF grid and signed-distance samples.
+        /// @param surfaceNodeBoundingRadius Distance from the local origin to the farthest surface node [m].
+        Real computeSearchBoundingRadius(const GeometryInput& input, Real surfaceNodeBoundingRadius)
         {
-            const auto& counts = input.gridNodeCountsPerAxis();
-            const Vec3& origin = input.gridOrigin();
-            const Real spacing = input.gridSpacing();
+            const auto& sdfGridNodeCountsPerAxis = input.gridNodeCountsPerAxis();
+            const Vec3& sdfGridOrigin = input.gridOrigin();
+            const Real sdfGridSpacing = input.gridSpacing();
             const auto& signedDistanceSamples = input.signedDistances();
-            Real gridRadius = 0;
+            Real sdfGridBoundingRadius = 0;
             Real maximumRadiusMinusDistance = std::numeric_limits<Real>::lowest();
-            std::size_t sampleIndex = 0;
-            for (int z = 0; z < counts[2]; ++z)
+            std::size_t sdfGridNodeIndex = 0;
+            for (int z = 0; z < sdfGridNodeCountsPerAxis[2]; ++z)
             {
-                for (int y = 0; y < counts[1]; ++y)
+                for (int y = 0; y < sdfGridNodeCountsPerAxis[1]; ++y)
                 {
-                    for (int x = 0; x < counts[0]; ++x)
+                    for (int x = 0; x < sdfGridNodeCountsPerAxis[0]; ++x)
                     {
-                        const Vec3 position{origin.x + x * spacing, origin.y + y * spacing, origin.z + z * spacing};
-                        const Real radius = norm(position);
-                        gridRadius = std::max(gridRadius, radius);
-                        maximumRadiusMinusDistance = std::max(
-                            maximumRadiusMinusDistance, radius - signedDistanceSamples[sampleIndex].value());
-                        ++sampleIndex;
+                        const Vec3 sdfGridNodePosition{sdfGridOrigin.x + x * sdfGridSpacing,
+                                                       sdfGridOrigin.y + y * sdfGridSpacing,
+                                                       sdfGridOrigin.z + z * sdfGridSpacing};
+                        const Real sdfGridNodeRadius = norm(sdfGridNodePosition);
+                        sdfGridBoundingRadius = std::max(sdfGridBoundingRadius, sdfGridNodeRadius);
+                        maximumRadiusMinusDistance =
+                            std::max(maximumRadiusMinusDistance,
+                                     sdfGridNodeRadius - signedDistanceSamples[sdfGridNodeIndex]);
+                        ++sdfGridNodeIndex;
                     }
                 }
             }
 
             // Position and signed distance use the same trilinear weights. Convexity gives
             // |p| - phi(p) <= max_i(|p_i| - phi_i), so a hit with phi(p) <= r has |p| <= that bound + r.
-            // The farthest grid corner also bounds every position in the sampled domain.
+            // The farthest SDF grid corner also bounds every position in the sampled domain.
             constexpr Real k_roundoffAllowance = 16 * std::numeric_limits<Real>::epsilon();
-            // The grid radius covers both the origin and the nodes, including roundoff in node positions and radius minus distance.
-            const Real fieldRadius = std::min(gridRadius, maximumRadiusMinusDistance) + k_roundoffAllowance * gridRadius;
-            const Real searchRadius = std::max(fieldRadius, surfaceNodeRadius + k_roundoffAllowance * surfaceNodeRadius);
+            // Cover roundoff in both the node positions and the radius minus distance.
+            const Real sdfSearchRadius = std::min(
+                sdfGridBoundingRadius, maximumRadiusMinusDistance) + k_roundoffAllowance * sdfGridBoundingRadius;
+            const Real searchRadius = std::max(
+                sdfSearchRadius, surfaceNodeBoundingRadius + k_roundoffAllowance * surfaceNodeBoundingRadius);
             return searchRadius > 0 ? std::nextafter(searchRadius, std::numeric_limits<Real>::infinity()) : 0;
+        }
+
+        /// Tests the eight SDF samples of one interpolation cell against the query threshold.
+        bool canPackedSdfCellContainContact(const Real* sdfSamples,
+                                            std::size_t sdfGridRowStride,
+                                            std::size_t sdfGridPlaneStride,
+                                            Real contactThreshold) noexcept
+        {
+            const Real sdfCellCornerDistances[8]{sdfSamples[0],
+                                                 sdfSamples[1],
+                                                 sdfSamples[sdfGridRowStride],
+                                                 sdfSamples[sdfGridRowStride + 1],
+                                                 sdfSamples[sdfGridPlaneStride],
+                                                 sdfSamples[sdfGridPlaneStride + 1],
+                                                 sdfSamples[sdfGridPlaneStride + sdfGridRowStride],
+                                                 sdfSamples[sdfGridPlaneStride + sdfGridRowStride + 1]};
+            return canSdfCellContainContact(sdfCellCornerDistances, contactThreshold);
         }
 
         /// Bounds the complete rotational sweep of cells that can meet the contact threshold.
@@ -105,65 +128,61 @@ namespace fundem
         /// @return Closed radial and axial bounds, or an empty interval when none can be represented.
         FixedArray<Real, 4> computeVerletEnvelopeBounds(
             const LevelSetGeometry& geometry,
-            const SignedDistance* signedDistances,
+            const Real* signedDistances,
             LevelSetVerletEnvelopeAxis axis,
             Real contactThreshold)
         {
             const int axialIndex = static_cast<int>(axis);
             const int firstRadialIndex = (axialIndex + 1) % 3;
             const int secondRadialIndex = (axialIndex + 2) % 3;
-            const auto& counts = geometry.gridNodeCountsPerAxis();
-            const auto& origin = geometry.gridOrigin();
-            const Real spacing = geometry.gridSpacing();
-            const auto rowStride = static_cast<std::size_t>(counts[0]);
-            const auto planeStride = rowStride * static_cast<std::size_t>(counts[1]);
+            const auto& sdfGridNodeCountsPerAxis = geometry.gridNodeCountsPerAxis();
+            const auto& sdfGridOrigin = geometry.gridOrigin();
+            const Real sdfGridSpacing = geometry.gridSpacing();
+            const auto sdfGridRowStride = static_cast<std::size_t>(sdfGridNodeCountsPerAxis[0]);
+            const auto sdfGridPlaneStride = sdfGridRowStride * static_cast<std::size_t>(sdfGridNodeCountsPerAxis[1]);
             const Real infinity = std::numeric_limits<Real>::infinity();
             Real radialMinimum = infinity;
             Real radialMaximum = 0;
             Real axialMinimum = infinity;
             Real axialMaximum = -infinity;
 
-            for (int z = 0; z < counts[2] - 1; ++z)
+            for (int z = 0; z < sdfGridNodeCountsPerAxis[2] - 1; ++z)
             {
-                for (int y = 0; y < counts[1] - 1; ++y)
+                for (int y = 0; y < sdfGridNodeCountsPerAxis[1] - 1; ++y)
                 {
-                    for (int x = 0; x < counts[0] - 1; ++x)
+                    for (int x = 0; x < sdfGridNodeCountsPerAxis[0] - 1; ++x)
                     {
-                        const std::size_t firstCorner = static_cast<std::size_t>(z) * planeStride +
-                            static_cast<std::size_t>(y) * rowStride + static_cast<std::size_t>(x);
-                        Real cornerDistances[8];
-                        for (int corner = 0; corner < 8; ++corner)
-                        {
-                            const std::size_t sampleIndex = firstCorner + (corner & 1) +
-                                ((corner & 2) != 0 ? rowStride : 0) + ((corner & 4) != 0 ? planeStride : 0);
-                            cornerDistances[corner] = signedDistances[sampleIndex].value();
-                        }
-                        if (!canLevelSetParticleContactCellContainContact(cornerDistances, contactThreshold))
+                        const std::size_t sdfCellCornerIndex = static_cast<std::size_t>(z) * sdfGridPlaneStride +
+                            static_cast<std::size_t>(y) * sdfGridRowStride + static_cast<std::size_t>(x);
+                        if (!canPackedSdfCellContainContact(signedDistances + sdfCellCornerIndex,
+                                                            sdfGridRowStride,
+                                                            sdfGridPlaneStride,
+                                                            contactThreshold))
                         {
                             continue;
                         }
 
-                        const Vec3 lower{std::fma(x, spacing, origin.x),
-                                         std::fma(y, spacing, origin.y),
-                                         std::fma(z, spacing, origin.z)};
-                        const Vec3 upper{std::fma(x + 1, spacing, origin.x),
-                                         std::fma(y + 1, spacing, origin.y),
-                                         std::fma(z + 1, spacing, origin.z)};
+                        const Vec3 sdfCellMinimum{std::fma(x, sdfGridSpacing, sdfGridOrigin.x),
+                                                  std::fma(y, sdfGridSpacing, sdfGridOrigin.y),
+                                                  std::fma(z, sdfGridSpacing, sdfGridOrigin.z)};
+                        const Vec3 sdfCellMaximum{std::fma(x + 1, sdfGridSpacing, sdfGridOrigin.x),
+                                                  std::fma(y + 1, sdfGridSpacing, sdfGridOrigin.y),
+                                                  std::fma(z + 1, sdfGridSpacing, sdfGridOrigin.z)};
 
                         // Each transverse interval contributes zero minimum distance if it crosses the axis.
                         const Real firstRadialMinimum =
-                            std::max({Real{0}, lower[firstRadialIndex], -upper[firstRadialIndex]});
+                            std::max({Real{0}, sdfCellMinimum[firstRadialIndex], -sdfCellMaximum[firstRadialIndex]});
                         const Real secondRadialMinimum =
-                            std::max({Real{0}, lower[secondRadialIndex], -upper[secondRadialIndex]});
+                            std::max({Real{0}, sdfCellMinimum[secondRadialIndex], -sdfCellMaximum[secondRadialIndex]});
                         const Real firstRadialMaximum = std::max(
-                            std::abs(lower[firstRadialIndex]), std::abs(upper[firstRadialIndex]));
+                            std::abs(sdfCellMinimum[firstRadialIndex]), std::abs(sdfCellMaximum[firstRadialIndex]));
                         const Real secondRadialMaximum = std::max(
-                            std::abs(lower[secondRadialIndex]), std::abs(upper[secondRadialIndex]));
+                            std::abs(sdfCellMinimum[secondRadialIndex]), std::abs(sdfCellMaximum[secondRadialIndex]));
 
                         radialMinimum = std::min(radialMinimum, std::hypot(firstRadialMinimum, secondRadialMinimum));
                         radialMaximum = std::max(radialMaximum, std::hypot(firstRadialMaximum, secondRadialMaximum));
-                        axialMinimum = std::min(axialMinimum, lower[axialIndex]);
-                        axialMaximum = std::max(axialMaximum, upper[axialIndex]);
+                        axialMinimum = std::min(axialMinimum, sdfCellMinimum[axialIndex]);
+                        axialMaximum = std::max(axialMaximum, sdfCellMaximum[axialIndex]);
                     }
                 }
             }
@@ -172,22 +191,23 @@ namespace fundem
                 return k_emptyLevelSetVerletEnvelopeBounds;
             }
 
-            // Round the complete cell bounds outward, including coordinate and radius arithmetic.
+            // Round the full SDF cell bounds outward, including coordinate and radius arithmetic.
             const Real roundoff = k_envelopeRoundoff * geometry.gridBoundingRadius();
-            const FixedArray<Real, 4> bounds{
+            const FixedArray<Real, 4> verletEnvelopeBounds{
                 std::max(Real{0}, std::nextafter(radialMinimum - roundoff, -infinity)),
                 std::nextafter(radialMaximum + roundoff, infinity),
                 std::nextafter(axialMinimum - roundoff, -infinity),
                 std::nextafter(axialMaximum + roundoff, infinity)};
-            if (!isFinite(bounds[1]) || !isFinite(bounds[2]) || !isFinite(bounds[3]))
+            if (!isFinite(verletEnvelopeBounds[1]) || !isFinite(verletEnvelopeBounds[2]) ||
+                !isFinite(verletEnvelopeBounds[3]))
             {
                 return k_emptyLevelSetVerletEnvelopeBounds;
             }
-            return bounds;
+            return verletEnvelopeBounds;
         }
 
-        /// Builds the zero-threshold envelope used by LevelSet surface nodes.
-        /// @param[in,out] geometry Validated grid metadata. Leaves the envelope disabled if none can be represented.
+        /// Builds the zero-threshold envelope used by level-set surface nodes.
+        /// @param[in,out] geometry Validated SDF geometry. Leaves an unrepresentable envelope disabled.
         /// @param input Validated signed-distance grid and sweep axis.
         void buildVerletEnvelope(LevelSetGeometry& geometry, const GeometryInput& input)
         {
@@ -196,36 +216,21 @@ namespace fundem
             {
                 return;
             }
-            const auto bounds = computeVerletEnvelopeBounds(geometry, input.signedDistances().data(), axis, 0);
-            if (bounds[0] > bounds[1])
+            const auto verletEnvelopeBounds =
+                computeVerletEnvelopeBounds(geometry, input.signedDistances().data(), axis, 0);
+            if (verletEnvelopeBounds[0] > verletEnvelopeBounds[1])
             {
                 return;
             }
 
-            const Real maximumAxialDistance = std::max(std::abs(bounds[2]), std::abs(bounds[3]));
-            const Real radius = std::nextafter(
-                (1 + k_envelopeRoundoff) * std::hypot(bounds[1], maximumAxialDistance),
+            const Real maximumAxialDistance =
+                std::max(std::abs(verletEnvelopeBounds[2]), std::abs(verletEnvelopeBounds[3]));
+            const Real envelopeBoundingRadius = std::nextafter(
+                (1 + k_envelopeRoundoff) * std::hypot(verletEnvelopeBounds[1], maximumAxialDistance),
                 std::numeric_limits<Real>::infinity());
-            if (isFinite(radius))
+            if (isFinite(envelopeBoundingRadius))
             {
-                geometry.setVerletEnvelope(bounds, axis, radius);
-            }
-        }
-
-        /// Checks every input record before insertion.
-        /// @tparam t_record Input record type exposing isValid().
-        /// @param records Shape-local records to validate.
-        /// @param errorMessage Message for the first invalid record.
-        /// @throws std::invalid_argument if any record is invalid.
-        template <class t_record>
-        void requireValidRecords(const std::vector<t_record>& records, const char* errorMessage)
-        {
-            for (const t_record& record : records)
-            {
-                if (!record.isValid())
-                {
-                    throw std::invalid_argument(errorMessage);
-                }
+                geometry.setVerletEnvelope(verletEnvelopeBounds, axis, envelopeBoundingRadius);
             }
         }
 
@@ -249,24 +254,25 @@ namespace fundem
         std::size_t computeElementCount(
             const HostDeviceStorage<LevelSetGeometry>& geometries,
             std::size_t geometryIndex,
-            OffsetGetter offset,
+            OffsetGetter getOffset,
             std::size_t totalElementCount)
         {
-            const std::size_t begin = (geometries.host(geometryIndex).*offset)();
-            const std::size_t end = geometryIndex + 1 < geometries.size()
-                ? static_cast<std::size_t>((geometries.host(geometryIndex + 1).*offset)()) : totalElementCount;
-            return end - begin;
+            const std::size_t beginOffset = (geometries.host(geometryIndex).*getOffset)();
+            const std::size_t endOffset = geometryIndex + 1 < geometries.size()
+                ? static_cast<std::size_t>((geometries.host(geometryIndex + 1).*getOffset)()) : totalElementCount;
+            return endOffset - beginOffset;
         }
 
         /// Converts a checked shape-local index to an index in the packed table.
         /// @throws std::out_of_range if the local index is outside the selected shape.
-        std::size_t computeStorageIndex(std::size_t beginOffset, std::size_t count, std::size_t localIndex)
+        std::size_t
+        computeStorageIndex(std::size_t beginOffset, std::size_t elementCount, std::size_t localElementIndex)
         {
-            if (localIndex >= count)
+            if (localElementIndex >= elementCount)
             {
                 throw std::out_of_range("Local index is outside this geometry.");
             }
-            return beginOffset + localIndex;
+            return beginOffset + localElementIndex;
         }
     } // namespace
 
@@ -275,28 +281,36 @@ namespace fundem
         return geometries_.host(geometryIndex);
     }
 
-    const SignedDistance& GeometryStorage::signedDistance(std::size_t geometryIndex, std::size_t localIndex) const
+    const Real& GeometryStorage::signedDistance(std::size_t geometryIndex, std::size_t localSdfGridNodeIndex) const
     {
-        const std::size_t beginOffset = geometry(geometryIndex).signedDistanceOffset();
-        return signedDistances_.host(computeStorageIndex(beginOffset, signedDistanceCount(geometryIndex), localIndex));
+        const std::size_t signedDistanceOffset = geometry(geometryIndex).signedDistanceOffset();
+        return signedDistances_.host(
+            computeStorageIndex(signedDistanceOffset, signedDistanceCount(geometryIndex), localSdfGridNodeIndex));
     }
 
-    const SurfaceNode& GeometryStorage::surfaceNode(std::size_t geometryIndex, std::size_t localIndex) const
+    const SurfaceNode& GeometryStorage::surfaceNode(std::size_t geometryIndex, std::size_t localSurfaceNodeIndex) const
     {
-        const std::size_t beginOffset = geometry(geometryIndex).surfaceNodeOffset();
-        return surfaceNodes_.host(computeStorageIndex(beginOffset, surfaceNodeCount(geometryIndex), localIndex));
+        const std::size_t surfaceNodeOffset = geometry(geometryIndex).surfaceNodeOffset();
+        return surfaceNodes_.host(
+            computeStorageIndex(surfaceNodeOffset, surfaceNodeCount(geometryIndex), localSurfaceNodeIndex));
     }
 
-    const SurfaceTriangle& GeometryStorage::surfaceTriangle(std::size_t geometryIndex, std::size_t localIndex) const
+    const SurfaceTriangle& GeometryStorage::surfaceTriangle(std::size_t geometryIndex,
+                                                            std::size_t localSurfaceTriangleIndex) const
     {
-        const std::size_t beginOffset = geometry(geometryIndex).surfaceTriangleOffset();
+        const std::size_t surfaceTriangleOffset = geometry(geometryIndex).surfaceTriangleOffset();
         return surfaceTriangles_.host(
-            computeStorageIndex(beginOffset, surfaceTriangleCount(geometryIndex), localIndex));
+            computeStorageIndex(surfaceTriangleOffset, surfaceTriangleCount(geometryIndex), localSurfaceTriangleIndex));
     }
 
-    const SignedDistance* GeometryStorage::signedDistanceData(std::size_t geometryIndex) const
+    const Real* GeometryStorage::signedDistanceData(std::size_t geometryIndex) const
     {
         return &signedDistances_.host(geometry(geometryIndex).signedDistanceOffset());
+    }
+
+    const unsigned char* GeometryStorage::sdfCellContactFlagData(std::size_t geometryIndex) const
+    {
+        return &sdfCellContactFlags_.host(geometry(geometryIndex).signedDistanceOffset());
     }
 
     int GeometryStorage::add(const GeometryInput& input)
@@ -304,10 +318,12 @@ namespace fundem
         const auto& signedDistances = input.signedDistances();
         const auto& surfaceNodes = input.surfaceNodes();
         const auto& surfaceTriangles = input.surfaceTriangles();
-        const std::size_t geometryCount = computeCombinedCount(geometries_.size(), 1);
-        const std::size_t distanceCount = computeCombinedCount(signedDistances_.size(), signedDistances.size());
-        const std::size_t nodeCount = computeCombinedCount(surfaceNodes_.size(), surfaceNodes.size());
-        const std::size_t triangleCount = computeCombinedCount(surfaceTriangles_.size(), surfaceTriangles.size());
+        const std::size_t totalGeometryCount = computeCombinedCount(geometries_.size(), 1);
+        const std::size_t totalSignedDistanceCount =
+            computeCombinedCount(signedDistances_.size(), signedDistances.size());
+        const std::size_t totalSurfaceNodeCount = computeCombinedCount(surfaceNodes_.size(), surfaceNodes.size());
+        const std::size_t totalSurfaceTriangleCount =
+            computeCombinedCount(surfaceTriangles_.size(), surfaceTriangles.size());
 
         if (!isFinite(input.gridSpacing()) || input.gridSpacing() <= 0)
         {
@@ -328,40 +344,69 @@ namespace fundem
         storedGeometry.setSignedDistanceOffset(static_cast<int>(signedDistances_.size()));
         storedGeometry.setSurfaceNodeOffset(static_cast<int>(surfaceNodes_.size()));
         storedGeometry.setSurfaceTriangleOffset(static_cast<int>(surfaceTriangles_.size()));
-        if (signedDistances.size() != computeGridNodeCount(storedGeometry.gridNodeCountsPerAxis()))
+        if (signedDistances.size() != computeSdfGridNodeCount(storedGeometry.gridNodeCountsPerAxis()))
         {
             throw std::invalid_argument("Expected one signed distance per grid node.");
         }
-        requireValidRecords(signedDistances, "Invalid signed distance in geometry.");
-        Real boundingRadius = 0;
-        for (const SurfaceNode& node : surfaceNodes)
+        for (const Real signedDistance : signedDistances)
         {
-            if (!node.isValid())
+            if (!isFinite(signedDistance))
+            {
+                throw std::invalid_argument("Invalid signed distance in geometry.");
+            }
+        }
+        Real surfaceNodeBoundingRadius = 0;
+        for (const SurfaceNode& surfaceNode : surfaceNodes)
+        {
+            if (!surfaceNode.isValid())
             {
                 throw std::invalid_argument("Invalid surface node in geometry.");
             }
-            boundingRadius = std::max(boundingRadius, norm(node.localPosition()));
+            surfaceNodeBoundingRadius = std::max(surfaceNodeBoundingRadius, norm(surfaceNode.localPosition()));
         }
-        storedGeometry.setBoundingRadius(boundingRadius);
-        storedGeometry.setSearchBoundingRadius(computeSearchBoundingRadius(input, boundingRadius));
+        storedGeometry.setBoundingRadius(surfaceNodeBoundingRadius);
+        storedGeometry.setSearchBoundingRadius(computeSearchBoundingRadius(input, surfaceNodeBoundingRadius));
         buildVerletEnvelope(storedGeometry, input);
-        requireValidRecords(surfaceTriangles, "Invalid triangle in geometry.");
         for (const SurfaceTriangle& triangle : surfaceTriangles)
         {
-            for (const int localNodeIndex : triangle.nodeIndices())
+            if (!triangle.isValid())
             {
-                if (static_cast<std::size_t>(localNodeIndex) >= surfaceNodes.size())
+                throw std::invalid_argument("Invalid triangle in geometry.");
+            }
+            for (const int localSurfaceNodeIndex : triangle.nodeIndices())
+            {
+                if (static_cast<std::size_t>(localSurfaceNodeIndex) >= surfaceNodes.size())
                 {
                     throw std::invalid_argument("Triangle references a node outside this geometry.");
                 }
             }
         }
 
-        // Reserve all four arrays before committing any rows so an allocation failure preserves the collection.
-        geometries_.reserveHost(geometryCount);
-        signedDistances_.reserveHost(distanceCount);
-        surfaceNodes_.reserveHost(nodeCount);
-        surfaceTriangles_.reserveHost(triangleCount);
+        // Allocate before appending. Flags and samples share a stride and offset, including unused upper faces.
+        geometries_.reserveHost(totalGeometryCount);
+        signedDistances_.reserveHost(totalSignedDistanceCount);
+        sdfCellContactFlags_.reserveHost(totalSignedDistanceCount);
+        surfaceNodes_.reserveHost(totalSurfaceNodeCount);
+        surfaceTriangles_.reserveHost(totalSurfaceTriangleCount);
+        const auto& sdfGridNodeCountsPerAxis = storedGeometry.gridNodeCountsPerAxis();
+        const std::size_t sdfGridRowStride = sdfGridNodeCountsPerAxis[0];
+        const std::size_t sdfGridPlaneStride = sdfGridRowStride * sdfGridNodeCountsPerAxis[1];
+        const auto signedDistanceOffset = signedDistances_.size();
+        sdfCellContactFlags_.resizeHost(totalSignedDistanceCount);
+        for (int z = 0; z < sdfGridNodeCountsPerAxis[2] - 1; ++z)
+        {
+            for (int y = 0; y < sdfGridNodeCountsPerAxis[1] - 1; ++y)
+            {
+                const std::size_t sdfGridRowOffset = z * sdfGridPlaneStride + y * sdfGridRowStride;
+                for (int x = 0; x < sdfGridNodeCountsPerAxis[0] - 1; ++x)
+                {
+                    const std::size_t sdfCellCornerIndex = sdfGridRowOffset + x;
+                    sdfCellContactFlags_.host(signedDistanceOffset + sdfCellCornerIndex) =
+                        canPackedSdfCellContainContact(
+                            signedDistances.data() + sdfCellCornerIndex, sdfGridRowStride, sdfGridPlaneStride, 0);
+                }
+            }
+        }
         appendRecords(signedDistances_, signedDistances);
         appendRecords(surfaceNodes_, surfaceNodes);
         appendRecords(surfaceTriangles_, surfaceTriangles);
@@ -379,10 +424,10 @@ namespace fundem
         {
             auto& geometry = geometries_.host(geometryIndex);
             const auto axis = geometry.verletEnvelopeAxis();
-            const auto bounds = maximumSphereRadius > 0 && axis != LevelSetVerletEnvelopeAxis::None
+            const auto sphereContactEnvelopeBounds = maximumSphereRadius > 0 && axis != LevelSetVerletEnvelopeAxis::None
                 ? computeVerletEnvelopeBounds(geometry, signedDistanceData(geometryIndex), axis, maximumSphereRadius)
                 : k_emptyLevelSetVerletEnvelopeBounds;
-            geometry.setSphereContactEnvelopeBounds(bounds);
+            geometry.setSphereContactEnvelopeBounds(sphereContactEnvelopeBounds);
         }
     }
 
@@ -398,6 +443,7 @@ namespace fundem
         };
         exchange(geometries_, other.geometries_);
         exchange(signedDistances_, other.signedDistances_);
+        exchange(sdfCellContactFlags_, other.sdfCellContactFlags_);
         exchange(surfaceNodes_, other.surfaceNodes_);
         exchange(surfaceTriangles_, other.surfaceTriangles_);
     }
@@ -428,8 +474,9 @@ namespace fundem
 #if FUNDEMGAMMA_HAS_CUDA
     GeometryStorage::DeviceView GeometryStorage::device() const
     {
-        return {geometries_.readOnlyDevice(), signedDistances_.readOnlyDevice(),
-                surfaceNodes_.readOnlyDevice(), surfaceTriangles_.readOnlyDevice()};
+        return {geometries_.readOnlyDevice(), signedDistances_.device(),
+                surfaceNodes_.readOnlyDevice(), surfaceTriangles_.readOnlyDevice(),
+                sdfCellContactFlags_.device().data_};
     }
 #endif
 } // namespace fundem

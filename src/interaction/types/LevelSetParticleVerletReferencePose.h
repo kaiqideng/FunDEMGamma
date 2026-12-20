@@ -11,12 +11,12 @@ namespace fundem
     class LevelSetParticleVerletReferencePose
     {
     public:
-        Vec3 position{};          ///< World-space position at rebuild [m].
-        Quaternion orientation{}; ///< Local-to-world orientation at rebuild.
+        Vec3 position_{};          ///< World-space position at rebuild [m].
+        Quaternion orientation_{}; ///< Local-to-world orientation at rebuild.
 
-        inline static constexpr auto k_positionMember = &LevelSetParticleVerletReferencePose::position;
+        inline static constexpr auto k_positionMember = &LevelSetParticleVerletReferencePose::position_;
         using PositionField = MemberField<&k_positionMember>;
-        inline static constexpr auto k_orientationMember = &LevelSetParticleVerletReferencePose::orientation;
+        inline static constexpr auto k_orientationMember = &LevelSetParticleVerletReferencePose::orientation_;
         using OrientationField = MemberField<&k_orientationMember>;
         using Layout = DeviceLayout<PositionField, OrientationField>;
     };

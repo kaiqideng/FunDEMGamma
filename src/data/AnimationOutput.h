@@ -131,11 +131,11 @@ namespace fundem
     class AnimationOutputFields
     {
     public:
-        OutputFields<Sphere> spheres;
-        OutputFields<LevelSetParticle> levelSetParticles;
-        OutputFields<SphereRelatedContact> sphereRelatedContacts;
-        OutputFields<LevelSetContact> levelSetContacts;
-        OutputFields<Bond> bonds;
+        OutputFields<Sphere> spheres_;
+        OutputFields<LevelSetParticle> levelSetParticles_;
+        OutputFields<SphereRelatedContact> sphereRelatedContacts_;
+        OutputFields<LevelSetContact> levelSetContacts_;
+        OutputFields<Bond> bonds_;
     };
 
 #if __has_include(<hdf5.h>)
@@ -357,23 +357,25 @@ namespace fundem
             return block;
         }
 
-        /// Writes a VTK cell section with uniform cell width. An empty section has one zero offset.
-        inline void writeCells(const std::vector<std::int64_t>& connectivity, hid_t block, const char* name,
-                               std::int64_t cellWidth)
+        /// Writes a VTK cell section with a fixed number of points per cell. An empty section has one zero offset.
+        inline void writeVtkCells(const std::vector<std::int64_t>& connectivity,
+                                  hid_t block,
+                                  const char* vtkCellGroupName,
+                                  std::int64_t pointsPerVtkCell)
         {
-            // The caller selects one of the positive VTK cell widths.
-            const auto cellCount = static_cast<std::int64_t>(connectivity.size()) / cellWidth;
-            const auto indexCount = static_cast<std::int64_t>(connectivity.size());
-            const auto cells = createGroup(block, name);
-            std::vector<std::int64_t> offsets(static_cast<std::size_t>(cellCount) + 1);
-            for (std::int64_t cell = 0; cell <= cellCount; ++cell)
+            // The caller selects a positive number of points per VTK cell.
+            const auto vtkCellCount = static_cast<std::int64_t>(connectivity.size()) / pointsPerVtkCell;
+            const auto connectivityIndexCount = static_cast<std::int64_t>(connectivity.size());
+            const auto vtkCellGroup = createGroup(block, vtkCellGroupName);
+            std::vector<std::int64_t> vtkCellOffsets(static_cast<std::size_t>(vtkCellCount) + 1);
+            for (std::int64_t vtkOffsetIndex = 0; vtkOffsetIndex <= vtkCellCount; ++vtkOffsetIndex)
             {
-                offsets[static_cast<std::size_t>(cell)] = cell * cellWidth;
+                vtkCellOffsets[static_cast<std::size_t>(vtkOffsetIndex)] = vtkOffsetIndex * pointsPerVtkCell;
             }
-            writeArray(cells.id(), "NumberOfCells", &cellCount, 1);
-            writeArray(cells.id(), "NumberOfConnectivityIds", &indexCount, 1);
-            writeArray(cells.id(), "Connectivity", connectivity.data(), connectivity.size());
-            writeArray(cells.id(), "Offsets", offsets.data(), offsets.size());
+            writeArray(vtkCellGroup.id(), "NumberOfCells", &vtkCellCount, 1);
+            writeArray(vtkCellGroup.id(), "NumberOfConnectivityIds", &connectivityIndexCount, 1);
+            writeArray(vtkCellGroup.id(), "Connectivity", connectivity.data(), connectivity.size());
+            writeArray(vtkCellGroup.id(), "Offsets", vtkCellOffsets.data(), vtkCellOffsets.size());
         }
 
         /// Writes the four VTK PolyData cell sections. Rows without triangles are displayed as vertices.
@@ -381,10 +383,10 @@ namespace fundem
         {
             std::vector<std::int64_t> vertices(triangles.empty() ? pointCount : 0);
             std::iota(vertices.begin(), vertices.end(), std::int64_t{0});
-            writeCells(vertices, block, "Vertices", 1);
-            writeCells({}, block, "Lines", 2);
-            writeCells(triangles, block, "Polygons", 3);
-            writeCells({}, block, "Strips", 3);
+            writeVtkCells(vertices, block, "Vertices", 1);
+            writeVtkCells({}, block, "Lines", 2);
+            writeVtkCells(triangles, block, "Polygons", 3);
+            writeVtkCells({}, block, "Strips", 3);
         }
 
         /// Maps particle rows to one ID space while keeping IDs stable when either table grows.
@@ -608,8 +610,13 @@ namespace fundem
             const auto extension = createGroup(file, "fundem_gamma");
             writeTextAttribute(extension.id(), "geometry_library", "geometry.vtkhdf");
             const auto extraParticles = createGroup(extension.id(), "particle_fields");
-            writeParticles(spheres, extraFields.spheres, vtk.id(), assembly.id(), extraParticles.id(), "spheres");
-            writeParticles(levelSetParticles, extraFields.levelSetParticles, vtk.id(), assembly.id(), extraParticles.id(), "level_sets");
+            writeParticles(spheres, extraFields.spheres_, vtk.id(), assembly.id(), extraParticles.id(), "spheres");
+            writeParticles(levelSetParticles,
+                           extraFields.levelSetParticles_,
+                           vtk.id(),
+                           assembly.id(),
+                           extraParticles.id(),
+                           "level_sets");
 
             const auto ondem = createGroup(file, "ONDEM");
             const auto scene = createGroup(ondem.id(), "Scene");
@@ -625,17 +632,17 @@ namespace fundem
             writeNames(std::array<const char*, 3>{"second", "meter", "kilogram"}, scene.id(), "units");
 
             const auto interactions = createGroup(ondem.id(), "Interactions");
-            writeContacts(sphereSphere.contacts(), extraFields.sphereRelatedContacts, interactions.id(),
+            writeContacts(sphereSphere.contacts(), extraFields.sphereRelatedContacts_, interactions.id(),
                           "sphere_sphere_contact", sphereSphere.contactCount(), false, false);
-            writeContacts(sphereLevelSet.contacts(), extraFields.sphereRelatedContacts, interactions.id(),
+            writeContacts(sphereLevelSet.contacts(), extraFields.sphereRelatedContacts_, interactions.id(),
                           "sphere_level_set_contact", sphereLevelSet.contactCount(), true, false);
-            writeContacts(levelSetLevelSet.contacts(), extraFields.levelSetContacts, interactions.id(),
+            writeContacts(levelSetLevelSet.contacts(), extraFields.levelSetContacts_, interactions.id(),
                           "level_set_level_set_contact", levelSetLevelSet.contactCount(), true, true);
-            writeBonds(sphereSphere.bonds(), extraFields.bonds, interactions.id(),
+            writeBonds(sphereSphere.bonds(), extraFields.bonds_, interactions.id(),
                        "sphere_sphere_bond", Bond::PairType::SphereSphere);
-            writeBonds(sphereLevelSet.bonds(), extraFields.bonds, interactions.id(),
+            writeBonds(sphereLevelSet.bonds(), extraFields.bonds_, interactions.id(),
                        "sphere_level_set_bond", Bond::PairType::SphereLevelSet);
-            writeBonds(levelSetLevelSet.bonds(), extraFields.bonds, interactions.id(),
+            writeBonds(levelSetLevelSet.bonds(), extraFields.bonds_, interactions.id(),
                        "level_set_level_set_bond", Bond::PairType::LevelSetLevelSet);
         });
     }

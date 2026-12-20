@@ -17,7 +17,7 @@ namespace fundem
         __global__ void integrateParticleVelocitiesKernel(t_particleView particles, Vec3 gravity, Real timeStep)
         {
             const std::size_t particleIndex = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-            if (particleIndex >= particles.size)
+            if (particleIndex >= particles.size_)
             {
                 return;
             }
@@ -42,7 +42,7 @@ namespace fundem
         __global__ void integrateParticlePosesKernel(t_particleView particles, Real timeStep)
         {
             const std::size_t particleIndex = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-            if (particleIndex >= particles.size)
+            if (particleIndex >= particles.size_)
             {
                 return;
             }
@@ -67,11 +67,12 @@ namespace fundem
         const auto deviceParticles = particles.device<PointMass::VelocityField, PointMass::ForceField,
             PointMass::InverseMassField, RigidBody::AngularVelocityField, RigidBody::TorqueField,
             RigidBody::OrientationField, RigidBody::InertiaTensorField, RigidBody::InverseInertiaTensorField>();
-        if (deviceParticles.size == 0)
+        if (deviceParticles.size_ == 0)
         {
             return;
         }
-        const auto blockCount = static_cast<unsigned>((deviceParticles.size + k_threadsPerBlock - 1) / k_threadsPerBlock);
+        const auto blockCount =
+            static_cast<unsigned>((deviceParticles.size_ + k_threadsPerBlock - 1) / k_threadsPerBlock);
         integrateParticleVelocitiesKernel<<<blockCount, k_threadsPerBlock, 0, stream>>>(
             deviceParticles, gravity, timeStep);
     }
@@ -85,11 +86,12 @@ namespace fundem
         const auto deviceParticles = particles.device<PointMass::VelocityField, PointMass::ForceField,
             PointMass::InverseMassField, RigidBody::AngularVelocityField, RigidBody::TorqueField,
             RigidBody::OrientationField, RigidBody::InertiaTensorField, RigidBody::InverseInertiaTensorField>();
-        if (deviceParticles.size == 0)
+        if (deviceParticles.size_ == 0)
         {
             return;
         }
-        const auto blockCount = static_cast<unsigned>((deviceParticles.size + k_threadsPerBlock - 1) / k_threadsPerBlock);
+        const auto blockCount =
+            static_cast<unsigned>((deviceParticles.size_ + k_threadsPerBlock - 1) / k_threadsPerBlock);
         integrateParticleVelocitiesKernel<<<blockCount, k_threadsPerBlock, 0, stream>>>(
             deviceParticles, gravity, timeStep);
     }
@@ -99,11 +101,12 @@ namespace fundem
         const auto deviceParticles = particles.device<PointMass::PositionField, PointMass::VelocityField,
             RigidBody::OrientationField, RigidBody::AngularVelocityField,
             RigidBody::InertiaTensorField, RigidBody::InverseInertiaTensorField>();
-        if (deviceParticles.size == 0)
+        if (deviceParticles.size_ == 0)
         {
             return;
         }
-        const auto blockCount = static_cast<unsigned>((deviceParticles.size + k_threadsPerBlock - 1) / k_threadsPerBlock);
+        const auto blockCount =
+            static_cast<unsigned>((deviceParticles.size_ + k_threadsPerBlock - 1) / k_threadsPerBlock);
         integrateParticlePosesKernel<<<blockCount, k_threadsPerBlock, 0, stream>>>(deviceParticles, timeStep);
     }
 
@@ -112,11 +115,12 @@ namespace fundem
         const auto deviceParticles = particles.device<PointMass::PositionField, PointMass::VelocityField,
             RigidBody::OrientationField, RigidBody::AngularVelocityField,
             RigidBody::InertiaTensorField, RigidBody::InverseInertiaTensorField>();
-        if (deviceParticles.size == 0)
+        if (deviceParticles.size_ == 0)
         {
             return;
         }
-        const auto blockCount = static_cast<unsigned>((deviceParticles.size + k_threadsPerBlock - 1) / k_threadsPerBlock);
+        const auto blockCount =
+            static_cast<unsigned>((deviceParticles.size_ + k_threadsPerBlock - 1) / k_threadsPerBlock);
         integrateParticlePosesKernel<<<blockCount, k_threadsPerBlock, 0, stream>>>(deviceParticles, timeStep);
     }
 } // namespace fundem
