@@ -56,7 +56,7 @@ namespace fundem
             // CK reads the managed particle count on the host. Only the first step after a cold
             // start or restart needs a separate wait to obtain the acoustic limit on WSL.
             const bool needsAcousticLimit = backend_.isInitialized() && acousticLimit_ == 0 &&
-                                            time() != previousDEMTime_.value();
+                                            time() != previousDEMTime_;
             if (needsAcousticLimit)
             {
                 throwOnCudaError(cudaStreamSynchronize(stream));
@@ -92,9 +92,9 @@ namespace fundem
                                                      stream));
                 }
                 throwOnCudaError(cudaStreamSynchronize(stream));
-                initializeCoupling(time());
+                initializeCoupling();
             }
-            else if (const Real duration = couplingIntervalDuration(time()); duration > 0)
+            else if (const Real duration = couplingIntervalDuration(); duration > 0)
             {
                 // SYCL may borrow the new DEM poses only after their CUDA stream is complete.
                 if (!needsAcousticLimit)
@@ -107,7 +107,7 @@ namespace fundem
                                                        states.fieldData<RigidBody::OrientationField>(),
                                                        duration);
                 }
-                advanceFluidTo(time(), duration);
+                advanceFluid(duration);
                 // The accepted fluid state stays unchanged until the next exchange. Obtain its
                 // limit before resuming CUDA so a held-load step never waits just for a reduction.
                 if (stepIndex() < totalSteps())

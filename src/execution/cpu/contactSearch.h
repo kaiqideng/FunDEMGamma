@@ -175,35 +175,26 @@ namespace fundem
     /// Returns the first spatial grid level to query for the mobile particle's physical bounding radius.
     int findFirstSpatialGridLevelIndex(const SpatialGridStorage& spatialGrid, Real masterBoundingRadius);
 
-    /// Gets the current host spatial cell ranges once for a batch of candidate searches.
-    std::array<int, SpatialGridStorage::k_maximumGridLevelCount> cellRowEndsByGridLevelHost(
-        const SpatialGridStorage& spatialGrid);
-
-    /// Visits original particle indices from the requested host spatial grid levels in ascending cell-hash order.
-    /// Uses the mapping produced by the last CPU update.
-    /// The search radius is extended by each target level's largest conservative particle radius.
-    /// @tparam t_visitCandidate Callable accepting one original particle index.
-    template <class t_visitCandidate>
-    void visitGridCandidates(
-        const SpatialGridStorage& spatialGrid,
-        const Vec3& spatialQueryPosition,
-        const std::array<int, SpatialGridStorage::k_maximumGridLevelCount>& spatialCellRowEndsByGridLevel,
-        const t_visitCandidate& visitCandidate,
-        Real masterSearchRadius,
-        int firstSpatialGridLevelIndex)
+    namespace detail
     {
-        const auto& spatialCells = spatialGrid.cells();
-        const auto& sortedParticles = spatialGrid.sortedParticles();
-        for (int spatialGridLevelIndex = firstSpatialGridLevelIndex;
-             spatialGridLevelIndex < spatialGrid.gridLevelCount(); ++spatialGridLevelIndex)
+        /// Visits candidates in the occupied spatial cells of one grid level in ascending hash order.
+        /// @tparam t_visitCandidate Callable accepting one original particle index.
+        template <class t_visitCandidate>
+        void visitSpatialGridLevelCandidates(
+            const SpatialGridStorage& spatialGrid,
+            const SpatialGridStorage::GridLevel& spatialGridLevel,
+            const Vec3& spatialQueryPosition,
+            const t_visitCandidate& visitCandidate,
+            Real masterSearchRadius,
+            int spatialCellRowEnd)
         {
-            const auto& spatialGridLevel = spatialGrid.gridLevel(spatialGridLevelIndex);
-            const int spatialCellRowEnd = spatialCellRowEndsByGridLevel[spatialGridLevelIndex];
             if (spatialGridLevel.sortedParticleRowBegin_ == spatialGridLevel.sortedParticleRowEnd_ ||
                 spatialCellRowEnd == spatialGridLevel.cellRowBegin_)
             {
-                continue;
+                return;
             }
+            const auto& spatialCells = spatialGrid.cells();
+            const auto& sortedParticles = spatialGrid.sortedParticles();
             const auto& spatialCellCountsPerAxis = spatialGridLevel.cellCountsPerAxis_;
             int minimumSpatialCellCoordinates[3], maximumSpatialCellCoordinates[3];
             const auto spatialXScanlineCount = computeSpatialGridSearchBounds(
@@ -233,9 +224,11 @@ namespace fundem
                         visitSpatialCell(*spatialCell);
                     }
                 }
-                continue;
+                return;
             }
 
+            // X runs fastest in the spatial hash. Every new scanline starts after the previous one.
+            const GridCell* matchingSpatialCell = spatialCellsBegin;
             for (int spatialCellZ = minimumSpatialCellCoordinates[2];
                  spatialCellZ <= maximumSpatialCellCoordinates[2]; ++spatialCellZ)
             {
@@ -246,8 +239,8 @@ namespace fundem
                         spatialCellCountsPerAxis, minimumSpatialCellCoordinates[0], spatialCellY, spatialCellZ);
                     const auto lastSpatialCellHash =
                         firstSpatialCellHash + (maximumSpatialCellCoordinates[0] - minimumSpatialCellCoordinates[0]);
-                    const GridCell* matchingSpatialCell = std::lower_bound(
-                        spatialCellsBegin, spatialCellsEnd, firstSpatialCellHash,
+                    matchingSpatialCell = std::lower_bound(
+                        matchingSpatialCell, spatialCellsEnd, firstSpatialCellHash,
                         [](const GridCell& spatialCell, std::int64_t targetSpatialCellHash)
                         {
                             return spatialCell.cellHash() < targetSpatialCellHash;
@@ -258,12 +251,17 @@ namespace fundem
                         visitSpatialCell(*matchingSpatialCell);
                         ++matchingSpatialCell;
                     }
+                    if (matchingSpatialCell == spatialCellsEnd)
+                    {
+                        return;
+                    }
                 }
             }
         }
-    }
+    } // namespace detail
 
-    /// Visits candidates for a single query against the current host spatial grid.
+    /// Visits candidates from the current host mapping in spatial grid level and cell hash order.
+    /// The search radius is extended by each target level's largest conservative particle radius.
     /// @tparam t_visitCandidate Callable accepting one original particle index.
     template <class t_visitCandidate>
     void visitGridCandidates(
@@ -273,9 +271,37 @@ namespace fundem
         Real masterSearchRadius,
         int firstSpatialGridLevelIndex)
     {
-        visitGridCandidates(
-            spatialGrid, spatialQueryPosition, cellRowEndsByGridLevelHost(spatialGrid),
-            visitCandidate,
-            masterSearchRadius, firstSpatialGridLevelIndex);
+        for (int spatialGridLevelIndex = firstSpatialGridLevelIndex;
+             spatialGridLevelIndex < spatialGrid.gridLevelCount(); ++spatialGridLevelIndex)
+        {
+            const auto& spatialGridLevel = spatialGrid.gridLevel(spatialGridLevelIndex);
+            detail::visitSpatialGridLevelCandidates(
+                spatialGrid, spatialGridLevel, spatialQueryPosition, visitCandidate,
+                masterSearchRadius, spatialGridLevel.cellRowEnd_);
+        }
+    }
+
+    /// Snapshots host spatial cell range ends for external callers that pass explicit bounds.
+    std::array<int, SpatialGridStorage::k_maximumGridLevelCount> cellRowEndsByGridLevelHost(
+        const SpatialGridStorage& spatialGrid);
+
+    /// Visits candidates up to the supplied occupied cell end of each level for existing host clients.
+    /// @tparam t_visitCandidate Callable accepting one original particle index.
+    template <class t_visitCandidate>
+    void visitGridCandidates(
+        const SpatialGridStorage& spatialGrid,
+        const Vec3& spatialQueryPosition,
+        const std::array<int, SpatialGridStorage::k_maximumGridLevelCount>& cellRowEndsBySpatialGridLevel,
+        const t_visitCandidate& visitCandidate,
+        Real masterSearchRadius,
+        int firstSpatialGridLevelIndex)
+    {
+        for (int spatialGridLevelIndex = firstSpatialGridLevelIndex;
+             spatialGridLevelIndex < spatialGrid.gridLevelCount(); ++spatialGridLevelIndex)
+        {
+            detail::visitSpatialGridLevelCandidates(
+                spatialGrid, spatialGrid.gridLevel(spatialGridLevelIndex), spatialQueryPosition, visitCandidate,
+                masterSearchRadius, cellRowEndsBySpatialGridLevel[spatialGridLevelIndex]);
+        }
     }
 } // namespace fundem

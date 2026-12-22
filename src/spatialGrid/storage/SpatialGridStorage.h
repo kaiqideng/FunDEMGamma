@@ -14,6 +14,7 @@
 #endif
 
 #include <cstddef>
+#include <cstdint>
 
 namespace fundem
 {
@@ -37,7 +38,8 @@ namespace fundem
             int sortedParticleRowBegin_{0};        ///< First sorted particle row for this grid level.
             int sortedParticleRowEnd_{0};          ///< One past the last sorted particle row.
             int cellRowBegin_{0};                  ///< First cell row reserved for this grid level.
-            int cellRowEnd_{0};                    ///< One past the last active cell row.
+            int cellRowEnd_{0};                    ///< One past the last active host cell row.
+            std::uint8_t cellHashBitCount_{1};     ///< Number of low bits needed for the largest spatial cell hash.
             bool isFixedParticleGridLevel_{false}; ///< True for the separate adaptive grid level for fixed particles.
         };
 
@@ -48,13 +50,14 @@ namespace fundem
         public:
             GridCellStorage::ConstDeviceView cells_;
             SortedGridParticleStorage::ConstDeviceView sortedParticles_;
+            const int* occupiedSpatialCellCounts_; ///< Live device prefix lengths, indexed by spatial grid level.
             Vec3 minimumBoundary_;
             GridLevel gridLevels_[k_maximumGridLevelCount];
             int gridLevelCount_;
         };
 
         // CUDA stream operations
-        /// Replaces the device mapping and its occupied ranges with the current host mapping.
+        /// Uploads the host mapping and reserves scratch space for allocation-free GPU mapping updates.
         /// Call after building a layout or updating the mapping on the CPU before the next GPU use.
         void upload(cudaStream_t stream);
 #endif
@@ -87,24 +90,21 @@ namespace fundem
         std::size_t particleCount() const noexcept;
         /// Returns the configured particle count for the requested grid level.
         int particleCount(int spatialGridLevelIndex) const;
-        /// Returns the total number of active cell rows across all grid levels.
+        /// Returns the total number of active host cell rows across all grid levels.
         int cellCount() const noexcept;
-        /// Returns the number of active cell rows in the requested grid level.
+        /// Returns the number of active host cell rows in the requested grid level.
         int cellCount(int spatialGridLevelIndex) const;
 
         /// Returns the active host cell end after CPU mapping. Throws std::out_of_range for an invalid level.
         int cellRowEndHost(int spatialGridLevelIndex) const;
 
 #if FUNDEMGAMMA_HAS_CUDA
-        /// Borrows the uploaded tables for reading. Reacquire the view after grid level metadata changes.
+        /// Borrows the uploaded tables and live occupancy counts. The view survives device mapping updates.
+        /// Use occupiedSpatialCellCounts_ on the GPU. GridLevel::cellRowEnd_ describes only the host mapping.
         SpatialGridView readOnlyDevice() const;
 #endif
 
     private:
-#if FUNDEMGAMMA_HAS_CUDA
-        friend void launchUpdateParticleGridCellMapping(SpatialGridStorage&, const SphereStorage&, cudaStream_t);
-        friend void launchUpdateParticleGridCellMapping(SpatialGridStorage&, const LevelSetParticleStorage&, cudaStream_t);
-#endif
         friend void launchUpdateParticleGridCellMapping(SpatialGridStorage&, const SphereStorage&);
         friend void launchUpdateParticleGridCellMapping(SpatialGridStorage&, const LevelSetParticleStorage&);
         friend void launchUpdateParticleGridCellMapping(
@@ -113,9 +113,15 @@ namespace fundem
             SpatialGridStorage&, const LevelSetParticleStorage&, const Vec3&, const FixedArray<bool, 3>&);
 #if FUNDEMGAMMA_HAS_CUDA
         friend void launchUpdateParticleGridCellMapping(
-            SpatialGridStorage&, const SphereStorage&, const Vec3&, const FixedArray<bool, 3>&, cudaStream_t);
-        friend void launchUpdateParticleGridCellMapping(
-            SpatialGridStorage&, const LevelSetParticleStorage&, const Vec3&, const FixedArray<bool, 3>&, cudaStream_t);
+            SpatialGridStorage&, const Vec3&, const FixedArray<bool, 3>&, const Vec3*, cudaStream_t);
+
+        /// Sorts one nonempty spatial grid level and selects its occupied cells on stream.
+        /// An empty workspace queries the required bytes without executing either operation.
+        /// @return Maximum scratch bytes needed by the two sequential CUB operations.
+        std::size_t launchSortAndSelectSpatialCells(
+            int spatialGridLevelIndex,
+            HostDeviceStorage<std::byte>::DeviceView workspace,
+            cudaStream_t stream);
 #endif
 
         /// Configures adaptive levels and packs the original particle indices within each level.
@@ -136,5 +142,10 @@ namespace fundem
         SortedGridParticleStorage sortedParticles_;      ///< Particle rows grouped by grid level for hash sorting.
         /// Flat array of original particle indices, ascending within each spatial grid level.
         HostDeviceStorage<int> particleIndicesInSpatialGridLevelOrder_{0, -1};
+#if FUNDEMGAMMA_HAS_CUDA
+        HostDeviceStorage<int> occupiedSpatialCellCounts_; ///< Number of distinct hashes in each device grid level.
+        HostDeviceStorage<std::int64_t> unsortedSpatialCellHashes_; ///< Hash buffer shared by all levels on one stream.
+        HostDeviceStorage<std::byte> spatialGridMappingWorkspace_; ///< Reusable CUB sort and selection scratch space.
+#endif
     };
 } // namespace fundem

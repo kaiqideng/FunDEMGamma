@@ -395,33 +395,24 @@ namespace fundem
             return 2 * static_cast<std::int64_t>(row) + static_cast<int>(isLevelSet);
         }
 
-        /// Writes the number of active records in an interaction group.
-        inline void writeInteractionCount(hid_t group, std::size_t rowCount)
-        {
-            const auto count = static_cast<std::int64_t>(rowCount);
-            const DataSpace scalar{H5Screate(H5S_SCALAR)};
-            writeAttribute(group, "count", H5T_STD_I64LE, H5T_NATIVE_INT64, &count, scalar.id());
-        }
-
-        /// Writes endpoint IDs in normal order, from the slave toward the master.
+        /// Writes the active count and the endpoint IDs in slave-to-master normal order.
         /// @tparam t_storage Table of contact or bond rows.
         template <class t_storage>
-        void writeInteractionEndpoints(const t_storage& rows, hid_t group, std::size_t count,
-                                       bool slaveIsLevelSet, bool masterIsLevelSet)
+        void writeInteractionHeader(const t_storage& rows, hid_t group, std::size_t count, Bond::PairType pairType)
         {
+            const auto activeCount = static_cast<std::int64_t>(count);
+            const DataSpace scalar{H5Screate(H5S_SCALAR)};
+            writeAttribute(group, "count", H5T_STD_I64LE, H5T_NATIVE_INT64, &activeCount, scalar.id());
             writeColumn(group, "id1", count, [&](std::size_t i)
             {
-                return bodyId(rows.host(i).slaveParticleIndex(), slaveIsLevelSet);
+                return bodyId(rows.host(i).slaveParticleIndex(), pairType != Bond::PairType::SphereSphere);
             });
             writeColumn(group, "id2", count, [&](std::size_t i)
             {
-                return bodyId(rows.host(i).masterParticleIndex(), masterIsLevelSet);
+                return bodyId(rows.host(i).masterParticleIndex(), pairType == Bond::PairType::LevelSetLevelSet);
             });
         }
-    } // namespace outputDetail
 
-    namespace outputDetail
-    {
         /// Writes registered extra columns through their stored member readers.
         /// @tparam t_row Particle, contact or bond type matching the host table and selected fields.
         template <class t_row>
@@ -443,7 +434,7 @@ namespace fundem
         void writeParticles(const HostDeviceStorage<t_particle>& particles, const OutputFields<t_particle>& extraFields,
                             hid_t vtk, hid_t assembly, hid_t extension, const char* name)
         {
-            constexpr bool k_isLevelSet = std::is_same_v<t_particle, LevelSetParticle>;
+            static constexpr bool k_isLevelSet = std::is_same_v<t_particle, LevelSetParticle>;
             const std::size_t count = particles.size();
             const auto block = createPolyData(name, vtk, assembly, count);
             writeColumn(block.id(), "Points", count, [&](std::size_t i)
@@ -510,11 +501,10 @@ namespace fundem
         template <class t_contact>
         void writeContacts(const HostDeviceStorage<t_contact>& contacts, const OutputFields<t_contact>& extraFields,
                            hid_t interactions, const char* name, std::size_t count,
-                           bool slaveIsLevelSet, bool masterIsLevelSet)
+                           Bond::PairType pairType)
         {
             const auto group = createGroup(interactions, name);
-            writeInteractionCount(group.id(), count);
-            writeInteractionEndpoints(contacts, group.id(), count, slaveIsLevelSet, masterIsLevelSet);
+            writeInteractionHeader(contacts, group.id(), count, pairType);
             writeColumn(group.id(), "contact_point", count, [&](std::size_t i)
                         {
                             return contacts.host(i).point();
@@ -537,9 +527,7 @@ namespace fundem
         {
             const auto group = createGroup(interactions, name);
             const std::size_t count = bonds.size();
-            writeInteractionCount(group.id(), count);
-            writeInteractionEndpoints(bonds, group.id(), count, pairType != Bond::PairType::SphereSphere,
-                                      pairType == Bond::PairType::LevelSetLevelSet);
+            writeInteractionHeader(bonds, group.id(), count, pairType);
             writeColumn(group.id(), "bond_point", count, [&](std::size_t i)
                         {
                             return bonds.host(i).point();
@@ -599,7 +587,7 @@ namespace fundem
         std::size_t stepIndex,
         Real time,
         Real timeStep,
-        AnimationOutputFields extraFields = {})
+        const AnimationOutputFields& extraFields = {})
     {
         using namespace outputDetail;
         writeFile(path, [&](hid_t file)
@@ -633,11 +621,14 @@ namespace fundem
 
             const auto interactions = createGroup(ondem.id(), "Interactions");
             writeContacts(sphereSphere.contacts(), extraFields.sphereRelatedContacts_, interactions.id(),
-                          "sphere_sphere_contact", sphereSphere.contactCount(), false, false);
+                          "sphere_sphere_contact", sphereSphere.contactCount(),
+                          Bond::PairType::SphereSphere);
             writeContacts(sphereLevelSet.contacts(), extraFields.sphereRelatedContacts_, interactions.id(),
-                          "sphere_level_set_contact", sphereLevelSet.contactCount(), true, false);
+                          "sphere_level_set_contact", sphereLevelSet.contactCount(),
+                          Bond::PairType::SphereLevelSet);
             writeContacts(levelSetLevelSet.contacts(), extraFields.levelSetContacts_, interactions.id(),
-                          "level_set_level_set_contact", levelSetLevelSet.contactCount(), true, true);
+                          "level_set_level_set_contact", levelSetLevelSet.contactCount(),
+                          Bond::PairType::LevelSetLevelSet);
             writeBonds(sphereSphere.bonds(), extraFields.bonds_, interactions.id(),
                        "sphere_sphere_bond", Bond::PairType::SphereSphere);
             writeBonds(sphereLevelSet.bonds(), extraFields.bonds_, interactions.id(),

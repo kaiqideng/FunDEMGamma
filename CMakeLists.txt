@@ -18,8 +18,8 @@ option(FUNDEMGAMMA_BUILD_VALIDATIONS "Configure FunDEMGamma validation cases" ${
 
 if(FUNDEMGAMMA_ENABLE_CUDA)
     enable_language(CUDA)
-    find_package(CUDAToolkit REQUIRED)
-    find_package(CCCL CONFIG REQUIRED COMPONENTS libcudacxx HINTS "${CUDAToolkit_LIBRARY_DIR}/cmake/cccl")
+    find_package(CUDAToolkit 12.0 REQUIRED)
+    find_package(libcudacxx CONFIG REQUIRED HINTS "${CUDAToolkit_LIBRARY_DIR}/cmake/libcudacxx")
     set(CMAKE_CUDA_STANDARD 17)
     set(CMAKE_CUDA_STANDARD_REQUIRED ON)
     set(CMAKE_CUDA_RUNTIME_LIBRARY Shared)

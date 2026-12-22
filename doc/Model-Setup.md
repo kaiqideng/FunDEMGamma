@@ -23,7 +23,7 @@ classes, setters, getters, and registration order.
 | What you configure | Calls on the derived solver |
 | --- | --- |
 | CPU execution | `setExecutionCpu(cpuThreadCount)` |
-| Single-GPU execution | `setExecutionGpu(gpuDeviceId)` |
+| Single-GPU execution | `setExecutionGpu(gpuDeviceId)`. Standalone DEM `run()` uses [continuous device execution](Configuration.md#gpu-step-batches). |
 | Hybrid execution | `setExecutionHybrid(cpuThreadCount, gpuDeviceId)`. Spheres and contacts involving spheres run on the GPU. Level-set integration and level-set–level-set contacts run on the CPU. |
 | Domain and gravity | `setDomain(minimum, maximum)`, `setPeriodicAxes(periodicX, periodicY, periodicZ)`, `setGravity(gravity)` |
 | Integration | `setTimeStep(timeStep)` in seconds and `addSteps(stepCount)` to set the stopping step relative to the current step |
@@ -109,7 +109,9 @@ or velocities before contact search, or `applyExternalLoadsCpu()` to add
 force and torque after contact and bond loads have been assembled. CUDA builds
 provide the corresponding `Gpu` and `Hybrid` methods in
 [`DEMSolver.h`](../src/solver/DEMSolver.h). Use the supplied CUDA stream for device
-work in those callbacks.
+work in those callbacks. Implement the [GPU callbacks](Configuration.md#gpu-callbacks)
+once for initialization, explicit stepping and continuous runs. Read the
+step from `*evaluationStepDevice` in a kernel on the supplied stream.
 
 ## Build your own case
 

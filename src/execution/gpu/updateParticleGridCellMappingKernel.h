@@ -13,9 +13,9 @@ namespace fundem
     /// Updates spatial cell hashes and particle ranges from uploaded sphere positions.
     /// Build and upload the spatial grid once. Update the mapping when device positions change.
     /// Positions outside the domain map to its nearest boundary cell. Cell ranges use global sorted particle rows.
-    /// The caller's stream orders subsequent access. Sparse updates synchronize it to publish occupied cell counts.
+    /// The caller's stream orders access to the live device counts and the cell and particle tables.
     /// @param[in,out] sphereSpatialGrid Spatial grid for the current particle positions.
-    /// @param stream Stream receiving the mapping work and any sparse occupied-count read.
+    /// @param stream Stream receiving the mapping work without a host readback.
     void launchUpdateParticleGridCellMapping(
         SpatialGridStorage& sphereSpatialGrid,
         const SphereStorage& spheres,
@@ -23,7 +23,7 @@ namespace fundem
 
     /// Updates spatial cell assignments of uploaded level-set particles in each spatial grid level.
     /// @param[in,out] levelSetParticleSpatialGrid Spatial grid for the current particle positions.
-    /// @param stream Stream receiving the mapping work and any sparse occupied-count read.
+    /// @param stream Stream receiving the mapping work without a host readback.
     void launchUpdateParticleGridCellMapping(
         SpatialGridStorage& levelSetParticleSpatialGrid,
         const LevelSetParticleStorage& levelSetParticles,

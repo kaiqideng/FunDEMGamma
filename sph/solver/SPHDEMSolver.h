@@ -27,7 +27,6 @@ namespace fundem
 
     protected:
         using DEMSolver::add;
-        using DEMSolver::setExecutionGpu;
 
         /// Uses the same requested host thread count for DEM and SPHinXsys.
         void setExecutionCpu(int cpuThreadCount);
@@ -68,6 +67,11 @@ namespace fundem
     private:
         using DEMSolver::setExecutionHybrid;
 
+#if FUNDEMGAMMA_HAS_CUDA
+        /// Evaluates wall motion and fluid exchange at each DEM endpoint up to the scheduled step.
+        void advanceGpuSteps(std::size_t targetStepIndex, const std::function<bool()>& shouldYield) override;
+#endif
+
         /// Identifies the SPH extension in a fast-start archive.
         std::string_view fastStartExtensionKind() const noexcept override;
 
@@ -98,25 +102,19 @@ namespace fundem
 #endif
 
         /// Starts the fluid clock from the first captured wall poses without advancing it.
-        void initializeCoupling(Real timeOrigin);
+        void initializeCoupling();
 
         /// Returns the elapsed exchange interval [s], or zero while waiting for a complete DEM step.
-        Real couplingIntervalDuration(Real DEMTime);
+        Real couplingIntervalDuration();
 
         /// Computes mean wall velocities and accelerations over the whole coupling window.
         /// @param states Native host particle kinematics ordered by DEM row.
         /// @param duration Elapsed DEM time since the preceding wall capture [s].
         void captureWallInterval(const DEMParticleStatesHost<LevelSetParticle>& states, Real duration);
 
-        /// Samples the wall motions used to prepare an acoustic step.
-        /// @param fraction Position of the substep start within the coupling window.
-        /// @return Sampled poses and interval-averaged kinematics in wall owner order.
-        std::vector<WallMotion> sampleWallMotion(Real fraction) const;
-
         /// Integrates up to the DEM endpoint and combines the substep reactions about one center.
-        /// @param DEMTime Validated finite, nondecreasing DEM endpoint [s].
         /// @param duration Positive duration of the coupling window [s].
-        void advanceFluidTo(Real DEMTime, Real duration);
+        void advanceFluid(Real duration);
         void addWallLoadsCpu(const DEMParticleStatesHost<LevelSetParticle>& states) const;
 
         /// Writes scheduled fluid and diagnostic data using the last accepted result.
@@ -131,7 +129,7 @@ namespace fundem
         std::vector<SPHFastStartBinding> wallBindings_;
         std::vector<WallMotion> previousWallMotions_;
         std::vector<WallMotion> currentWallMotions_;
-        std::optional<Real> previousDEMTime_;
+        Real previousDEMTime_{0}; ///< Last observed DEM time, initialized when binding or restoring SPH [s].
         Real acousticLimit_{}; ///< Native stability estimate cached while DEM advances to the next exchange [s].
         SPHBackend backend_;
         std::optional<SPHFastStartData> stagedFastStart_; ///< Validated rows awaiting native initialization.

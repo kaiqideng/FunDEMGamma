@@ -15,7 +15,6 @@
 #include <iostream>
 #include <sstream>
 #include <system_error>
-#include <utility>
 #endif
 
 #ifdef _OPENMP
@@ -28,6 +27,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace fundem
@@ -47,114 +47,56 @@ namespace fundem
         }
 #endif
 
-        /// Computes periodic search reaches from eligible, distinct pairs in the current model [m].
-        /// Mobile level sets are ordered by surface radius, with input order breaking ties.
-        void computePeriodicPairSearchReaches(
-            Real& sphereSpherePairReach,
-            Real& sphereLevelSetPairReach,
-            Real& levelSetLevelSetPairReach,
-            const SphereStorage& spheres,
-            const LevelSetParticleStorage& levelSetParticles,
-            const GeometryStorage& geometries)
+#if FUNDEMGAMMA_HAS_CUDA
+        /// Selects a visible CUDA device before changing the requested execution mode.
+        void selectGpuDevice(int gpuDeviceId)
         {
-            Real largestMobileSphereRadius = 0;
-            Real largestFixedSphereRadius = 0;
-            for (std::size_t sphereIndex = 0; sphereIndex < spheres.size(); ++sphereIndex)
+            if (gpuDeviceId < 0)
             {
-                const auto& sphere = spheres.host(sphereIndex);
-                if (sphere.inverseMass() == 0)
-                {
-                    largestFixedSphereRadius = std::max(largestFixedSphereRadius, sphere.radius());
-                    continue;
-                }
-                // Compare with previous rows before admitting this sphere as a possible partner.
-                if (largestMobileSphereRadius > 0)
-                {
-                    sphereSpherePairReach =
-                        std::max(sphereSpherePairReach, largestMobileSphereRadius + sphere.radius());
-                }
-                largestMobileSphereRadius = std::max(largestMobileSphereRadius, sphere.radius());
+                throw std::out_of_range("GPU device ID must be nonnegative.");
             }
-            if (largestMobileSphereRadius > 0 && largestFixedSphereRadius > 0)
+            int gpuDeviceCount = 0;
+            throwOnCudaError(cudaGetDeviceCount(&gpuDeviceCount));
+            if (gpuDeviceId >= gpuDeviceCount)
             {
-                sphereSpherePairReach =
-                    std::max(sphereSpherePairReach, largestMobileSphereRadius + largestFixedSphereRadius);
+                throw std::out_of_range("GPU device ID is outside the visible device range.");
             }
-
-            const Real largestSphereRadius = std::max(largestMobileSphereRadius, largestFixedSphereRadius);
-            Real largestFixedLevelSetSearchRadius = 0;
-            std::vector<const LevelSetGeometry*> mobileGeometries;
-            mobileGeometries.reserve(levelSetParticles.size());
-            for (std::size_t particleIndex = 0; particleIndex < levelSetParticles.size(); ++particleIndex)
-            {
-                const auto& particle = levelSetParticles.host(particleIndex);
-                const auto& geometry = geometries.geometry(particle.geometryIndex());
-                if (particle.inverseMass() == 0)
-                {
-                    largestFixedLevelSetSearchRadius =
-                        std::max(largestFixedLevelSetSearchRadius, geometry.searchBoundingRadius());
-                }
-                else
-                {
-                    mobileGeometries.push_back(&geometry);
-                    if (largestSphereRadius > 0)
-                    {
-                        sphereLevelSetPairReach =
-                            std::max(sphereLevelSetPairReach, largestSphereRadius + geometry.searchBoundingRadius());
-                    }
-                }
-            }
-            if (largestMobileSphereRadius > 0 && largestFixedLevelSetSearchRadius > 0)
-            {
-                sphereLevelSetPairReach =
-                    std::max(sphereLevelSetPairReach, largestMobileSphereRadius + largestFixedLevelSetSearchRadius);
-            }
-            std::stable_sort(mobileGeometries.begin(), mobileGeometries.end(),
-                [](const LevelSetGeometry* first, const LevelSetGeometry* second)
-                {
-                    return first->boundingRadius() < second->boundingRadius();
-                });
-            // For each mobile slave, the preceding owner has the largest eligible master radius.
-            for (std::size_t slaveRow = 1; slaveRow < mobileGeometries.size(); ++slaveRow)
-            {
-                levelSetLevelSetPairReach = std::max(
-                    levelSetLevelSetPairReach,
-                    mobileGeometries[slaveRow - 1]->boundingRadius() +
-                        mobileGeometries[slaveRow]->searchBoundingRadius());
-            }
-            if (!mobileGeometries.empty() && largestFixedLevelSetSearchRadius > 0)
-            {
-                levelSetLevelSetPairReach =
-                    std::max(levelSetLevelSetPairReach,
-                             mobileGeometries.back()->boundingRadius() + largestFixedLevelSetSearchRadius);
-            }
+            throwOnCudaError(cudaSetDevice(gpuDeviceId));
         }
+#endif
     } // namespace
 
-    std::size_t DEMSolver::add(const ParticleMaterial& particleMaterial)
+    void DEMSolver::requireConfigurable() const
     {
         if (state_ != DEMSolverState::Configurating)
         {
-            throw std::logic_error("Model additions are locked until finalize().");
+            throw std::logic_error("Model additions and DEMSolver settings are locked until finalize().");
         }
+    }
+
+    void DEMSolver::requireBeforeInitialization() const
+    {
+        if (hasInitialized_)
+        {
+            throw std::logic_error("Execution and output settings are locked after initialization begins.");
+        }
+    }
+
+    std::size_t DEMSolver::add(const ParticleMaterial& particleMaterial)
+    {
+        requireConfigurable();
         return particleMaterials_.add(particleMaterial);
     }
 
     std::size_t DEMSolver::add(const BondMaterial& bondMaterial)
     {
-        if (state_ != DEMSolverState::Configurating)
-        {
-            throw std::logic_error("Model additions are locked until finalize().");
-        }
+        requireConfigurable();
         return bondMaterials_.add(bondMaterial);
     }
 
     std::size_t DEMSolver::add(const LinearContactMaterial& contactMaterial)
     {
-        if (state_ != DEMSolverState::Configurating)
-        {
-            throw std::logic_error("Model additions are locked until finalize().");
-        }
+        requireConfigurable();
         // Contact materials can be bound against a different material table before insertion.
         (void)particleMaterials_.host(static_cast<std::size_t>(contactMaterial.firstParticleMaterialIndex()));
         (void)particleMaterials_.host(static_cast<std::size_t>(contactMaterial.secondParticleMaterialIndex()));
@@ -163,10 +105,7 @@ namespace fundem
 
     std::size_t DEMSolver::add(const LevelSetContactMaterial& contactMaterial)
     {
-        if (state_ != DEMSolverState::Configurating)
-        {
-            throw std::logic_error("Model additions are locked until finalize().");
-        }
+        requireConfigurable();
         (void)particleMaterials_.host(static_cast<std::size_t>(contactMaterial.firstParticleMaterialIndex()));
         (void)particleMaterials_.host(static_cast<std::size_t>(contactMaterial.secondParticleMaterialIndex()));
         return levelSetContactMaterials_.add(contactMaterial);
@@ -174,29 +113,20 @@ namespace fundem
 
     int DEMSolver::add(const GeometryInput& geometry)
     {
-        if (state_ != DEMSolverState::Configurating)
-        {
-            throw std::logic_error("Model additions are locked until finalize().");
-        }
+        requireConfigurable();
         return geometries_.add(geometry);
     }
 
     std::size_t DEMSolver::add(const Sphere& sphere)
     {
-        if (state_ != DEMSolverState::Configurating)
-        {
-            throw std::logic_error("Model additions are locked until finalize().");
-        }
+        requireConfigurable();
         (void)particleMaterials_.host(static_cast<std::size_t>(sphere.particleMaterialIndex()));
         return spheres_.add(sphere);
     }
 
     std::size_t DEMSolver::add(const LevelSetParticle& particle)
     {
-        if (state_ != DEMSolverState::Configurating)
-        {
-            throw std::logic_error("Model additions are locked until finalize().");
-        }
+        requireConfigurable();
         (void)particleMaterials_.host(static_cast<std::size_t>(particle.particleMaterialIndex()));
         (void)geometries_.geometry(static_cast<std::size_t>(particle.geometryIndex()));
         return levelSetParticles_.add(particle);
@@ -204,10 +134,7 @@ namespace fundem
 
     std::size_t DEMSolver::add(const Bond& bond)
     {
-        if (state_ != DEMSolverState::Configurating)
-        {
-            throw std::logic_error("Model additions are locked until finalize().");
-        }
+        requireConfigurable();
         const auto masterParticleIndex = static_cast<std::size_t>(bond.masterParticleIndex());
         const auto slaveParticleIndex = static_cast<std::size_t>(bond.slaveParticleIndex());
         BondStorage* bonds = nullptr;
@@ -242,10 +169,7 @@ namespace fundem
 
     void DEMSolver::addSteps(std::size_t stepCount)
     {
-        if (state_ != DEMSolverState::Configurating)
-        {
-            throw std::logic_error("DEMSolver settings are locked until finalize().");
-        }
+        requireConfigurable();
         if (stepCount > std::numeric_limits<std::size_t>::max() - stepIndex_)
         {
             throw std::overflow_error("The requested stopping step exceeds the supported step count.");
@@ -255,10 +179,7 @@ namespace fundem
 
     void DEMSolver::setExecutionCpu(int cpuThreadCount)
     {
-        if (hasInitialized_)
-        {
-            throw std::logic_error("Execution settings are locked during and after successful initialization.");
-        }
+        requireBeforeInitialization();
         if (cpuThreadCount <= 0)
         {
             throw std::invalid_argument("The CPU thread count must be positive.");
@@ -272,21 +193,8 @@ namespace fundem
     void DEMSolver::setExecutionGpu(int gpuDeviceId)
     {
 #if FUNDEMGAMMA_HAS_CUDA
-        if (hasInitialized_)
-        {
-            throw std::logic_error("Execution settings are locked during and after successful initialization.");
-        }
-        if (gpuDeviceId < 0)
-        {
-            throw std::out_of_range("GPU device ID must be nonnegative.");
-        }
-        int gpuDeviceCount = 0;
-        throwOnCudaError(cudaGetDeviceCount(&gpuDeviceCount));
-        if (gpuDeviceId >= gpuDeviceCount)
-        {
-            throw std::out_of_range("GPU device ID is outside the visible device range.");
-        }
-        throwOnCudaError(cudaSetDevice(gpuDeviceId));
+        requireBeforeInitialization();
+        selectGpuDevice(gpuDeviceId);
 #ifdef _OPENMP
         omp_set_num_threads(1);
 #endif
@@ -300,25 +208,12 @@ namespace fundem
     void DEMSolver::setExecutionHybrid(int cpuThreadCount, int gpuDeviceId)
     {
 #if FUNDEMGAMMA_HAS_CUDA
-        if (hasInitialized_)
-        {
-            throw std::logic_error("Execution settings are locked during and after successful initialization.");
-        }
+        requireBeforeInitialization();
         if (cpuThreadCount <= 0)
         {
             throw std::invalid_argument("The CPU thread count must be positive.");
         }
-        if (gpuDeviceId < 0)
-        {
-            throw std::out_of_range("GPU device ID must be nonnegative.");
-        }
-        int gpuDeviceCount = 0;
-        throwOnCudaError(cudaGetDeviceCount(&gpuDeviceCount));
-        if (gpuDeviceId >= gpuDeviceCount)
-        {
-            throw std::out_of_range("GPU device ID is outside the visible device range.");
-        }
-        throwOnCudaError(cudaSetDevice(gpuDeviceId));
+        selectGpuDevice(gpuDeviceId);
 #ifdef _OPENMP
         omp_set_num_threads(cpuThreadCount);
 #endif
@@ -332,10 +227,7 @@ namespace fundem
 
     void DEMSolver::setDomain(const Vec3& minimumBoundary, const Vec3& maximumBoundary)
     {
-        if (state_ != DEMSolverState::Configurating)
-        {
-            throw std::logic_error("DEMSolver settings are locked until finalize().");
-        }
+        requireConfigurable();
         if (!isFinite(minimumBoundary) || !isFinite(maximumBoundary) ||
             minimumBoundary.x > maximumBoundary.x || minimumBoundary.y > maximumBoundary.y ||
             minimumBoundary.z > maximumBoundary.z)
@@ -365,16 +257,9 @@ namespace fundem
 
     void DEMSolver::setPeriodicAxes(bool periodicX, bool periodicY, bool periodicZ)
     {
-        if (state_ != DEMSolverState::Configurating)
-        {
-            throw std::logic_error("DEMSolver settings are locked until finalize().");
-        }
+        requireConfigurable();
         const FixedArray<bool, 3> periodicAxes{periodicX, periodicY, periodicZ};
-        if (periodicAxes_ == periodicAxes)
-        {
-            return;
-        }
-        if (hasInitialized_ || !fastStartInputPath_.empty())
+        if (periodicAxes_ != periodicAxes && (hasInitialized_ || !fastStartInputPath_.empty()))
         {
             throw std::logic_error("Periodic axes are fixed after initialization or checkpoint restore.");
         }
@@ -383,10 +268,7 @@ namespace fundem
 
     void DEMSolver::setTimeStep(Real timeStep)
     {
-        if (state_ != DEMSolverState::Configurating)
-        {
-            throw std::logic_error("DEMSolver settings are locked until finalize().");
-        }
+        requireConfigurable();
         if (!isFinite(timeStep) || timeStep <= 0)
         {
             throw std::invalid_argument("The time step must be positive and finite.");
@@ -396,38 +278,27 @@ namespace fundem
 
     void DEMSolver::setSphereSphereVerletSkin(Real particleVerletSkin)
     {
-        if (state_ != DEMSolverState::Configurating)
-        {
-            throw std::logic_error("DEMSolver settings are locked until finalize().");
-        }
+        requireConfigurable();
         if (!isFiniteNonnegative(particleVerletSkin))
         {
             throw std::invalid_argument("The sphere-sphere Verlet skin must be nonnegative and finite.");
         }
         sphereSphereVerletSkin_ = particleVerletSkin;
-        sphereSphereVerletNeighbors_.invalidateNeighbors();
     }
 
     void DEMSolver::setSphereLevelSetVerletSkin(Real particleVerletSkin)
     {
-        if (state_ != DEMSolverState::Configurating)
-        {
-            throw std::logic_error("DEMSolver settings are locked until finalize().");
-        }
+        requireConfigurable();
         if (!isFiniteNonnegative(particleVerletSkin))
         {
             throw std::invalid_argument("The sphere-level-set Verlet skin must be nonnegative and finite.");
         }
         sphereLevelSetVerletSkin_ = particleVerletSkin;
-        sphereLevelSetVerletNeighbors_.invalidateNeighbors();
     }
 
     void DEMSolver::setLevelSetParticleVerletSkin(Real particleVerletSkin, Real surfaceNodeVerletSkin)
     {
-        if (state_ != DEMSolverState::Configurating)
-        {
-            throw std::logic_error("DEMSolver settings are locked until finalize().");
-        }
+        requireConfigurable();
         if (!isFiniteNonnegative(particleVerletSkin) || !isFiniteNonnegative(surfaceNodeVerletSkin))
         {
             throw std::invalid_argument("LevelSetParticle Verlet skins must be nonnegative and finite.");
@@ -439,15 +310,11 @@ namespace fundem
         levelSetParticleVerletSkin_ = particleVerletSkin;
         surfaceNodeVerletSkin_ = surfaceNodeVerletSkin;
         hasExplicitLevelSetParticleVerletSkin_ = true;
-        levelSetLevelSetInteractions_.invalidateParticleNeighborCache();
     }
 
     void DEMSolver::setGravity(const Vec3& gravity)
     {
-        if (state_ != DEMSolverState::Configurating)
-        {
-            throw std::logic_error("DEMSolver settings are locked until finalize().");
-        }
+        requireConfigurable();
         if (!isFinite(gravity))
         {
             throw std::invalid_argument("Gravity must be finite.");
@@ -457,10 +324,7 @@ namespace fundem
 
     void DEMSolver::setOutputDirectory(const std::string& directory)
     {
-        if (hasInitialized_)
-        {
-            throw std::logic_error("Output settings are locked during and after successful initialization.");
-        }
+        requireBeforeInitialization();
         if (directory.empty())
         {
             throw std::invalid_argument("The output directory must contain a path.");
@@ -470,10 +334,7 @@ namespace fundem
 
     void DEMSolver::setAnimationOutputIntervalSteps(std::size_t intervalSteps)
     {
-        if (hasInitialized_)
-        {
-            throw std::logic_error("Output settings are locked during and after successful initialization.");
-        }
+        requireBeforeInitialization();
         if (intervalSteps == 0)
         {
             throw std::invalid_argument("The animation output interval must be positive.");
@@ -483,27 +344,27 @@ namespace fundem
 
     void DEMSolver::setAnimationOutputFields(const AnimationOutputFields& extraFields)
     {
-        if (hasInitialized_)
-        {
-            throw std::logic_error("Output settings are locked during and after successful initialization.");
-        }
+        requireBeforeInitialization();
         animationOutputFields_ = AnimationOutputFields{extraFields};
     }
 
-    Real DEMSolver::computeMaximumSphereRadius() const
+    void DEMSolver::prepareSphereContactEnvelopes()
     {
-        Real maximumSphereRadius = 0;
-        for (std::size_t sphereIndex = 0; sphereIndex < spheres_.size(); ++sphereIndex)
+        if (geometries_.size() == 0)
         {
-            maximumSphereRadius = std::max(maximumSphereRadius, spheres_.host(sphereIndex).radius());
+            return;
         }
-        return maximumSphereRadius;
-    }
-
-    void DEMSolver::validateSphereRadiiAgainstSdfGridBoundaries(Real maximumSphereRadius) const
-    {
+        // Sphere spatial levels store exact radii, including the separate fixed level.
+        Real maximumSphereRadius = 0;
+        for (int spatialGridLevelIndex = 0; spatialGridLevelIndex < sphereSpatialGrid_.gridLevelCount();
+             ++spatialGridLevelIndex)
+        {
+            maximumSphereRadius = std::max(
+                maximumSphereRadius, sphereSpatialGrid_.gridLevel(spatialGridLevelIndex).maximumSearchRadius_);
+        }
         if (maximumSphereRadius == 0)
         {
+            geometries_.buildSphereContactEnvelopes(0);
             return;
         }
 
@@ -555,14 +416,11 @@ namespace fundem
                     std::to_string(minimumPositiveBoundaryDistance) + " m).");
             }
         }
+        geometries_.buildSphereContactEnvelopes(maximumSphereRadius);
     }
 
     void DEMSolver::validatePeriodicDomainLengths() const
     {
-        if (!hasPeriodicAxes(periodicAxes_))
-        {
-            return;
-        }
         const Vec3 domainLength = maximumBoundary_ - minimumBoundary_;
         for (std::size_t axis = 0; axis < Vec3::size(); ++axis)
         {
@@ -570,6 +428,118 @@ namespace fundem
             {
                 throw std::invalid_argument(
                     std::string("Periodic domain length must be positive and finite on axis ") +
+                    k_axisNames[axis]);
+            }
+        }
+    }
+
+    void DEMSolver::initializeContactSearchDistances()
+    {
+        if (!hasPeriodicAxes(periodicAxes_))
+        {
+            initializeLevelSetParticleVerletSkin(0);
+            return;
+        }
+
+        Real sphereSpherePairReach = 0;
+        Real sphereLevelSetPairReach = 0;
+        Real levelSetLevelSetPairReach = 0;
+        Real largestMobileSphereRadius = 0;
+        Real largestFixedSphereRadius = 0;
+        for (std::size_t sphereIndex = 0; sphereIndex < spheres_.size(); ++sphereIndex)
+        {
+            const auto& sphere = spheres_.host(sphereIndex);
+            if (sphere.inverseMass() == 0)
+            {
+                largestFixedSphereRadius = std::max(largestFixedSphereRadius, sphere.radius());
+                continue;
+            }
+            // Compare with previous rows before admitting this sphere as a possible partner.
+            if (largestMobileSphereRadius > 0)
+            {
+                sphereSpherePairReach =
+                    std::max(sphereSpherePairReach, largestMobileSphereRadius + sphere.radius());
+            }
+            largestMobileSphereRadius = std::max(largestMobileSphereRadius, sphere.radius());
+        }
+        if (largestMobileSphereRadius > 0 && largestFixedSphereRadius > 0)
+        {
+            sphereSpherePairReach =
+                std::max(sphereSpherePairReach, largestMobileSphereRadius + largestFixedSphereRadius);
+        }
+
+        const Real largestSphereRadius = std::max(largestMobileSphereRadius, largestFixedSphereRadius);
+        Real largestFixedLevelSetSearchRadius = 0;
+        // Keep the first occurrence of each mobile geometry so ties still follow particle order.
+        std::vector<bool> hasMobileOwner(geometries_.size());
+        std::vector<const LevelSetGeometry*> mobileGeometries;
+        mobileGeometries.reserve(std::min(geometries_.size(), levelSetParticles_.size()));
+        for (std::size_t particleIndex = 0; particleIndex < levelSetParticles_.size(); ++particleIndex)
+        {
+            const auto& particle = levelSetParticles_.host(particleIndex);
+            const auto& geometry = geometries_.geometry(particle.geometryIndex());
+            if (particle.inverseMass() == 0)
+            {
+                largestFixedLevelSetSearchRadius =
+                    std::max(largestFixedLevelSetSearchRadius, geometry.searchBoundingRadius());
+            }
+            else if (hasMobileOwner[particle.geometryIndex()])
+            {
+                // A second copy permits an equal-radius master, the largest possible for this target.
+                levelSetLevelSetPairReach = std::max(
+                    levelSetLevelSetPairReach, geometry.boundingRadius() + geometry.searchBoundingRadius());
+            }
+            else
+            {
+                hasMobileOwner[particle.geometryIndex()] = true;
+                mobileGeometries.push_back(&geometry);
+                if (largestSphereRadius > 0)
+                {
+                    sphereLevelSetPairReach =
+                        std::max(sphereLevelSetPairReach, largestSphereRadius + geometry.searchBoundingRadius());
+                }
+            }
+        }
+        if (largestMobileSphereRadius > 0 && largestFixedLevelSetSearchRadius > 0)
+        {
+            sphereLevelSetPairReach =
+                std::max(sphereLevelSetPairReach, largestMobileSphereRadius + largestFixedLevelSetSearchRadius);
+        }
+        std::stable_sort(mobileGeometries.begin(), mobileGeometries.end(),
+            [](const LevelSetGeometry* first, const LevelSetGeometry* second)
+            {
+                return first->boundingRadius() < second->boundingRadius();
+            });
+        // For each mobile slave, the preceding owner has the largest eligible master radius.
+        for (std::size_t slaveRow = 1; slaveRow < mobileGeometries.size(); ++slaveRow)
+        {
+            levelSetLevelSetPairReach = std::max(
+                levelSetLevelSetPairReach,
+                mobileGeometries[slaveRow - 1]->boundingRadius() +
+                    mobileGeometries[slaveRow]->searchBoundingRadius());
+        }
+        if (!mobileGeometries.empty() && largestFixedLevelSetSearchRadius > 0)
+        {
+            levelSetLevelSetPairReach =
+                std::max(levelSetLevelSetPairReach,
+                         mobileGeometries.back()->boundingRadius() + largestFixedLevelSetSearchRadius);
+        }
+
+        initializeLevelSetParticleVerletSkin(levelSetLevelSetPairReach);
+
+        const Vec3 periodLengths = maximumBoundary_ - minimumBoundary_;
+        // Each list uses independent reference positions. Unused skins impose no restriction.
+        const Real maximumContactSearchReach = std::max({
+            hasEligibleSphereSpherePairs_ ? sphereSpherePairReach + sphereSphereVerletSkin_ : 0,
+            hasEligibleSphereLevelSetPairs_ ? sphereLevelSetPairReach + sphereLevelSetVerletSkin_ : 0,
+            hasEligibleLevelSetLevelSetPairs_ ? levelSetLevelSetPairReach +
+                std::max(levelSetParticleVerletSkin_, surfaceNodeVerletSkin_) : 0});
+        for (std::size_t axis = 0; axis < Vec3::size(); ++axis)
+        {
+            if (periodicAxes_[axis] && maximumContactSearchReach >= 0.5 * periodLengths[axis])
+            {
+                throw std::invalid_argument(
+                    std::string("Contact search reach must be less than half the period on axis ") +
                     k_axisNames[axis]);
             }
         }
@@ -592,17 +562,17 @@ namespace fundem
         const Real infinity = std::numeric_limits<Real>::infinity();
         Real minimumSolidVolume = infinity;
         Real minimumFallbackRadius = infinity;
-        Real firstLevelSetOwnerRadius = infinity;
-        std::size_t firstLevelSetOwnerIndex = levelSetParticles_.size();
+        Real minimumSdfGridSpacing = infinity;
+        const LevelSetGeometry* firstOwnerGeometry = nullptr;
         for (std::size_t particleIndex = 0; particleIndex < levelSetParticles_.size(); ++particleIndex)
         {
             const auto& particle = levelSetParticles_.host(particleIndex);
+            const auto& geometry = geometries_.geometry(particle.geometryIndex());
             if (particle.inverseMass() == 0)
             {
+                minimumSdfGridSpacing = std::min(minimumSdfGridSpacing, geometry.gridSpacing());
                 continue;
             }
-
-            const auto& geometry = geometries_.geometry(particle.geometryIndex());
             const Real solidVolume = geometry.volume();
             const Real surfaceBoundingRadius = geometry.boundingRadius();
             if (solidVolume > 0)
@@ -614,10 +584,16 @@ namespace fundem
                 minimumFallbackRadius = std::min(minimumFallbackRadius, surfaceBoundingRadius);
             }
 
-            if (surfaceBoundingRadius < firstLevelSetOwnerRadius)
+            // Only the smallest mobile particle (first on ties) cannot be a query target.
+            // When a new minimum appears, the previous owner becomes a target.
+            const auto* targetGeometry = &geometry;
+            if (!firstOwnerGeometry || surfaceBoundingRadius < firstOwnerGeometry->boundingRadius())
             {
-                firstLevelSetOwnerRadius = surfaceBoundingRadius;
-                firstLevelSetOwnerIndex = particleIndex;
+                std::swap(firstOwnerGeometry, targetGeometry);
+            }
+            if (targetGeometry)
+            {
+                minimumSdfGridSpacing = std::min(minimumSdfGridSpacing, targetGeometry->gridSpacing());
             }
         }
 
@@ -644,56 +620,16 @@ namespace fundem
                 }
             }
         }
-        if (particleVerletSkin == 0)
-        {
-            return;
-        }
-
-        // The smallest mobile owner (first by index on a tie) is the only particle that
-        // cannot be a query target. Its geometry can still be shared by other particles.
-        Real minimumSdfGridSpacing = infinity;
-        for (std::size_t particleIndex = 0; particleIndex < levelSetParticles_.size(); ++particleIndex)
-        {
-            if (particleIndex != firstLevelSetOwnerIndex)
-            {
-                const auto& particle = levelSetParticles_.host(particleIndex);
-                minimumSdfGridSpacing = std::min(
-                    minimumSdfGridSpacing, geometries_.geometry(particle.geometryIndex()).gridSpacing());
-            }
-        }
-
         levelSetParticleVerletSkin_ = particleVerletSkin;
         surfaceNodeVerletSkin_ = 0.5 * std::min(particleVerletSkin, minimumSdfGridSpacing);
     }
 
-    void DEMSolver::validatePeriodicContactSearchReach(
-        Real sphereSpherePairReach, Real sphereLevelSetPairReach, Real levelSetLevelSetPairReach) const
-    {
-        if (!hasPeriodicAxes(periodicAxes_))
-        {
-            return;
-        }
-
-        const Vec3 periodLengths = maximumBoundary_ - minimumBoundary_;
-        // Each list uses independent reference positions. Unused skins impose no restriction.
-        const Real maximumContactSearchReach = std::max({
-            hasEligibleSphereSpherePairs_ ? sphereSpherePairReach + sphereSphereVerletSkin_ : 0,
-            hasEligibleSphereLevelSetPairs_ ? sphereLevelSetPairReach + sphereLevelSetVerletSkin_ : 0,
-            hasEligibleLevelSetLevelSetPairs_ ? levelSetLevelSetPairReach +
-                std::max(levelSetParticleVerletSkin_, surfaceNodeVerletSkin_) : 0});
-        for (std::size_t axis = 0; axis < Vec3::size(); ++axis)
-        {
-            if (periodicAxes_[axis] && maximumContactSearchReach >= 0.5 * periodLengths[axis])
-            {
-                throw std::invalid_argument(
-                    std::string("Contact search reach must be less than half the period on axis ") +
-                    k_axisNames[axis]);
-            }
-        }
-    }
-
     void DEMSolver::initialize()
     {
+        if (stepFailure_)
+        {
+            std::rethrow_exception(stepFailure_);
+        }
         if (state_ != DEMSolverState::Configurating)
         {
             throw std::logic_error("DEMSolver::initialize() requires DEMSolverState::Configurating.");
@@ -703,13 +639,11 @@ namespace fundem
 
         try
         {
-            const Real maximumSphereRadius = geometries_.size() == 0 ? 0 : computeMaximumSphereRadius();
-            validateSphereRadiiAgainstSdfGridBoundaries(maximumSphereRadius);
-            geometries_.buildSphereContactEnvelopes(maximumSphereRadius);
             validatePeriodicDomainLengths();
             linearContactMaterials_.ensureParticleMaterialCount(particleMaterials_.size());
             levelSetContactMaterials_.ensureParticleMaterialCount(particleMaterials_.size());
             sphereSpatialGrid_.build(spheres_, minimumBoundary_, maximumBoundary_);
+            prepareSphereContactEnvelopes();
             levelSetParticleSpatialGrid_.build(levelSetParticles_, geometries_, minimumBoundary_, maximumBoundary_);
             // Mobile levels precede the fixed level. An empty grid still has a placeholder level.
             const bool hasMobileSpheres =
@@ -721,28 +655,14 @@ namespace fundem
                 (hasMobileLevelSets && spheres_.size() != 0);
             hasEligibleLevelSetLevelSetPairs_ = hasMobileLevelSets && levelSetParticles_.size() > 1;
 
-            Real sphereSpherePairReach = 0;
-            Real sphereLevelSetPairReach = 0;
-            Real levelSetLevelSetPairReach = 0;
-            if (hasPeriodicAxes(periodicAxes_))
-            {
-                computePeriodicPairSearchReaches(sphereSpherePairReach,
-                                                 sphereLevelSetPairReach,
-                                                 levelSetLevelSetPairReach,
-                                                 spheres_,
-                                                 levelSetParticles_,
-                                                 geometries_);
-            }
-            initializeLevelSetParticleVerletSkin(levelSetLevelSetPairReach);
-            validatePeriodicContactSearchReach(
-                sphereSpherePairReach, sphereLevelSetPairReach, levelSetLevelSetPairReach);
+            initializeContactSearchDistances();
 
             sphereSphereInteractions_.build(spheres_);
             sphereLevelSetInteractions_.build(spheres_);
             levelSetLevelSetInteractions_.build(levelSetParticles_, geometries_);
-            sphereSphereVerletNeighbors_.reset(
-                hasEligibleSphereSpherePairs_ && sphereSphereVerletSkin_ > 0 ? spheres_.size() : 0);
+            const bool cacheSpherePairs = hasEligibleSphereSpherePairs_ && sphereSphereVerletSkin_ > 0;
             const bool cacheMixedPairs = hasEligibleSphereLevelSetPairs_ && sphereLevelSetVerletSkin_ > 0;
+            sphereSphereVerletNeighbors_.reset(cacheSpherePairs ? spheres_.size() : 0);
             sphereLevelSetVerletNeighbors_.reset(
                 cacheMixedPairs ? spheres_.size() : 0, cacheMixedPairs ? levelSetParticles_.size() : 0);
 
@@ -753,27 +673,6 @@ namespace fundem
             case DEMExecutionMode::Cpu:
                 break;
             case DEMExecutionMode::Gpu:
-                particleMaterials_.upload(stream);
-                linearContactMaterials_.upload(stream);
-                bondMaterials_.upload(stream);
-                geometries_.upload(stream);
-                spheres_.upload(stream);
-                levelSetParticles_.upload(stream);
-                sphereSpatialGrid_.upload(stream);
-                sphereSphereInteractions_.upload(stream);
-                if (hasEligibleSphereSpherePairs_ && sphereSphereVerletSkin_ > 0)
-                {
-                    sphereSphereVerletNeighbors_.upload(stream);
-                }
-                sphereLevelSetInteractions_.upload(stream);
-                if (cacheMixedPairs)
-                {
-                    sphereLevelSetVerletNeighbors_.upload(stream);
-                }
-                levelSetContactMaterials_.upload(stream);
-                levelSetParticleSpatialGrid_.upload(stream);
-                levelSetLevelSetInteractions_.upload(stream);
-                break;
             case DEMExecutionMode::Hybrid:
                 particleMaterials_.upload(stream);
                 linearContactMaterials_.upload(stream);
@@ -783,7 +682,7 @@ namespace fundem
                 levelSetParticles_.upload(stream);
                 sphereSpatialGrid_.upload(stream);
                 sphereSphereInteractions_.upload(stream);
-                if (hasEligibleSphereSpherePairs_ && sphereSphereVerletSkin_ > 0)
+                if (cacheSpherePairs)
                 {
                     sphereSphereVerletNeighbors_.upload(stream);
                 }
@@ -791,6 +690,12 @@ namespace fundem
                 if (cacheMixedPairs)
                 {
                     sphereLevelSetVerletNeighbors_.upload(stream);
+                }
+                if (executionMode_ == DEMExecutionMode::Gpu)
+                {
+                    levelSetContactMaterials_.upload(stream);
+                    levelSetParticleSpatialGrid_.upload(stream);
+                    levelSetLevelSetInteractions_.upload(stream);
                 }
                 break;
             }
@@ -840,6 +745,8 @@ namespace fundem
                 // The failed search may have changed device offsets. Restore only the tables checked
                 // before the next full upload. Host contacts and history remain the committed snapshot.
                 const cudaStream_t stream = cudaStreamPerThread;
+                cudaStreamSynchronize(stream);
+                demStepGraph_.reset();
                 sphereSphereInteractions_.contactRanges().upload(stream);
                 sphereSphereInteractions_.contactHistoryRanges().upload(stream);
                 sphereLevelSetInteractions_.contactRanges().upload(stream);
@@ -858,30 +765,7 @@ namespace fundem
 #if defined(FUNDEMGAMMA_SOLVER_HAS_HDF5)
         if (stepIndex_ == 0 && stepIndex_ < totalSteps_)
         {
-            try
-            {
-#if FUNDEMGAMMA_HAS_CUDA
-                download(cudaStreamPerThread);
-#endif
-                writeAnimationFrame();
-            }
-            catch (...)
-            {
-                std::string finalizationError;
-                try
-                {
-                    finalize();
-                }
-                catch (const std::exception& error)
-                {
-                    finalizationError = std::string("Finalization failed after a solver output error: ") + error.what();
-                }
-                if (!finalizationError.empty())
-                {
-                    std::throw_with_nested(std::runtime_error(finalizationError));
-                }
-                throw;
-            }
+            writeAnimationFrame();
         }
 #endif
     }
@@ -889,23 +773,26 @@ namespace fundem
 #if FUNDEMGAMMA_HAS_CUDA
     void DEMSolver::download(cudaStream_t stream)
     {
-        if (executionMode_ == DEMExecutionMode::Cpu)
+        if (state_ != DEMSolverState::Stepping || executionMode_ == DEMExecutionMode::Cpu)
         {
             return;
         }
 
         spheres_.download(stream);
         sphereSphereInteractions_.contactRanges().download(stream);
-        sphereSphereInteractions_.contacts().download(stream);
+        sphereSphereInteractions_.contacts().downloadPrefix(
+            static_cast<std::size_t>(sphereSphereInteractions_.contactCount()), stream);
         sphereSphereInteractions_.bonds().download(stream);
         sphereLevelSetInteractions_.contactRanges().download(stream);
-        sphereLevelSetInteractions_.contacts().download(stream);
+        sphereLevelSetInteractions_.contacts().downloadPrefix(
+            static_cast<std::size_t>(sphereLevelSetInteractions_.contactCount()), stream);
         sphereLevelSetInteractions_.bonds().download(stream);
         if (executionMode_ == DEMExecutionMode::Gpu)
         {
             levelSetParticles_.download(stream);
             levelSetLevelSetInteractions_.nodeContactRanges().download(stream);
-            levelSetLevelSetInteractions_.contacts().download(stream);
+            levelSetLevelSetInteractions_.contacts().downloadPrefix(
+                static_cast<std::size_t>(levelSetLevelSetInteractions_.contactCount()), stream);
             levelSetLevelSetInteractions_.bonds().download(stream);
         }
     }
@@ -913,6 +800,10 @@ namespace fundem
 
     void DEMSolver::finalize()
     {
+        if (stepFailure_)
+        {
+            std::rethrow_exception(stepFailure_);
+        }
         if (state_ != DEMSolverState::Stepping)
         {
             throw std::logic_error("DEMSolver::finalize() requires DEMSolverState::Stepping.");
@@ -930,6 +821,8 @@ namespace fundem
                 levelSetParticles_.download(stream);
                 levelSetLevelSetInteractions_.download(stream);
             }
+            // Keep the graph available while a failed download leaves this run in Stepping.
+            demStepGraph_.reset();
         }
 #endif
         state_ = DEMSolverState::Configurating;
@@ -946,53 +839,51 @@ namespace fundem
 
         while (stepIndex_ < totalSteps_)
         {
-            step();
-#if defined(FUNDEMGAMMA_SOLVER_HAS_HDF5)
-            if (stepIndex_ % animationOutputIntervalSteps_ != 0)
-            {
-                continue;
-            }
-
-            try
-            {
 #if FUNDEMGAMMA_HAS_CUDA
-                download(cudaStreamPerThread);
-#endif
-
-                writeAnimationFrame();
-            }
-            catch (...)
+            if (executionMode_ == DEMExecutionMode::Gpu)
             {
-                std::string finalizationError;
-                try
-                {
-                    finalize();
-                }
-                catch (const std::exception& error)
-                {
-                    finalizationError = std::string("Finalization failed after a solver output error: ") + error.what();
-                }
-                if (!finalizationError.empty())
-                {
-                    std::throw_with_nested(std::runtime_error(finalizationError));
-                }
-                throw;
+#if defined(FUNDEMGAMMA_SOLVER_HAS_HDF5)
+                const auto stepsToFrame = animationOutputIntervalSteps_ - stepIndex_ % animationOutputIntervalSteps_;
+                advanceGpuSteps(stepIndex_ + std::min(stepsToFrame, totalSteps_ - stepIndex_));
+#else
+                advanceGpuSteps(totalSteps_);
+#endif
+            }
+            else
+#endif
+            {
+                step();
+            }
+#if defined(FUNDEMGAMMA_SOLVER_HAS_HDF5)
+            if (stepIndex_ < totalSteps_ && stepIndex_ % animationOutputIntervalSteps_ == 0)
+            {
+                writeAnimationFrame();
             }
 #endif
         }
 
         finalize();
+#if defined(FUNDEMGAMMA_SOLVER_HAS_HDF5)
+        // Finalization already published the complete device state. Reuse it for a scheduled last frame.
+        if (stepIndex_ % animationOutputIntervalSteps_ == 0)
+        {
+            writeAnimationFrame();
+        }
+#endif
         writeFinalOutput();
     }
 
     void DEMSolver::step()
     {
+        if (stepFailure_)
+        {
+            std::rethrow_exception(stepFailure_);
+        }
         if (state_ != DEMSolverState::Stepping)
         {
             throw std::logic_error("DEMSolver::step() requires DEMSolverState::Stepping.");
         }
 
-        const Real halfTimeStep = 0.5 * timeStep_;
         const std::size_t previousStep = stepIndex_;
         const Real previousTime = time_;
 #if FUNDEMGAMMA_HAS_CUDA
@@ -1002,48 +893,48 @@ namespace fundem
         {
             if (executionMode_ == DEMExecutionMode::Cpu)
             {
-                launchIntegrateVelocitiesCpu(halfTimeStep);
-                launchIntegratePosesCpu(timeStep_);
+                launchIntegrateVelocitiesCpu();
+                launchIntegratePosesCpu();
                 ++stepIndex_;
                 time_ += timeStep_;
-                updateParticleGridCellMappingsCpu();
+                prepareParticleInteractionsCpu();
                 updateParticleLoadsCpu(timeStep_);
-                launchIntegrateVelocitiesCpu(halfTimeStep);
+                launchIntegrateVelocitiesCpu();
+                return;
             }
 #if FUNDEMGAMMA_HAS_CUDA
-            else if (executionMode_ == DEMExecutionMode::Gpu)
+            if (executionMode_ == DEMExecutionMode::Gpu)
             {
-                launchIntegrateVelocitiesGpu(halfTimeStep, stream);
-                launchIntegratePosesGpu(timeStep_, stream);
+                launchIntegrateVelocitiesGpu(stream);
+                launchIntegratePosesGpu(stream);
                 ++stepIndex_;
                 time_ += timeStep_;
-                updateParticleGridCellMappingsGpu(stream);
+                prepareParticleInteractionsGpu(stream);
                 updateParticleLoadsGpu(timeStep_, stream);
-                launchIntegrateVelocitiesGpu(halfTimeStep, stream);
+                launchIntegrateVelocitiesGpu(stream);
             }
-            else if (executionMode_ == DEMExecutionMode::Hybrid)
+            else
             {
-                launchIntegrateVelocitiesHybrid(halfTimeStep, stream);
-                launchIntegratePosesHybrid(timeStep_, stream);
+                launchIntegrateVelocitiesHybrid(stream);
+                launchIntegratePosesHybrid(stream);
                 ++stepIndex_;
                 time_ += timeStep_;
-                updateParticleGridCellMappingsHybrid(stream);
+                prepareParticleInteractionsHybrid(stream);
                 updateParticleLoadsHybrid(timeStep_, stream);
-                launchIntegrateVelocitiesHybrid(halfTimeStep, stream);
+                launchIntegrateVelocitiesHybrid(stream);
             }
-
-            if (executionMode_ != DEMExecutionMode::Cpu)
-            {
-                throwOnCudaError(cudaStreamSynchronize(stream));
-            }
+            throwOnCudaError(cudaStreamSynchronize(stream));
 #endif
         }
         catch (...)
         {
+            // The clock identifies the last completed step. The particle tables may already have advanced.
+            stepFailure_ = std::current_exception();
 #if FUNDEMGAMMA_HAS_CUDA
             if (executionMode_ != DEMExecutionMode::Cpu)
             {
                 cudaStreamSynchronize(stream);
+                demStepGraph_.reset();
             }
 #endif
             sphereSphereVerletNeighbors_.invalidateNeighbors();
@@ -1144,33 +1035,67 @@ namespace fundem
             std::error_code error;
             std::filesystem::remove(previousExtension, error);
         }
-        writeAnimationScene(outputDirectory / "animation", minimumBoundary_, maximumBoundary_, levelSetParticles_);
+        if (stepIndex_ % animationOutputIntervalSteps_ != 0)
+        {
+            writeAnimationScene(outputDirectory / "animation", minimumBoundary_, maximumBoundary_, levelSetParticles_);
+        }
 #endif
     }
 
     void DEMSolver::writeAnimationFrame()
     {
+        if (stepFailure_)
+        {
+            std::rethrow_exception(stepFailure_);
+        }
 #if defined(FUNDEMGAMMA_SOLVER_HAS_HDF5)
         if (!hasInitialized_)
         {
             throw std::logic_error("DEMSolver::writeAnimationFrame() requires a successfully initialized model.");
         }
 
-        const auto animationDirectory = std::filesystem::path(outputDirectory_) / "animation";
-        std::ostringstream frameName;
-        frameName << "frame_step_" << std::setfill('0') << std::setw(12) << stepIndex_ << ".vtkhdf";
-        const auto framePath = animationDirectory / frameName.str();
-        if (std::filesystem::exists(framePath))
+        try
         {
-            return;
-        }
+            const auto animationDirectory = std::filesystem::path(outputDirectory_) / "animation";
+            std::ostringstream frameName;
+            frameName << "frame_step_" << std::setfill('0') << std::setw(12) << stepIndex_ << ".vtkhdf";
+            const auto framePath = animationDirectory / frameName.str();
+            if (std::filesystem::exists(framePath))
+            {
+                return;
+            }
 
-        fundem::writeAnimationFrame(
-            framePath, spheres_, levelSetParticles_, sphereSphereInteractions_, sphereLevelSetInteractions_,
-            levelSetLevelSetInteractions_, stepIndex_, time_, timeStep_, animationOutputFields_);
-        writeAnimationScene(animationDirectory, minimumBoundary_, maximumBoundary_, levelSetParticles_);
-        std::cout << "[FunDEM Animation] Step " << stepIndex_ << '/' << totalSteps_ << ", time " << time_ << " s, "
-                  << framePath.filename().string() << std::endl;
+#if FUNDEMGAMMA_HAS_CUDA
+            download(cudaStreamPerThread);
+#endif
+            fundem::writeAnimationFrame(
+                framePath, spheres_, levelSetParticles_, sphereSphereInteractions_, sphereLevelSetInteractions_,
+                levelSetLevelSetInteractions_, stepIndex_, time_, timeStep_, animationOutputFields_);
+            writeAnimationScene(animationDirectory, minimumBoundary_, maximumBoundary_, levelSetParticles_);
+            std::cout << "[FunDEM Animation] Step " << stepIndex_ << '/' << totalSteps_ << ", time " << time_ << " s, "
+                      << framePath.filename().string() << std::endl;
+        }
+        catch (...)
+        {
+            // Scheduled output follows a complete step. Manual output after finalization has no live run to close.
+            if (state_ == DEMSolverState::Stepping)
+            {
+                std::string finalizationError;
+                try
+                {
+                    finalize();
+                }
+                catch (const std::exception& error)
+                {
+                    finalizationError = std::string("Finalization failed after a solver output error: ") + error.what();
+                }
+                if (!finalizationError.empty())
+                {
+                    std::throw_with_nested(std::runtime_error(finalizationError));
+                }
+            }
+            throw;
+        }
 #else
         throw std::logic_error("DEMSolver::writeAnimationFrame() requires HDF5 output support.");
 #endif
@@ -1178,44 +1103,27 @@ namespace fundem
 
     void DEMSolver::initializeParticleLoads()
     {
+        if (executionMode_ == DEMExecutionMode::Cpu)
+        {
+            prepareParticleInteractionsCpu();
+            updateParticleLoadsCpu(0);
+            return;
+        }
 #if FUNDEMGAMMA_HAS_CUDA
         const cudaStream_t stream = cudaStreamPerThread;
-#endif
-        try
+        prepareDEMStepGraph(stream);
+        if (executionMode_ == DEMExecutionMode::Gpu)
         {
-            if (executionMode_ == DEMExecutionMode::Cpu)
-            {
-                updateParticleGridCellMappingsCpu();
-                updateParticleLoadsCpu(0);
-            }
-#if FUNDEMGAMMA_HAS_CUDA
-            else if (executionMode_ == DEMExecutionMode::Gpu)
-            {
-                updateParticleGridCellMappingsGpu(stream);
-                updateParticleLoadsGpu(0, stream);
-            }
-            else if (executionMode_ == DEMExecutionMode::Hybrid)
-            {
-                updateParticleGridCellMappingsHybrid(stream);
-                updateParticleLoadsHybrid(0, stream);
-            }
-
-            if (executionMode_ != DEMExecutionMode::Cpu)
-            {
-                throwOnCudaError(cudaStreamSynchronize(stream));
-            }
-#endif
+            prepareParticleInteractionsGpu(stream);
+            updateParticleLoadsGpu(0, stream);
         }
-        catch (...)
+        else
         {
-#if FUNDEMGAMMA_HAS_CUDA
-            if (executionMode_ != DEMExecutionMode::Cpu)
-            {
-                cudaStreamSynchronize(stream);
-            }
-#endif
-            throw;
+            prepareParticleInteractionsHybrid(stream);
+            updateParticleLoadsHybrid(0, stream);
         }
+        throwOnCudaError(cudaStreamSynchronize(stream));
+#endif
     }
 
     void DEMSolver::applyPrescribedMotionCpu(
@@ -1229,7 +1137,7 @@ namespace fundem
     void DEMSolver::applyPrescribedMotionGpu(
         const DEMParticleMotionDevice<SphereStorage>&,
         const DEMParticleMotionDevice<LevelSetParticleStorage>&,
-        std::size_t,
+        const std::size_t*,
         cudaStream_t)
     {
     }
@@ -1241,7 +1149,7 @@ namespace fundem
         cudaStream_t stream)
     {
         applyPrescribedMotionCpu({}, levelSetParticleMotion, evaluationStep);
-        applyPrescribedMotionGpu(sphereMotion, {}, evaluationStep, stream);
+        applyPrescribedMotionGpu(sphereMotion, {}, demStepGraph_->evaluationStepDevice(), stream);
     }
 
     void DEMSolver::applyExternalLoadsGpu(
@@ -1250,7 +1158,7 @@ namespace fundem
         const SphereRelatedInteractionStorage&,
         const SphereRelatedInteractionStorage&,
         const LevelSetInteractionStorage&,
-        std::size_t,
+        const std::size_t*,
         cudaStream_t)
     {
     }
@@ -1281,7 +1189,7 @@ namespace fundem
             sphereLevelSetInteractions, levelSetLevelSetInteractions_, evaluationStep);
         applyExternalLoadsGpu(
             sphereStates, DEMParticleStatesDevice<LevelSetParticleStorage>{}, sphereSphereInteractions,
-            sphereLevelSetInteractions, levelSetLevelSetInteractions_, evaluationStep, stream);
+            sphereLevelSetInteractions, levelSetLevelSetInteractions_, demStepGraph_->evaluationStepDevice(), stream);
     }
 #endif
 

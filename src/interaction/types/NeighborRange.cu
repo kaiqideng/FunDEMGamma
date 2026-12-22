@@ -33,6 +33,29 @@ namespace fundem
 
     void NeighborRange::launchComputePrefixSumOnDevice(Storage& ranges, cudaStream_t stream)
     {
+        std::size_t workspaceBytes{};
+        launchComputePrefixSumOnDevice(ranges, nullptr, workspaceBytes, stream);
+        if (workspaceBytes == 0)
+        {
+            return;
+        }
+        void* workspace = nullptr;
+        throwOnCudaError(cudaMallocAsync(&workspace, workspaceBytes, stream));
+        try
+        {
+            launchComputePrefixSumOnDevice(ranges, workspace, workspaceBytes, stream);
+        }
+        catch (...)
+        {
+            cudaFreeAsync(workspace, stream);
+            throw;
+        }
+        throwOnCudaError(cudaFreeAsync(workspace, stream));
+    }
+
+    void NeighborRange::launchComputePrefixSumOnDevice(
+        Storage& ranges, void* workspace, std::size_t& workspaceBytes, cudaStream_t stream)
+    {
         const auto counts = ranges.device<CountField>();
         const auto endOffsets = ranges.device<EndOffsetField>();
         if (counts.size_ == 0)
@@ -42,17 +65,8 @@ namespace fundem
 
         // The unary call adds zero to normalize even a negative first count to -1.
         const auto normalizedCounts = thrust::make_transform_iterator(counts.data_, AddRangeCounts{});
-        std::size_t workspaceBytes = 0;
         throwOnCudaError(cub::DeviceScan::InclusiveScan(
-            nullptr, workspaceBytes, normalizedCounts, endOffsets.data_, AddRangeCounts{}, counts.size_, stream));
-
-        void* workspace = nullptr;
-        throwOnCudaError(cudaMallocAsync(&workspace, workspaceBytes, stream));
-        const cudaError_t scanStatus = cub::DeviceScan::InclusiveScan(
-            workspace, workspaceBytes, normalizedCounts, endOffsets.data_, AddRangeCounts{}, counts.size_, stream);
-        const cudaError_t releaseStatus = cudaFreeAsync(workspace, stream);
-        throwOnCudaError(scanStatus);
-        throwOnCudaError(releaseStatus);
+            workspace, workspaceBytes, normalizedCounts, endOffsets.data_, AddRangeCounts{}, counts.size_, stream));
     }
 
     int NeighborRange::downloadTotalCount(const Storage& ranges, cudaStream_t stream)

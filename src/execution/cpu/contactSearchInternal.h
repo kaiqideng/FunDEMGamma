@@ -12,7 +12,6 @@
 #endif
 
 #include <algorithm>
-#include <array>
 #include <cstddef>
 #include <functional>
 #include <type_traits>
@@ -47,7 +46,8 @@ namespace fundem
             }
         }
 
-        /// Returns the start of each block in the merged table, in original owner order.
+        /// Returns each block start followed by the total row count in original owner order.
+        /// A serial or empty search needs no merge and allocates no offsets.
         /// @tparam t_row Candidate or contact record collected by the search.
         template <class t_row>
         std::vector<std::size_t> computeSearchBlockOffsets(const std::vector<std::vector<t_row>>& rowsByBlock)
@@ -57,13 +57,14 @@ namespace fundem
                 return {};
             }
             std::vector<std::size_t> blockOffsets;
-            blockOffsets.reserve(rowsByBlock.size());
+            blockOffsets.reserve(rowsByBlock.size() + 1);
             std::size_t mergedRowOffset = 0;
             for (const auto& blockRows : rowsByBlock)
             {
                 blockOffsets.push_back(mergedRowOffset);
                 mergedRowOffset += blockRows.size();
             }
+            blockOffsets.push_back(mergedRowOffset);
             return blockOffsets;
         }
 
@@ -72,12 +73,12 @@ namespace fundem
         /// @tparam t_row Candidate or contact record stored by the destination and search blocks.
         template <class t_row>
         std::vector<t_row> prepareMergeBuffer(
-            const HostDeviceStorage<t_row>& destination, int totalRowCount, int searchBlockCount)
+            const HostDeviceStorage<t_row>& destination, const std::vector<std::size_t>& blockOffsets)
         {
             std::vector<t_row> mergedRows;
-            if (searchBlockCount > 1 && static_cast<std::size_t>(totalRowCount) > destination.capacityHost())
+            if (!blockOffsets.empty() && blockOffsets.back() > destination.capacityHost())
             {
-                mergedRows.reserve(totalRowCount);
+                mergedRows.reserve(blockOffsets.back());
             }
             return mergedRows;
         }
@@ -87,15 +88,13 @@ namespace fundem
         /// @param[in,out] destination Host table receiving the merged rows.
         /// @param[in,out] rowsByBlock Search results retained for reuse after the merge.
         /// @param[in,out] mergedRows Reserved scratch space when the destination needs to grow.
-        /// @param blockOffsets Starting rows of the blocks in the merged table.
-        /// @param totalRowCount Total after the checked range scan.
+        /// @param blockOffsets Block starts and the exclusive end for a parallel merge.
         template <class t_row>
         void launchPublishSearchBlocks(
             HostDeviceStorage<t_row>& destination,
             std::vector<std::vector<t_row>>& rowsByBlock,
             std::vector<t_row>& mergedRows,
-            const std::vector<std::size_t>& blockOffsets,
-            int totalRowCount) noexcept
+            const std::vector<std::size_t>& blockOffsets) noexcept
         {
             static_assert(std::is_nothrow_default_constructible_v<t_row> && std::is_nothrow_move_assignable_v<t_row>);
             const auto searchBlockCount = static_cast<int>(rowsByBlock.size());
@@ -104,6 +103,7 @@ namespace fundem
                 destination.swapRowsHost(rowsByBlock.front());
                 return;
             }
+            const std::size_t totalRowCount = blockOffsets.empty() ? 0 : blockOffsets.back();
             if (mergedRows.capacity() == 0)
             {
                 destination.swapRowsHost(mergedRows);
@@ -113,9 +113,9 @@ namespace fundem
                 // Release the smaller destination before initializing the replacement rows.
                 destination.replaceRowsHost({});
             }
-            mergedRows.resize(static_cast<std::size_t>(totalRowCount));
+            mergedRows.resize(totalRowCount);
 #ifdef _OPENMP
-            constexpr int k_parallelMergeRowCount = 32768;
+            constexpr std::size_t k_parallelMergeRowCount = 32768;
 #pragma omp parallel for schedule(static) num_threads(std::clamp(searchBlockCount, 1, omp_get_max_threads())) \
     if(totalRowCount >= k_parallelMergeRowCount)
 #endif
@@ -236,7 +236,7 @@ namespace fundem
             restoreContactHistory(contact, interactions, masterParticleIndex);
         }
 
-        /// Visits candidate images. A null domain length selects a nonperiodic spatial grid.
+        /// Visits one closest image of each candidate along the enabled periodic axes.
         /// @tparam t_slaveStorage Table containing the original candidate particles.
         /// @tparam t_visitCandidate Callable receiving the slave index, particle and image position.
         template <class t_slaveStorage, class t_visitCandidate>
@@ -244,17 +244,16 @@ namespace fundem
             const SpatialGridStorage& spatialGrid,
             const t_slaveStorage& slaveParticles,
             const Vec3& masterPosition,
-            const std::array<int, SpatialGridStorage::k_maximumGridLevelCount>& spatialCellRowEndsByGridLevel,
+            const Vec3& domainLength,
+            const FixedArray<bool, 3>& periodicAxes,
             const t_visitCandidate& visitCandidate,
             Real masterSearchRadius,
-            int firstSpatialGridLevelIndex,
-            const Vec3* domainLength,
-            const FixedArray<bool, 3>* periodicAxes)
+            int firstSpatialGridLevelIndex)
         {
-            if (domainLength == nullptr)
+            if (!hasPeriodicAxes(periodicAxes))
             {
                 visitGridCandidates(
-                    spatialGrid, masterPosition, spatialCellRowEndsByGridLevel,
+                    spatialGrid, masterPosition,
                     [&](int slaveParticleIndex)
                     {
                         const auto& slaveParticle = slaveParticles.host(slaveParticleIndex);
@@ -273,12 +272,12 @@ namespace fundem
             }
             const auto& minimumBoundary = spatialGrid.minimumBoundary();
             const Vec3 foldedMasterPosition =
-                wrapPeriodicPosition(masterPosition, minimumBoundary, *domainLength, *periodicAxes);
+                wrapPeriodicPosition(masterPosition, minimumBoundary, domainLength, periodicAxes);
             const Real maximumPairSearchRadius = masterSearchRadius + maximumSlaveSearchRadius;
             FixedArray<int, 3> minimumSlaveImageIndex{}, maximumSlaveImageIndex{};
             const Real imageRoundoff = computePeriodicQueryImageBounds(
                 minimumSlaveImageIndex, maximumSlaveImageIndex,
-                foldedMasterPosition, minimumBoundary, *domainLength, *periodicAxes, maximumPairSearchRadius);
+                foldedMasterPosition, minimumBoundary, domainLength, periodicAxes, maximumPairSearchRadius);
             for (int slaveImageZ = minimumSlaveImageIndex[2];
                  slaveImageZ <= maximumSlaveImageIndex[2]; ++slaveImageZ)
             {
@@ -290,18 +289,18 @@ namespace fundem
                     {
                         const FixedArray<int, 3> querySlaveImageIndex{slaveImageX, slaveImageY, slaveImageZ};
                         const Vec3 spatialQueryPosition = computePeriodicSpatialQueryPosition(
-                            foldedMasterPosition, *domainLength, querySlaveImageIndex);
+                            foldedMasterPosition, domainLength, querySlaveImageIndex);
                         const Real spatialQueryRadius = slaveImageX == 0 && slaveImageY == 0 && slaveImageZ == 0
                             ? masterSearchRadius : masterSearchRadius + imageRoundoff;
                         visitGridCandidates(
-                            spatialGrid, spatialQueryPosition, spatialCellRowEndsByGridLevel,
+                            spatialGrid, spatialQueryPosition,
                             [&](int slaveParticleIndex)
                             {
                                 const auto& slaveParticle = slaveParticles.host(slaveParticleIndex);
                                 FixedArray<int, 3> slaveImageIndex{};
                                 const Vec3 slaveImagePosition = computePeriodicSlavePosition(
                                     slaveImageIndex, masterPosition, foldedMasterPosition, slaveParticle.position(),
-                                    minimumBoundary, *domainLength, *periodicAxes);
+                                    minimumBoundary, domainLength, periodicAxes);
                                 if (slaveImageIndex == querySlaveImageIndex)
                                 {
                                     visitCandidate(slaveParticleIndex, slaveParticle, slaveImagePosition);
@@ -345,13 +344,13 @@ namespace fundem
                 },
                 sphereCount, searchBlockCount);
 
-            const int neighborCount = NeighborRange::computeEndOffsets(neighborRanges);
+            NeighborRange::computeEndOffsets(neighborRanges);
             const auto neighborBlockOffsets = computeSearchBlockOffsets(neighborsByBlock);
             auto mergedNeighbors = prepareMergeBuffer(
-                verletNeighbors.slaveParticleIndices(), neighborCount, searchBlockCount);
+                verletNeighbors.slaveParticleIndices(), neighborBlockOffsets);
             launchPublishSearchBlocks(
                 verletNeighbors.slaveParticleIndices(), neighborsByBlock, mergedNeighbors,
-                neighborBlockOffsets, neighborCount);
+                neighborBlockOffsets);
             verletNeighbors.neighborRanges().replaceRowsHost(std::move(neighborRanges));
             verletNeighbors.markNeighborsValid();
         }
@@ -388,9 +387,9 @@ namespace fundem
                 masterSphereCount, searchBlockCount);
             const int totalContactCount = NeighborRange::computeEndOffsets(sphereContactRanges);
             const auto contactBlockOffsets = computeSearchBlockOffsets(contactsByBlock);
-            auto mergedContacts = prepareMergeBuffer(interactions.contacts(), totalContactCount, searchBlockCount);
+            auto mergedContacts = prepareMergeBuffer(interactions.contacts(), contactBlockOffsets);
             launchPublishSearchBlocks(
-                interactions.contacts(), contactsByBlock, mergedContacts, contactBlockOffsets, totalContactCount);
+                interactions.contacts(), contactsByBlock, mergedContacts, contactBlockOffsets);
             interactions.contactRanges().swapRowsHost(sphereContactRanges);
             return totalContactCount;
         }

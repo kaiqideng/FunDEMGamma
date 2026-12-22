@@ -34,7 +34,7 @@ int main()
         levelSets.upload(stream);
         bonds.upload(stream);
         bondMaterials.upload(stream);
-        launchAssembleInteractionForces(spheres, levelSets, batch, particleMaterials, contactMaterials, bondMaterials, 0, 0, stream);
+        launchAssembleInteractionForces(spheres, levelSets, batch, particleMaterials, contactMaterials, bondMaterials, 0, stream);
         spheres.download<PointMass::ForceField, RigidBody::TorqueField>(stream);
         levelSets.download<PointMass::ForceField, RigidBody::TorqueField>(stream);
         bonds.download(stream);

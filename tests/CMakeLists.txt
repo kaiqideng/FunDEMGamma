@@ -89,6 +89,18 @@ foreach(test_name IN ITEMS periodicBoundary periodicContactHistory)
 endforeach()
 
 if(FUNDEMGAMMA_ENABLE_CUDA)
+    fundemgamma_add_test(solver/gpuStepBatch.cu GPU)
+    if(TARGET FunDEMGamma::output)
+        target_compile_definitions(gpuStepBatch PRIVATE FUNDEMGAMMA_TEST_HAS_HDF5)
+    endif()
+
+    add_executable(contactSearchGrowth solver/contactSearchGrowth.cpp)
+    target_link_libraries(contactSearchGrowth PRIVATE FunDEMGamma::FunDEMGamma)
+    target_compile_options(contactSearchGrowth PRIVATE -UNDEBUG)
+    add_test(NAME contactSearchGrowthGpu COMMAND contactSearchGrowth gpu)
+    add_test(NAME contactSearchGrowthHybrid COMMAND contactSearchGrowth hybrid)
+    set_tests_properties(contactSearchGrowthGpu contactSearchGrowthHybrid PROPERTIES LABELS GPU)
+
     add_test(NAME DEMSolverCouplingGpu COMMAND DEMSolver gpu coupling)
     add_test(NAME DEMSolverCouplingHybrid COMMAND DEMSolver hybrid coupling)
     set_tests_properties(DEMSolverCouplingGpu DEMSolverCouplingHybrid PROPERTIES LABELS GPU)

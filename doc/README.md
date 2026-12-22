@@ -6,13 +6,12 @@
 
 | Platform | DEM | SPH–DEM |
 | --- | --- | --- |
+| Native Windows x64 | [MSVC and CUDA](DEMSPH-Windows.md#build-sphinxsys-and-fundemgamma) | [CPU and NVIDIA GPU builds](DEMSPH-Windows.md) |
 | Ubuntu or Windows with WSL 2 | [CPU and CUDA builds](QuickStart-Ubuntu-WSL.md) | [Build with SPHinXsys](DEMSPH-Ubuntu-WSL.md) |
 | macOS | [CPU builds](QuickStart-macOS.md) | [Build with SPHinXsys](DEMSPH-macOS.md) |
 
-The SPH–DEM guides cover CPU execution on both platforms and optional
-[NVIDIA GPU execution](DEMSPH-Ubuntu-WSL.md#enable-nvidia-gpu-execution)
-on Ubuntu and WSL 2. The DEM guides include instructions for running tutorials
-and viewing results.
+The native Windows and Ubuntu builds support SPH–DEM on an NVIDIA GPU.
+The macOS build uses the CPU. The DEM guides cover tutorials and viewing results.
 
 ## Configure a model
 

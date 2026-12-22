@@ -5,18 +5,6 @@
 
 namespace fundem
 {
-    std::array<int, SpatialGridStorage::k_maximumGridLevelCount> cellRowEndsByGridLevelHost(
-        const SpatialGridStorage& spatialGrid)
-    {
-        std::array<int, SpatialGridStorage::k_maximumGridLevelCount> spatialCellRowEndsByGridLevel{};
-        for (int spatialGridLevelIndex = 0;
-             spatialGridLevelIndex < spatialGrid.gridLevelCount(); ++spatialGridLevelIndex)
-        {
-            spatialCellRowEndsByGridLevel[spatialGridLevelIndex] = spatialGrid.cellRowEndHost(spatialGridLevelIndex);
-        }
-        return spatialCellRowEndsByGridLevel;
-    }
-
     int findFirstSpatialGridLevelIndex(const SpatialGridStorage& spatialGrid, Real masterBoundingRadius)
     {
         const Real masterDiameter = 2 * masterBoundingRadius;
@@ -37,10 +25,12 @@ namespace fundem
 #ifdef _OPENMP
             // Several contiguous blocks per worker let dense regions be distributed dynamically.
             const auto maximumWorkerCount = static_cast<std::size_t>(omp_get_max_threads());
-            return static_cast<int>(std::min<std::size_t>(searchOwnerCount, 4 * maximumWorkerCount));
-#else
-            return searchOwnerCount > 0 ? 1 : 0;
+            if (maximumWorkerCount > 1)
+            {
+                return static_cast<int>(std::min<std::size_t>(searchOwnerCount, 4 * maximumWorkerCount));
+            }
 #endif
+            return searchOwnerCount > 0 ? 1 : 0;
         }
 
         void launchSearchBlocks(
@@ -52,10 +42,14 @@ namespace fundem
             {
                 return;
             }
+            if (searchBlockCount == 1)
+            {
+                searchBlock(0, 0, searchOwnerCount);
+                return;
+            }
             std::vector<std::exception_ptr> blockExceptions(searchBlockCount);
 #ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic, 1) num_threads(std::min(searchBlockCount, omp_get_max_threads())) \
-    if(searchBlockCount > 1)
+#pragma omp parallel for schedule(dynamic, 1) num_threads(std::min(searchBlockCount, omp_get_max_threads()))
 #endif
             for (int blockIndex = 0; blockIndex < searchBlockCount; ++blockIndex)
             {
@@ -83,4 +77,16 @@ namespace fundem
             }
         }
     } // namespace detail
+
+    std::array<int, SpatialGridStorage::k_maximumGridLevelCount> cellRowEndsByGridLevelHost(
+        const SpatialGridStorage& spatialGrid)
+    {
+        std::array<int, SpatialGridStorage::k_maximumGridLevelCount> cellRowEndsBySpatialGridLevel{};
+        for (int spatialGridLevelIndex = 0;
+             spatialGridLevelIndex < spatialGrid.gridLevelCount(); ++spatialGridLevelIndex)
+        {
+            cellRowEndsBySpatialGridLevel[spatialGridLevelIndex] = spatialGrid.cellRowEndHost(spatialGridLevelIndex);
+        }
+        return cellRowEndsBySpatialGridLevel;
+    }
 } // namespace fundem

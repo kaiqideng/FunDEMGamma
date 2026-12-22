@@ -36,11 +36,13 @@ source content against the pinned revision.
 ## Enable NVIDIA GPU execution
 
 Use the pinned source and host dependencies above. The additional requirements
-are an NVIDIA GPU with FP64 and host, device and shared USM support, a CUDA toolkit
-with NVCC, and a DPC++ toolchain with the CUDA backend. The following example
+are an NVIDIA GPU with FP64 and host, device and shared USM support, CUDA Toolkit
+12.0 or newer with NVCC, and a DPC++ toolchain with the CUDA backend. The following example
 uses CUDA 13.2, Intel LLVM DPC++ (2026-12-07), oneDPL 2022.12.0, Eigen 5.0.0
 and a GeForce RTX 5060. Replace the installation paths and set `arch` to the
-single numeric CUDA architecture of your GPU. Both builds must use the same
+numeric CUDA architecture of your GPU or a list such as `75-virtual;120-real`.
+DEM retains the entire list. The SPH backend targets the lowest capability
+and embeds PTX for newer GPUs. Both builds must use the same minimum
 architecture and headers.
 
 ```bash

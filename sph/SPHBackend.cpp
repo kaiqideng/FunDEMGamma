@@ -324,7 +324,7 @@ namespace fundem
                                        const std::vector<WallMotion>& initialWallMotions,
                                        const Vec3& gravity,
                                        Real timeOrigin,
-                                       bool restoring = false, bool hasJets = false)
+                                       bool restoring, bool hasJets)
         {
             const Vec3 extent = config.domainMaximum_ - config.domainMinimum_;
             if (!isFinite(config.domainMinimum_) || !isFinite(config.domainMaximum_) || !isFinite(extent) ||
@@ -862,7 +862,7 @@ namespace fundem
 
             /// Estimate the acoustic limit for a nonempty fluid. Velocity is unchanged by viscosity
             /// and surface tension, so the advection maximum can share the post-force traversal.
-            Real launchEstimate(Real* advectionTimeStep = nullptr)
+            Real launchEstimate(Real* advectionTimeStep)
             {
                 const std::size_t count = particles_.TotalRealParticles();
                 // A small jet fits in one work group. Its lanes stride over the active rows.
@@ -1747,34 +1747,31 @@ namespace fundem
               system_(bounds_, properties.spacing_),
               fluid_(system_, SPH::makeShared<SPH::GeometricShapeBox>(bounds_, "Fluid")),
               config_(config), properties_(properties), gravity_(gravity), wallSamples_(walls),
-              initialWallMotions_(initialWallMotions), fixedOwnerTorqueCenters_(initialWallMotions.size())
+              initialWallMotions_(initialWallMotions), fixedWallOwners_(initialWallMotions.size())
         {
             cpuArena_.execute([&]
             {
                 inlets_ = initializeJets(jets, properties, config, saved);
                 published_.jetCount_ = inlets_.size();
-                initializeBodies(policy, config, properties, fluid, initialWallMotions, gravity, timeOrigin, saved);
+                initializeBodies(policy, fluid, timeOrigin, saved);
             });
         }
 
         /// Creates native bodies and initializes their particle fields.
         /// @tparam t_policy Execution policy of the native operators.
         template <class t_policy>
-        void initializeBodies(t_policy policy, const FluidConfig& config,
-                              const FluidProperties& properties,
+        void initializeBodies(t_policy policy,
                               const std::vector<FluidParticleInput>& fluid,
-                              const std::vector<WallMotion>& initialWallMotions,
-                              const Vec3& gravity,
                               Real timeOrigin,
                               const SPHBackendFastStartData* saved)
         {
             // Input validation guarantees positive finite spacing and reference density.
-            const Real smoothingRatio = properties.smoothingLength_ / properties.spacing_;
+            const Real smoothingRatio = properties_.smoothingLength_ / properties_.spacing_;
             fluid_.defineAdaptationRatios(smoothingRatio);
-            const Real referenceDensity = properties.referenceDensity_;
+            const Real referenceDensity = properties_.referenceDensity_;
             equationOfState_ = &fluid_.defineMatterMaterial<SPH::WeaklyCompressibleFluid>(
-                referenceDensity, properties.soundSpeed_);
-            fluid_.addMaterialProperty<SPH::Viscosity>(properties.dynamicViscosity_);
+                referenceDensity, properties_.soundSpeed_);
+            fluid_.addMaterialProperty<SPH::Viscosity>(properties_.dynamicViscosity_);
 
             std::vector<detail::ParticlePositionAndVolume> points;
             points.reserve(fluid.size());
@@ -1805,7 +1802,7 @@ namespace fundem
 
             std::vector<std::size_t> fixed;
             std::vector<std::size_t> moving;
-            wallRadii_.resize(initialWallMotions.size());
+            wallRadii_.resize(initialWallMotions_.size());
             for (std::size_t index = 0; index < wallSamples_.size(); ++index)
             {
                 const auto& sample = wallSamples_[index];
@@ -1818,28 +1815,28 @@ namespace fundem
                 else
                 {
                     fixed.push_back(index);
-                    fixedOwnerTorqueCenters_[sample.ownerIndex_] = initialWallMotions[sample.ownerIndex_].position_;
+                    fixedWallOwners_[sample.ownerIndex_] = true;
                 }
             }
             if (!fixed.empty())
             {
                 fixedWall_ = std::make_unique<WallParticleGroup>(
-                    policy, system_, fluid_, bounds_, wallSamples_, initialWallMotions,
+                    policy, system_, fluid_, bounds_, wallSamples_, initialWallMotions_,
                     std::move(fixed), false, smoothingRatio);
             }
             if (!moving.empty())
             {
                 movingWall_ = std::make_unique<WallParticleGroup>(
-                    policy, system_, fluid_, bounds_, wallSamples_, initialWallMotions,
+                    policy, system_, fluid_, bounds_, wallSamples_, initialWallMotions_,
                     std::move(moving), true, smoothingRatio);
             }
             dynamics_ = std::make_unique<FluidDynamics>(
-                policy, fluid_, gravity, config.referenceVelocity_, config.kernelCorrection_,
+                policy, fluid_, gravity_, config_.referenceVelocity_, config_.kernelCorrection_,
                 fixedWall_.get(), movingWall_.get(), inlets_);
-            if (properties.surfaceTension_ > 0)
+            if (properties_.surfaceTension_ > 0)
             {
                 surfaceTension_ = std::make_unique<detail::SPHSurfaceTension>(
-                    fluid_, dynamics_->inner_, properties, !inlets_.empty(), policy);
+                    fluid_, dynamics_->inner_, properties_, !inlets_.empty(), policy);
             }
             originalId_ = fluidRows_->getVariableDataByName<SPH::UnsignedInt>("OriginalID");
             position_ = fluidRows_->getVariableDataByName<SPH::Vecd>("Position");
@@ -1848,9 +1845,9 @@ namespace fundem
             compression_ = fluidRows_->getVariableDataByName<SPH::Real>("Compression");
             for (auto& inlet : inlets_)
             {
-                inlet.bindVelocityCondition(fluid_, properties.spacing_, policy);
+                inlet.bindVelocityCondition(fluid_, properties_.spacing_, policy);
             }
-            candidateWallLoads_.reserve(initialWallMotions.size());
+            candidateWallLoads_.reserve(initialWallMotions_.size());
 #if FUNDEMGAMMA_SPH_HAS_GPU
             if constexpr (std::is_same_v<t_policy, GpuExecutionPolicy>)
             {
@@ -1896,7 +1893,7 @@ namespace fundem
             {
                 fixedWall_->refreshWallCellList();
             }
-            published_.wallLoads_.reserve(initialWallMotions.size());
+            published_.wallLoads_.reserve(initialWallMotions_.size());
             published_.DEMEndpointTime_ = timeOrigin;
             published_.acceptedTime_ = timeOrigin;
             published_.positionCommitTime_ = timeOrigin;
@@ -2220,28 +2217,8 @@ namespace fundem
             }
         }
 
-        Real prepareAcousticStep(const std::vector<WallMotion>& walls)
-        {
-            requireHealthy();
-            if (pending_)
-            {
-                throw std::logic_error("Accept the pending SPHinXsys acoustic step before preparing another.");
-            }
-            if (walls.size() != fixedOwnerTorqueCenters_.size())
-            {
-                throw std::invalid_argument("A SPHinXsys step requires one motion per configured wall owner.");
-            }
-            if (advectionElapsed_ == 0)
-            {
-                // The standalone API can leave this step pending. Preserve the accepted density
-                // before the next window regularizes the native fluid columns.
-                result();
-            }
-            return prepareStep(walls);
-        }
-
         /// Prepares one acoustic step on the selected backend after validating the wall count.
-        /// @param walls One motion per configured wall owner at the acoustic start.
+        /// @param walls CPU wall motions at the acoustic start. GPU coupling uses its device interval.
         /// @param acousticLimit Native estimate already evaluated for the current fluid state [s].
         /// @param wallFraction Interpolation fraction at the current acoustic start on the GPU.
         /// @return The prepared acoustic step duration [s].
@@ -2257,7 +2234,8 @@ namespace fundem
                 step.ownerTorqueCenters_.reserve(walls.size());
                 for (std::size_t index = 0; index < walls.size(); ++index)
                 {
-                    step.ownerTorqueCenters_.push_back(fixedOwnerTorqueCenters_[index].value_or(walls[index].position_));
+                    const auto& motion = fixedWallOwners_[index] ? initialWallMotions_[index] : walls[index];
+                    step.ownerTorqueCenters_.push_back(motion.position_);
                 }
             }
 
@@ -2356,7 +2334,7 @@ namespace fundem
                     {
                         for (std::size_t owner = 0; owner < walls.size(); ++owner)
                         {
-                            if (!fixedOwnerTorqueCenters_[owner])
+                            if (!fixedWallOwners_[owner])
                             {
                                 const auto& wall = walls[owner];
                                 speedBound = std::max(speedBound, norm(wall.linearVelocity_) +
@@ -2407,30 +2385,17 @@ namespace fundem
             }
         }
 
-        void advancePreparedStep(Real DEMEndpointTime)
-        {
-            requireHealthy();
-            if (!pending_)
-            {
-                throw std::logic_error("Prepare a SPHinXsys acoustic step before advancing it.");
-            }
-            if (!isFinite(DEMEndpointTime) || DEMEndpointTime < published_.DEMEndpointTime_ ||
-                !advancePreparedStepIfReady(DEMEndpointTime, pending_->startTime_))
-            {
-                throw std::invalid_argument("The pending SPHinXsys step does not fit the current DEM endpoint.");
-            }
-        }
-
-        /// Advances the ready step on the native CPU arena after testing only its stored endpoint.
-        /// @param DEMEndpointTime Validated DEM endpoint for the pending step [s].
-        /// @return The new accepted SPH time [s], or no value if the step is left pending.
-        std::optional<Real> advancePreparedStepIfReady(Real DEMEndpointTime, [[maybe_unused]] Real exchangeStartTime)
+        /// Consume the prepared acoustic step and return its accepted endpoint [s].
+        /// @param DEMEndpointTime Latest DEM time permitted for this acoustic step [s].
+        /// @param exchangeStartTime Origin of the device wall impulse integration [s].
+        Real acceptStep(Real DEMEndpointTime, [[maybe_unused]] Real exchangeStartTime)
         {
             const auto& step = *pending_;
             const Real endTime = step.endTime_;
-            if (endTime > DEMEndpointTime)
+            if (!isFinite(DEMEndpointTime) || DEMEndpointTime < published_.DEMEndpointTime_ ||
+                endTime > DEMEndpointTime)
             {
-                return std::nullopt;
+                throw std::invalid_argument("The pending SPHinXsys step does not fit the current DEM endpoint.");
             }
 
             try
@@ -2543,17 +2508,6 @@ namespace fundem
                 throw;
             }
         }
-
-        std::optional<Real> preparedAcousticTimeStep() const noexcept
-        {
-            if (!failed_ && pending_)
-            {
-                return pending_->dt_;
-            }
-            return std::nullopt;
-        }
-
-        Real acceptedTime() const noexcept { return published_.acceptedTime_; }
 
         /// Copy only the published wall reactions when a host observer requests them.
         const std::vector<WallLoad>& wallLoads()
@@ -2764,7 +2718,7 @@ namespace fundem
         Vec3 gravity_;
         std::vector<WallSample> wallSamples_;
         std::vector<WallMotion> initialWallMotions_;
-        std::vector<std::optional<Vec3>> fixedOwnerTorqueCenters_;
+        std::vector<bool> fixedWallOwners_; ///< Fixed owners keep the torque center from initialWallMotions_.
         std::vector<JetInlet> inlets_;
         std::vector<Real> wallRadii_; ///< Largest sample lever arm of each moving owner [m].
         std::unique_ptr<WallParticleGroup> fixedWall_;
@@ -2977,7 +2931,21 @@ namespace fundem
         {
             throw std::logic_error("Initialize the SPHinXsys backend before preparing a step.");
         }
-        return impl_->prepareAcousticStep(walls);
+        impl_->requireHealthy();
+        if (impl_->pending_)
+        {
+            throw std::logic_error("Accept the pending SPHinXsys acoustic step before preparing another.");
+        }
+        if (walls.size() != impl_->initialWallMotions_.size())
+        {
+            throw std::invalid_argument("A SPHinXsys step requires one motion per configured wall owner.");
+        }
+        if (impl_->advectionElapsed_ == 0)
+        {
+            // Standalone callers may leave a step pending. Preserve the accepted density before regularization.
+            impl_->result();
+        }
+        return impl_->prepareStep(walls);
     }
 
     Real SPHBackend::acousticTimeStep() const
@@ -3006,7 +2974,7 @@ namespace fundem
     {
         if (!impl_->pending_)
         {
-            // advanceFluidTo only enters a positive exchange interval.
+            // The solver enters only positive exchange intervals.
             const Real fraction = (acceptedTime() - exchangeStartTime) / (DEMEndpointTime - exchangeStartTime);
             impl_->prepareStep(walls, acousticLimit, fraction);
         }
@@ -3034,7 +3002,7 @@ namespace fundem
             }
             step.endTime_ = DEMEndpointTime;
         }
-        return impl_->advancePreparedStepIfReady(DEMEndpointTime, exchangeStartTime).value();
+        return impl_->acceptStep(DEMEndpointTime, exchangeStartTime);
     }
 
     void SPHBackend::publishCouplingLoads(std::vector<WallLoad>& loads)
@@ -3044,7 +3012,11 @@ namespace fundem
 
     std::optional<Real> SPHBackend::preparedAcousticTimeStep() const noexcept
     {
-        return impl_ ? impl_->preparedAcousticTimeStep() : std::nullopt;
+        if (impl_ && !impl_->failed_ && impl_->pending_)
+        {
+            return impl_->pending_->dt_;
+        }
+        return std::nullopt;
     }
 
     void SPHBackend::advancePreparedStep(Real DEMEndpointTime)
@@ -3053,7 +3025,12 @@ namespace fundem
         {
             throw std::logic_error("Initialize the SPHinXsys backend before advancing a step.");
         }
-        impl_->advancePreparedStep(DEMEndpointTime);
+        impl_->requireHealthy();
+        if (!impl_->pending_)
+        {
+            throw std::logic_error("Prepare a SPHinXsys acoustic step before advancing it.");
+        }
+        impl_->acceptStep(DEMEndpointTime, impl_->pending_->startTime_);
     }
 
     Real SPHBackend::acceptedTime() const
@@ -3062,7 +3039,7 @@ namespace fundem
         {
             throw std::logic_error("Initialize the SPHinXsys backend before reading its accepted time.");
         }
-        return impl_->acceptedTime();
+        return impl_->published_.acceptedTime_;
     }
 
     const std::vector<WallLoad>& SPHBackend::wallLoads() const

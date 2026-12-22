@@ -211,11 +211,8 @@ namespace
             }
         };
 
+        // Let the device scan drive capture without a count download or a host range refresh.
         uploadContactState(7);
-        if (batch.downloadContactCount(stream) != 3)
-        {
-            return false;
-        }
         batch.captureContactHistory(stream);
         if (histories.size() != 0 || ranges.host(3).endOffset() != 0)
         {
@@ -243,18 +240,14 @@ namespace
         ranges.host(3).setCount(0);
         ranges.upload<NeighborRange::CountField>(stream);
         NeighborRange::launchComputePrefixSumOnDevice(ranges, stream);
-        if (batch.downloadContactCount(stream) != 1)
-        {
-            return false;
-        }
         batch.captureContactHistory(stream);
-        if (histories.size() != 3 || histories.device().size_ != 1 || histories.host(0).slaveParticleIndex() != 7 ||
+        if (histories.size() != 3 || histories.device().size_ != 3 || histories.host(0).slaveParticleIndex() != 7 ||
             historyRanges.host(3) != 3)
         {
             return false;
         }
-        histories.download(stream);
         historyRanges.download(stream);
+        histories.downloadPrefix(historyRanges.host(3), stream);
         if (histories.size() != 1 || histories.host(0).slaveParticleIndex() != 20 || !hasExpectedSprings(histories.host(0), 20) ||
             historyRanges.host(0) != 0 || historyRanges.host(1) != 1 ||
             historyRanges.host(2) != 1 || historyRanges.host(3) != 1)
@@ -265,17 +258,13 @@ namespace
         ranges.host(1).setCount(0);
         ranges.upload<NeighborRange::CountField>(stream);
         NeighborRange::launchComputePrefixSumOnDevice(ranges, stream);
-        if (batch.downloadContactCount(stream) != 0)
-        {
-            return false;
-        }
         batch.captureContactHistory(stream);
-        if (histories.size() != 1 || histories.device().size_ != 0)
+        if (histories.size() != 1 || histories.device().size_ != 3)
         {
             return false;
         }
-        histories.download(stream);
         historyRanges.download(stream);
+        histories.downloadPrefix(historyRanges.host(3), stream);
         if (histories.size() != 0 || historyRanges.size() != 4)
         {
             return false;
@@ -293,17 +282,23 @@ namespace
         {
             return false;
         }
-        // Simulate losing an active contact row after publishing the scanned count.
+        // A truncated source cannot be copied. The asynchronous snapshot reports the
+        // same invalid-prefix sentinel as the scan, checked at the next explicit download.
         contacts.resizeRowsDevice(3, stream);
+        batch.captureContactHistory(stream);
+        historyRanges.download(stream);
+        if (historyRanges.host(3) != -1 || contacts.device().size_ != 3)
+        {
+            return false;
+        }
         try
         {
-            batch.captureContactHistory(stream);
+            histories.downloadPrefix(historyRanges.host(3), stream);
             return false;
         }
         catch (const std::out_of_range&)
         {
-            historyRanges.download(stream);
-            if (historyRanges.host(3) != 0 || contacts.device().size_ != 3)
+            if (histories.size() != 0)
             {
                 return false;
             }
@@ -419,6 +414,13 @@ namespace
             batch.upload(stream);
         };
         batch.download(stream);
+        if (batch.contacts().size() != 1 || batch.contactHistories().size() != 1 ||
+            batch.contacts().deviceRowCount() != 2 || batch.contactHistories().deviceRowCount() != 2)
+        {
+            return false;
+        }
+        // Direct table reads can still inspect the retained row outside the active prefix.
+        batch.contacts().download(stream);
         if (batch.contacts().host(1).normalForceMagnitude() != 19 || batch.bonds().host(0).damageFactor() != 0.75 ||
             batch.contactHistories().host(0).slidingSpringDeformation() != Vec3::unitY())
         {
@@ -505,11 +507,11 @@ namespace
         {
             return false;
         }
-        // Upload seeds the accepted active count from the host owner ranges.
+        // Only the first contact is active even though two device rows remain available.
         batch.captureContactHistory(stream);
         historyRanges.download(stream);
         if (historyRanges.host(0) != 1 || historyRanges.host(1) != 1 ||
-            historyRanges.host(2) != 1 || batch.contactHistories().device().size_ != 1)
+            historyRanges.host(2) != 1 || batch.contactHistories().deviceRowCount() != 2)
         {
             return false;
         }
@@ -561,7 +563,12 @@ namespace
         if (batch.contactCount() != 1 || historyRanges.host(1) != 1 ||
             batch.contactHistories().size() != 1 || batch.contactHistories().host(0).slaveParticleIndex() != 1 ||
             batch.contactHistories().host(0).slidingSpringDeformation() != Vec3::unitY() ||
-            batch.contacts().host(1).normalForceMagnitude() != 23 || batch.bonds().host(0).damageFactor() != 0.75)
+            batch.contacts().size() != 1 || batch.bonds().host(0).damageFactor() != 0.75)
+        {
+            return false;
+        }
+        batch.contacts().download(stream);
+        if (batch.contacts().host(1).normalForceMagnitude() != 23)
         {
             return false;
         }

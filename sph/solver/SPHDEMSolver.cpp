@@ -280,7 +280,7 @@ namespace fundem
             backend_.downloadWallMotions(data.previousWallMotions_);
         }
 #endif
-        data.previousDEMTime_ = previousDEMTime_.value();
+        data.previousDEMTime_ = previousDEMTime_;
         data.wallSpacing_ = wallSpacing_;
         data.wallLatticeOrigin_ = wallLatticeOrigin_;
         data.wallLoadOutputEnabled_ = wallLoadOutputEnabled_;
@@ -307,7 +307,6 @@ namespace fundem
             backend_.restoreFastStart(data.backend_, threadCount);
             cpuThreadCount_ = threadCount;
         }
-        fluidConfig_ = data.backend_.config_;
         wallBindings_.swap(data.wallBindings_);
         previousWallMotions_.swap(data.previousWallMotions_);
         previousDEMTime_ = data.previousDEMTime_;
@@ -316,6 +315,16 @@ namespace fundem
         wallLoadOutputEnabled_ = data.wallLoadOutputEnabled_;
         stagedFastStart_.reset();
     }
+
+#if FUNDEMGAMMA_HAS_CUDA
+    void SPHDEMSolver::advanceGpuSteps(std::size_t targetStepIndex, const std::function<bool()>& shouldYield)
+    {
+        while (stepIndex() < targetStepIndex && (!shouldYield || !shouldYield()))
+        {
+            step();
+        }
+    }
+#endif
 
     void SPHDEMSolver::step()
     {
@@ -373,9 +382,10 @@ namespace fundem
         }
     }
 
-    Real SPHDEMSolver::couplingIntervalDuration(Real DEMTime)
+    Real SPHDEMSolver::couplingIntervalDuration()
     {
-        const Real duration = DEMTime - previousDEMTime_.value();
+        const Real DEMTime = time();
+        const Real duration = DEMTime - previousDEMTime_;
         if (!isFinite(duration) || duration < 0)
         {
             throw std::logic_error("SPH coupling requires a finite nondecreasing DEM clock.");
@@ -404,7 +414,7 @@ namespace fundem
         return elapsed + roundoff < exchangeInterval ? 0 : elapsed;
     }
 
-    void SPHDEMSolver::initializeCoupling(Real timeOrigin)
+    void SPHDEMSolver::initializeCoupling()
     {
         std::vector<std::optional<SPHWallNormalShape>> normalShapes;
         std::vector<bool> movingWalls;
@@ -434,16 +444,17 @@ namespace fundem
         if (executionMode() == DEMExecutionMode::Gpu)
         {
             backend_.initializeGpu(*fluidConfig_, fluidInputs_, samples, currentWallMotions_, gravity(),
-                                   wallBindings_, jets_, timeOrigin);
+                                   wallBindings_, jets_, time());
         }
         else
 #endif
         {
             backend_.initialize(*fluidConfig_, fluidInputs_, samples, currentWallMotions_, gravity(),
-                                timeOrigin, cpuThreadCount_, jets_);
+                                time(), cpuThreadCount_, jets_);
         }
         previousWallMotions_.swap(currentWallMotions_);
-        previousDEMTime_ = timeOrigin;
+        previousDEMTime_ = time();
+        fluidConfig_.reset();
         std::vector<FluidParticleInput>{}.swap(fluidInputs_);
         std::vector<FluidJet>{}.swap(jets_);
     }
@@ -470,37 +481,34 @@ namespace fundem
         }
     }
 
-    std::vector<WallMotion> SPHDEMSolver::sampleWallMotion(Real fraction) const
+    void SPHDEMSolver::advanceFluid(Real duration)
     {
-        auto sampled = currentWallMotions_;
-        for (std::size_t owner = 0; owner < wallBindings_.size(); ++owner)
-        {
-            if (wallBindings_[owner].moving_)
-            {
-                interpolateWallPose(sampled[owner], previousWallMotions_[owner], fraction);
-            }
-        }
-        return sampled;
-    }
-
-    void SPHDEMSolver::advanceFluidTo(Real DEMTime, Real duration)
-    {
+        const Real DEMTime = time();
         const Real startTime = backend_.acceptedTime();
         Real substepStart = startTime;
         Real acousticLimit = std::exchange(acousticLimit_, Real{0});
         const bool gpu = executionMode() == DEMExecutionMode::Gpu;
+        std::vector<WallMotion> sampledMotions;
         std::vector<WallLoad> averageLoads;
         while (substepStart < DEMTime)
         {
             // The coupling window has positive duration and ends at this DEM endpoint.
             // Device wall histories and substep impulses stay in the GPU backend.
-            std::vector<WallMotion> sampled;
             if (!gpu)
             {
-                sampled = sampleWallMotion((substepStart - startTime) / duration);
+                // Reuse one allocation across acoustic substeps and interpolate from the original endpoint.
+                sampledMotions = currentWallMotions_;
+                const Real fraction = (substepStart - startTime) / duration;
+                for (std::size_t owner = 0; owner < wallBindings_.size(); ++owner)
+                {
+                    if (wallBindings_[owner].moving_)
+                    {
+                        interpolateWallPose(sampledMotions[owner], previousWallMotions_[owner], fraction);
+                    }
+                }
             }
             const Real substepEnd = backend_.advanceCouplingStep(
-                gpu ? previousWallMotions_ : sampled, DEMTime, acousticLimit, timeStep(), startTime);
+                sampledMotions, DEMTime, acousticLimit, timeStep(), startTime);
             if (substepStart == startTime && substepEnd == DEMTime)
             {
                 return;

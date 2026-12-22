@@ -116,4 +116,17 @@ namespace fundem
             slaveImageIndex, masterPosition, foldedMasterPosition, slavePosition,
             minimumBoundary, domainLength, periodicAxes);
     }
+
+    /// Returns the slave center used for relative contact velocity and both torque arms.
+    FUNDEM_MATH_HD inline Vec3 computePeriodicSlavePosition(
+        const Vec3& masterPosition,
+        const Vec3& slavePosition,
+        const Vec3& minimumBoundary,
+        const Vec3& domainLength,
+        const FixedArray<bool, 3>& periodicAxes) noexcept
+    {
+        FixedArray<int, 3> slaveImageIndex;
+        return computePeriodicSlavePosition(
+            slaveImageIndex, masterPosition, slavePosition, minimumBoundary, domainLength, periodicAxes);
+    }
 } // namespace fundem

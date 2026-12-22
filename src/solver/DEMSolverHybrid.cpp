@@ -6,18 +6,16 @@
 #include "execution/cpu/interactionForceAssembly.h"
 #include "execution/cpu/motionIntegration.h"
 #include "execution/cpu/updateParticleGridCellMapping.h"
-#include "execution/gpu/contactSearchKernel.h"
 #include "execution/gpu/interactionForceAssemblyKernel.h"
 #include "execution/gpu/motionIntegrationKernel.h"
-#include "execution/gpu/updateParticleGridCellMappingKernel.h"
-#include "execution/sharedCore/periodicBoundary.h"
 
 #include <utility>
 
 namespace fundem
 {
-    void DEMSolver::updateParticleGridCellMappingsHybrid(cudaStream_t stream)
+    void DEMSolver::prepareParticleInteractionsHybrid(cudaStream_t stream)
     {
+        demStepGraph_->uploadEvaluationStep(stepIndex_, stream);
         DEMParticleMotionHost<LevelSetParticle> levelSetParticleMotion;
         levelSetParticleMotion.particles_ = &levelSetParticles_;
         levelSetParticleMotion.size_ = levelSetParticles_.size();
@@ -27,109 +25,59 @@ namespace fundem
                 PointMass::VelocityField, RigidBody::AngularVelocityField>(),
             levelSetParticleMotion, stepIndex_, stream);
 
-        const Vec3 domainLength = maximumBoundary_ - minimumBoundary_;
         // Mixed neighbor checks require this step's prescribed level-set positions on the device.
         if (hasEligibleSphereLevelSetPairs_ || sphereLevelSetInteractions_.bonds().size() != 0)
         {
             levelSetParticles_.upload<PointMass::PositionField, RigidBody::OrientationField,
                                       PointMass::VelocityField, RigidBody::AngularVelocityField>(stream);
         }
-        launchCheckContactVerletNeighbors(
-            sphereSphereVerletNeighbors_, sphereLevelSetVerletNeighbors_, levelSetLevelSetInteractions_,
-            spheres_, levelSetParticles_, geometries_,
-            hasEligibleSphereSpherePairs_ ? sphereSphereVerletSkin_ : 0,
-            hasEligibleSphereLevelSetPairs_ ? sphereLevelSetVerletSkin_ : 0,
-            0, 0, stream);
-        if (hasEligibleLevelSetLevelSetPairs_ && levelSetParticleVerletSkin_ > 0)
-        {
-            launchCheckLevelSetParticleVerletNeighbors(
-                levelSetLevelSetInteractions_, levelSetParticles_, geometries_,
-                levelSetParticleVerletSkin_, surfaceNodeVerletSkin_);
-        }
+        launchContactSearchGpu(stream);
 
-        // The two queries share this mapping. Rebuilding the node list alone only needs the particle pairs.
-        const bool sphereLevelSetSearchNeedsSpatialGrid = hasEligibleSphereLevelSetPairs_ &&
-            (sphereLevelSetVerletSkin_ == 0 || !sphereLevelSetVerletNeighbors_.hasValidNeighbors());
-        const bool levelSetLevelSetSearchNeedsSpatialGrid = hasEligibleLevelSetLevelSetPairs_ &&
-            (levelSetParticleVerletSkin_ == 0 || !levelSetLevelSetInteractions_.hasValidParticleNeighborCache());
-        const bool sphereSphereSearchNeedsSpatialGrid = hasEligibleSphereSpherePairs_ &&
-            (sphereSphereVerletSkin_ == 0 || !sphereSphereVerletNeighbors_.hasValidNeighbors());
-        if (sphereSphereSearchNeedsSpatialGrid)
+        // The captured GPU mapping uses device rows and its own occupied counts. Host remapping
+        // changes only the CPU rows and the host ends, so both grids can be updated concurrently.
+        if (hasEligibleLevelSetLevelSetPairs_)
         {
-            launchUpdateParticleGridCellMapping(
-                sphereSpatialGrid_, spheres_, domainLength, periodicAxes_, stream);
-        }
-        if (sphereLevelSetSearchNeedsSpatialGrid || levelSetLevelSetSearchNeedsSpatialGrid)
-        {
-            if (hasPeriodicAxes(periodicAxes_))
+            levelSetLevelSetInteractions_.captureContactHistory();
+            if (levelSetParticleVerletSkin_ > 0)
             {
+                launchCheckLevelSetParticleVerletNeighbors(
+                    levelSetLevelSetInteractions_, levelSetParticles_, geometries_,
+                    levelSetParticleVerletSkin_, surfaceNodeVerletSkin_);
+            }
+            if (!levelSetLevelSetInteractions_.hasValidParticleNeighborCache())
+            {
+                const Vec3 domainLength = maximumBoundary_ - minimumBoundary_;
                 launchUpdateParticleGridCellMapping(
                     levelSetParticleSpatialGrid_, levelSetParticles_, domainLength, periodicAxes_);
             }
-            else
-            {
-                launchUpdateParticleGridCellMapping(levelSetParticleSpatialGrid_, levelSetParticles_);
-            }
         }
-        if (sphereLevelSetSearchNeedsSpatialGrid)
-        {
-            levelSetParticleSpatialGrid_.upload(stream);
-        }
+        finishContactSearchGpu(stream);
         throwOnCudaError(cudaGetLastError());
     }
 
     void DEMSolver::updateParticleLoadsHybrid(Real historyTimeStep, cudaStream_t stream)
     {
         const Vec3 domainLength = maximumBoundary_ - minimumBoundary_;
-        if (hasEligibleSphereSpherePairs_)
-        {
-            sphereSphereInteractions_.captureContactHistory(stream);
-        }
-        if (hasEligibleSphereLevelSetPairs_)
-        {
-            sphereLevelSetInteractions_.captureContactHistory(stream);
-        }
-        if (hasEligibleLevelSetLevelSetPairs_)
-        {
-            levelSetLevelSetInteractions_.captureContactHistory();
-        }
-
-        constexpr bool k_assembleForcesImmediately = true;
-        int sphereSphereContactCount = 0;
-        if (hasEligibleSphereSpherePairs_)
-        {
-            sphereSphereContactCount = launchSearchSphereSphereContacts(
-                sphereSphereInteractions_, sphereSphereVerletNeighbors_, spheres_, sphereSpatialGrid_,
-                domainLength, periodicAxes_, sphereSphereVerletSkin_, k_assembleForcesImmediately, stream);
-        }
         launchClearParticleLoads(spheres_, stream);
-        if (sphereSphereContactCount != 0 || sphereSphereInteractions_.bonds().size() != 0)
+        if (hasEligibleSphereSpherePairs_ || sphereSphereInteractions_.bonds().size() != 0)
         {
             launchAssembleInteractionForces(
                 spheres_, sphereSphereInteractions_, particleMaterials_, linearContactMaterials_, bondMaterials_,
-                minimumBoundary_, domainLength, periodicAxes_, sphereSphereContactCount, historyTimeStep, stream);
+                minimumBoundary_, domainLength, periodicAxes_, historyTimeStep, stream);
         }
 
-        int sphereLevelSetContactCount = 0;
-        if (hasEligibleSphereLevelSetPairs_)
-        {
-            sphereLevelSetContactCount = launchSearchSphereLevelSetContacts(
-                sphereLevelSetInteractions_, sphereLevelSetVerletNeighbors_, spheres_, levelSetParticles_,
-                geometries_, levelSetParticleSpatialGrid_, domainLength, periodicAxes_,
-                sphereLevelSetVerletSkin_, k_assembleForcesImmediately, stream);
-        }
-        const bool hasMixedLoads = sphereLevelSetContactCount != 0 || sphereLevelSetInteractions_.bonds().size() != 0;
+        const bool hasMixedLoads = hasEligibleSphereLevelSetPairs_ || sphereLevelSetInteractions_.bonds().size() != 0;
         if (hasMixedLoads)
         {
             launchClearParticleLoads(levelSetParticles_, stream);
             launchAssembleInteractionForces(
                 spheres_, levelSetParticles_, sphereLevelSetInteractions_, particleMaterials_,
                 linearContactMaterials_, bondMaterials_,
-                minimumBoundary_, domainLength, periodicAxes_, sphereLevelSetContactCount, historyTimeStep, stream);
+                minimumBoundary_, domainLength, periodicAxes_, historyTimeStep, stream);
         }
         throwOnCudaError(cudaGetLastError());
 
-        // The host search reads poses only. Let device loads finish before accumulating the host contribution.
+        // Overlap the host node search with device force assembly. Merge both contributions afterwards.
         int levelSetLevelSetContactCount = 0;
         if (hasEligibleLevelSetLevelSetPairs_)
         {
@@ -167,17 +115,18 @@ namespace fundem
         applyCouplingGpu(deviceSphereStates, {}, stream);
     }
 
-    void DEMSolver::launchIntegrateVelocitiesHybrid(Real timeStep, cudaStream_t stream)
+    void DEMSolver::launchIntegrateVelocitiesHybrid(cudaStream_t stream)
     {
-        launchIntegrateParticleVelocities(spheres_, gravity_, timeStep, stream);
+        const Real halfTimeStep = 0.5 * timeStep_;
+        launchIntegrateParticleVelocities(spheres_, gravity_, halfTimeStep, stream);
         throwOnCudaError(cudaGetLastError());
-        launchIntegrateParticleVelocities(levelSetParticles_, gravity_, timeStep);
+        launchIntegrateParticleVelocities(levelSetParticles_, gravity_, halfTimeStep);
     }
 
-    void DEMSolver::launchIntegratePosesHybrid(Real timeStep, cudaStream_t stream)
+    void DEMSolver::launchIntegratePosesHybrid(cudaStream_t stream)
     {
-        launchIntegrateParticlePoses(spheres_, timeStep, stream);
+        launchIntegrateParticlePoses(spheres_, timeStep_, stream);
         throwOnCudaError(cudaGetLastError());
-        launchIntegrateParticlePoses(levelSetParticles_, timeStep);
+        launchIntegrateParticlePoses(levelSetParticles_, timeStep_);
     }
 } // namespace fundem

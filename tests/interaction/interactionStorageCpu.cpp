@@ -150,8 +150,8 @@ namespace
 
         const LevelSetInteractionStorage& stored = batch;
         const auto& nodeContact = stored.contacts().host(0);
-        const int globalSurfaceNodeIndex = nodeContact.globalSurfaceNodeIndex();
-        const int owner = stored.globalSurfaceNodes().host(globalSurfaceNodeIndex).ownerParticleIndex();
+        const int contactNodeIndex = nodeContact.globalSurfaceNodeIndex();
+        const int owner = stored.globalSurfaceNodes().host(contactNodeIndex).ownerParticleIndex();
         const auto& candidateRange = stored.particleNeighborRanges().host(owner);
         const auto& candidate = stored.particleNeighbors().host(candidateRange.beginOffset());
         require(stored.particleNeighborRanges().size() == 2 && stored.nodeContactRanges().size() == 3 &&
@@ -159,8 +159,8 @@ namespace
                 candidateRange.count() == 1 && candidate.neighborParticleIndex() == nodeContact.slaveParticleIndex(),
                 "particle-owned candidate shared by both sample nodes");
         require(stored.nodeContactRanges().host(0).count() == 0 &&
-                stored.nodeContactRanges().host(globalSurfaceNodeIndex).count() == 1 &&
-                stored.contactHistoryRanges().host(globalSurfaceNodeIndex) == 1 &&
+                stored.nodeContactRanges().host(contactNodeIndex).count() == 1 &&
+                stored.contactHistoryRanges().host(contactNodeIndex) == 1 &&
                 stored.contactHistories().host(0).slaveParticleIndex() == 1 && stored.bonds().size() == 1,
                 "node-owned contacts and history");
 

@@ -45,7 +45,7 @@ namespace fundem
 
     /// Owns host rows and one GPU array per registered member or one array of plain values.
     /// The first nonempty upload or device allocation binds the storage to the caller's current GPU.
-    /// Pass the owning device's stream to transfers. Device-to-device assignment is stream ordered.
+    /// Pass the owning device's stream to transfers.
     /// Order access from other streams explicitly. Finish all kernels using borrowed views before destruction.
     /// @tparam t_hostRow Record with a Layout or a transferable value such as int, Real or Vec3.
     /// @tparam t_layout DeviceLayout listing the members that have device columns.
@@ -281,27 +281,15 @@ namespace fundem
         template <class... t_selectedFields>
         void download(cudaStream_t stream)
         {
-            device<t_selectedFields...>();
-            if (rowCountDevice_ == 0)
-            {
-                objects_.clear();
-                return;
-            }
-            currentStreamDevice(stream);
-            auto hostColumnBuffers = std::make_tuple(allocateDownloadBuffer<t_selectedFields>()...);
-            completeOnStream([&]
-            {
-                std::apply([&](const auto&... buffers)
-                {
-                    (readColumn<t_selectedFields>(buffers.get(), 0, rowCountDevice_, stream), ...);
-                }, hostColumnBuffers);
-            }, stream);
-            objects_.resize(rowCountDevice_);
-            std::apply([&](const auto&... fieldBuffers)
-                {
-                    (unpack<t_selectedFields>(fieldBuffers.get()), ...);
-                },
-                       hostColumnBuffers);
+            downloadFields<t_selectedFields...>(rowCountDevice_, stream);
+        }
+
+        /// Materializes only the active prefix, keeping every allocated device row available for reuse.
+        /// @param rowCount Number of rows to copy. Throws std::out_of_range if it exceeds the device size.
+        /// @param stream Stream ordering the reads. The host prefix is ready on return.
+        void downloadPrefix(std::size_t rowCount, cudaStream_t stream)
+        {
+            downloadFields<t_fields...>(rowCount, stream);
         }
 
         /// Ensures at least minimumRows writable device rows, preserving previous device values.
@@ -324,44 +312,6 @@ namespace fundem
                 (growColumnDevice<t_fields>(defaultRow, minimumRows, stream), ...);
             }, stream);
             rowCountDevice_ = minimumRows;
-        }
-
-        /// Replaces all device columns from another table's active prefix, ordered on stream.
-        /// Host rows and unused capacity are retained. Consumers on other streams must wait for the copies.
-        /// @tparam t_sourceFields Source tags in the exact order of the destination layout.
-        /// @tparam t_sourceRow A distinct row type containing all source fields.
-        template <class... t_sourceFields, class t_sourceRow>
-        void assignRowsFromDevice(
-            const HostDeviceStorage<t_sourceRow>& source, std::size_t rowCount, cudaStream_t stream)
-        {
-            static_assert(!std::is_same_v<t_hostRow, t_sourceRow>);
-            static_assert(sizeof...(t_sourceFields) == sizeof...(t_fields));
-            if (requiresFullUpload_)
-            {
-                upload(stream);
-            }
-            if (rowCount == 0)
-            {
-                rowCountDevice_ = 0;
-                return;
-            }
-            const auto fields = source.template device<t_sourceFields...>();
-            if (rowCount > fields.size_)
-            {
-                throw std::out_of_range("The active prefix exceeds the available device rows.");
-            }
-            bindUploadDevice(rowCount, stream);
-            // Publish the new length only once every copy is queued. A partial write needs a full upload.
-            requiresFullUpload_ = true;
-            (writeColumnDevice<t_fields>(rowCount, [&](Value<t_fields>* destination)
-            {
-                const Value<t_fields>* sourceData = fields.template fieldData<t_sourceFields>();
-                throwOnCudaError(cudaMemcpyAsync(
-                    destination, sourceData, rowCount * sizeof(Value<t_fields>), cudaMemcpyDeviceToDevice, stream));
-            }, stream), ...);
-            ((std::get<StoredColumn<t_fields>>(columns_).ready_ = true), ...);
-            rowCountDevice_ = rowCount;
-            requiresFullUpload_ = false;
         }
 
         /// Sets the logical device row count, retaining capacity on shrink. Host rows change on download.
@@ -601,6 +551,13 @@ namespace fundem
         }
 
 #if FUNDEMGAMMA_HAS_CUDA
+        /// Returns the available device rows, including inactive capacity reserved by a search.
+        /// An empty or pending layout has no accessible device rows until the next full upload.
+        std::size_t deviceRowCount() const noexcept
+        {
+            return requiresFullUpload_ ? 0 : rowCountDevice_;
+        }
+
         /// Returns the full view once all registered fields have been uploaded.
         DeviceView device()
         {
@@ -735,6 +692,40 @@ namespace fundem
                         k_fieldSizeBytes, rowCount, cudaMemcpyHostToDevice, stream));
                 }
             }, stream);
+        }
+
+        /// Replaces the host rows once all selected columns of the requested prefix have arrived.
+        /// @tparam t_selectedFields Registered field tags to restore.
+        /// @param rowCount Number of leading device rows to materialize.
+        /// @param stream Stream on the owning GPU, synchronized before unpacking the columns.
+        template <class... t_selectedFields>
+        void downloadFields(std::size_t rowCount, cudaStream_t stream)
+        {
+            device<t_selectedFields...>();
+            if (rowCount > rowCountDevice_)
+            {
+                throw std::out_of_range("The active prefix exceeds the available device rows.");
+            }
+            if (rowCount == 0)
+            {
+                objects_.clear();
+                return;
+            }
+            currentStreamDevice(stream);
+            auto hostColumnBuffers = std::make_tuple(allocateDownloadBuffer<t_selectedFields>(rowCount)...);
+            completeOnStream([&]
+            {
+                std::apply([&](const auto&... buffers)
+                {
+                    (readColumn<t_selectedFields>(buffers.get(), 0, rowCount, stream), ...);
+                }, hostColumnBuffers);
+            }, stream);
+            objects_.resize(rowCount);
+            std::apply([&](const auto&... fieldBuffers)
+                {
+                    (unpack<t_selectedFields>(fieldBuffers.get(), rowCount), ...);
+                },
+                       hostColumnBuffers);
         }
 
         /// Copies a contiguous device column range into caller-owned host memory.
@@ -894,16 +885,26 @@ namespace fundem
             return true;
         }
 
-        /// Returns the current device after checking that the supplied stream belongs to it.
+        /// Returns the selected device after verifying ownership of an explicit CUDA stream.
         static int currentStreamDevice(cudaStream_t stream)
         {
             const int selectedDevice = currentDevice();
-            int streamDevice = -1;
-            throwOnCudaError(cudaStreamGetDevice(stream, &streamDevice));
-            if (streamDevice != selectedDevice)
+            // Default stream handles always resolve in the calling thread's current context.
+            if (stream == nullptr || stream == cudaStreamLegacy || stream == cudaStreamPerThread)
+            {
+                return selectedDevice;
+            }
+            // An event cannot be recorded on a foreign device. Destroying it does not wait for the stream.
+            cudaEvent_t deviceEvent{};
+            throwOnCudaError(cudaEventCreateWithFlags(&deviceEvent, cudaEventDisableTiming));
+            const auto recordStatus = cudaEventRecord(deviceEvent, stream);
+            const auto destroyStatus = cudaEventDestroy(deviceEvent);
+            if (recordStatus == cudaErrorInvalidResourceHandle)
             {
                 throw std::logic_error("The CUDA stream must belong to the current device.");
             }
+            throwOnCudaError(recordStatus);
+            throwOnCudaError(destroyStatus);
             return selectedDevice;
         }
 
@@ -964,24 +965,24 @@ namespace fundem
         /// Allocates a host buffer for one packed device column.
         /// @tparam t_field Field tag that determines the element size.
         template <class t_field>
-        std::unique_ptr<std::byte[]> allocateDownloadBuffer() const
+        static std::unique_ptr<std::byte[]> allocateDownloadBuffer(std::size_t rowCount)
         {
-            return std::unique_ptr<std::byte[]>(new std::byte[rowCountDevice_ * sizeof(Value<t_field>)]);
+            return std::unique_ptr<std::byte[]>(new std::byte[rowCount * sizeof(Value<t_field>)]);
         }
 
         /// Copies packed field values into the corresponding members of the host rows.
         /// @tparam t_field Field tag identifying the members to write.
         template <class t_field>
-        void unpack(const std::byte* packedFieldBytes)
+        void unpack(const std::byte* packedFieldBytes, std::size_t rowCount)
         {
             constexpr std::size_t k_fieldSizeBytes = sizeof(Value<t_field>);
             if constexpr (k_singleValue)
             {
-                std::memcpy(objects_.data(), packedFieldBytes, size() * k_fieldSizeBytes);
+                std::memcpy(objects_.data(), packedFieldBytes, rowCount * k_fieldSizeBytes);
             }
             else
             {
-                for (std::size_t objectIndex = 0; objectIndex < size(); ++objectIndex)
+                for (std::size_t objectIndex = 0; objectIndex < rowCount; ++objectIndex)
                 {
                     std::memcpy(std::addressof(objects_[objectIndex].*t_field::k_member),
                                 packedFieldBytes + objectIndex * k_fieldSizeBytes, k_fieldSizeBytes);

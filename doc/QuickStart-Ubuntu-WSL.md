@@ -36,7 +36,7 @@ sudo apt install -y build-essential git cmake ninja-build libhdf5-dev
 | Dependency | Purpose |
 | --- | --- |
 | CMake 3.24 or newer and a C++17 compiler | Configure and compile FunDEMGamma |
-| NVIDIA CUDA Toolkit with `nvcc` and CCCL/libcu++ | Build the GPU and Hybrid backends in the default configuration |
+| NVIDIA CUDA Toolkit 12.0 or newer with `nvcc`, CUB and libcu++ | Build the GPU and Hybrid backends in the default configuration |
 | NVIDIA GPU with a compatible driver | Run GPU and Hybrid simulations |
 | OpenMP | Use multiple CPU threads when CMake detects support |
 | HDF5 development headers and library | Enable fast-start archives, animation, both tutorials, and the bonded cantilever validation case |
@@ -52,7 +52,7 @@ For a CPU-only build, continue to the next section after installing the Ubuntu
 packages. The CPU-only configuration builds with a C++ compiler and uses the
 standard library for shared fixed-size arrays.
 
-For a GPU or Hybrid build, install the complete CUDA Toolkit using NVIDIA's
+For a GPU or Hybrid build, install CUDA Toolkit 12.0 or newer using NVIDIA's
 [CUDA Toolkit download selector](https://developer.nvidia.com/cuda-downloads)
 and [Linux installation guide](https://docs.nvidia.com/cuda/cuda-installation-guide-linux/).
 Choose a toolkit compatible with your host compiler and GPU. For WSL 2, install
@@ -236,9 +236,9 @@ The bundled VS Code settings already point to that preset's
   directory to `PATH` before configuring. For a custom installation, pass
   `-DCMAKE_CUDA_COMPILER=/path/to/cuda/bin/nvcc` and
   `-DCUDAToolkit_ROOT=/path/to/cuda` in a fresh build directory.
-- **CMake cannot find CCCL.** Install the toolkit's development package that
-  provides the CCCL headers and CMake configuration. With a custom install,
-  set `CCCL_DIR` to the directory containing `cccl-config.cmake`.
+- **CMake cannot find libcudacxx.** Install the toolkit's development package that
+  provides the libcu++ headers and CMake configuration. With a custom install,
+  set `libcudacxx_DIR` to the directory containing `libcudacxx-config.cmake`.
 - **An HDF5 tutorial or validation target is missing.** Install `libhdf5-dev`
   before configuring. If using a custom HDF5 installation, set
   `FUNDEMGAMMA_HDF5_INCLUDE_DIR` to the directory containing `hdf5.h` and

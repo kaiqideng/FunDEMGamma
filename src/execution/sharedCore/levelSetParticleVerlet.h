@@ -202,4 +202,33 @@ namespace fundem
         return true;
     }
 
+    /// Tests the inclusive buffered SDF cell bounds against one geometry's contact flags.
+    /// @param minimumSdfCellCoordinates First cell to test on each axis.
+    /// @param maximumSdfCellCoordinates Last cell to test on each axis.
+    /// @param sdfGridNodeCountsPerAxis Node counts used as strides for lower-corner indexing.
+    /// @param sdfCellContactFlags Flags starting at this geometry's first signed-distance sample.
+    FUNDEM_MATH_HD inline bool hasPotentialContactInSdfCells(
+        const FixedArray<int, 3>& minimumSdfCellCoordinates,
+        const FixedArray<int, 3>& maximumSdfCellCoordinates,
+        const FixedArray<int, 3>& sdfGridNodeCountsPerAxis,
+        const unsigned char* sdfCellContactFlags) noexcept
+    {
+        const int sdfRowStride = sdfGridNodeCountsPerAxis[0];
+        const int sdfPlaneStride = sdfRowStride * sdfGridNodeCountsPerAxis[1];
+        for (int sdfCellZ = minimumSdfCellCoordinates[2]; sdfCellZ <= maximumSdfCellCoordinates[2]; ++sdfCellZ)
+        {
+            for (int sdfCellY = minimumSdfCellCoordinates[1]; sdfCellY <= maximumSdfCellCoordinates[1]; ++sdfCellY)
+            {
+                const int sdfRowOffset = sdfCellZ * sdfPlaneStride + sdfCellY * sdfRowStride;
+                for (int sdfCellX = minimumSdfCellCoordinates[0]; sdfCellX <= maximumSdfCellCoordinates[0]; ++sdfCellX)
+                {
+                    if (sdfCellContactFlags[sdfRowOffset + sdfCellX] != 0)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
 } // namespace fundem

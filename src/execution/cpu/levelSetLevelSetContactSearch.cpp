@@ -15,10 +15,9 @@ namespace fundem
         /// @param levelSetParticles Read-only level-set particle table.
         /// @param geometries Read-only geometry and signed-distance tables.
         /// @param levelSetParticleSpatialGrid Current spatial grid for level-set particles.
-        /// @param spatialCellRowEndsByGridLevel Exclusive occupied spatial cell ends by level.
+        /// @param domainLength Periodic domain lengths [m].
+        /// @param periodicAxes Enabled periodic axes.
         /// @param masterParticleIndex Owner of the candidate rows.
-        /// @param domainLength Periodic domain lengths, or null for an ordinary search [m].
-        /// @param periodicAxes Enabled periodic axes when a domain length is supplied.
         /// @param[in,out] candidates Scratch rows in candidate order, or null when only collecting the neighbors.
         /// @param particleVerletSkin Extra reach for cached particle candidates [m].
         void findLevelSetParticleNeighbors(
@@ -26,10 +25,9 @@ namespace fundem
             const LevelSetParticleStorage& levelSetParticles,
             const GeometryStorage& geometries,
             const SpatialGridStorage& levelSetParticleSpatialGrid,
-            const std::array<int, SpatialGridStorage::k_maximumGridLevelCount>& spatialCellRowEndsByGridLevel,
+            const Vec3& domainLength,
+            const FixedArray<bool, 3>& periodicAxes,
             int masterParticleIndex,
-            const Vec3* domainLength,
-            const FixedArray<bool, 3>* periodicAxes,
             std::vector<LevelSetContactCandidate>* candidates,
             Real particleVerletSkin = 0)
         {
@@ -41,7 +39,7 @@ namespace fundem
             const int firstSpatialGridLevelIndex =
                 findFirstSpatialGridLevelIndex(levelSetParticleSpatialGrid, masterBoundingRadius);
             detail::visitContactCandidates(
-                levelSetParticleSpatialGrid, levelSetParticles, masterPosition, spatialCellRowEndsByGridLevel,
+                levelSetParticleSpatialGrid, levelSetParticles, masterPosition, domainLength, periodicAxes,
                 [&](int slaveParticleIndex, const LevelSetParticle& slaveParticle, const Vec3& slavePosition)
                 {
                     const int slaveGeometryIndex = slaveParticle.geometryIndex();
@@ -79,7 +77,7 @@ namespace fundem
                             computeEffectiveMass(masterInverseMass, slaveInverseMass)});
                     }
                 },
-                masterSearchRadius, firstSpatialGridLevelIndex, domainLength, periodicAxes);
+                masterSearchRadius, firstSpatialGridLevelIndex);
         }
 
         /// Samples one node against one candidate and appends a hit with its restored spring.
@@ -145,7 +143,7 @@ namespace fundem
         /// @param candidateIndicesByContact Candidate index for each new contact, in contact row order.
         /// @param masterNeighbors First neighbor for this master in either the direct block or the cached pair table.
         void assignLevelSetNodeEffectiveMasses(
-            const std::vector<std::size_t>& candidateIndicesByContact,
+            const std::vector<int>& candidateIndicesByContact,
             const std::vector<LevelSetContactCandidate>& candidates,
             LevelSetContact* masterContacts,
             const LevelSetParticleNeighbor* masterNeighbors)
@@ -161,52 +159,60 @@ namespace fundem
             }
         }
 
-        /// Samples one master node against its prepared candidate fields and restores matching springs.
+        /// Tests a master node against all particle candidates or its cached subset.
         /// @param[in,out] blockContacts Detected contacts in this search block.
         /// @param[in,out] candidateIndicesByContact Candidate index for each contact of the current master.
-        /// @param[in,out] blockNeighbors Candidate records receiving detected and penetrating area sums.
-        /// @param interactions Previous contact history and node owner ranges.
-        /// @param candidates Prepared slave states in the current master's candidate order.
-        /// @param surfaceNodeWorldPosition Master surface-node position [m].
-        /// @param firstMasterNeighborRow First neighbor row of this master in the search block.
-        /// @param masterParticleIndex Owner of the sampled node.
+        /// @param interactions Previous history and cached surface-node neighbor rows.
+        /// @param candidates Slave states in the current master's neighbor order.
+        /// @param masterParticle Owner of the sampled node.
+        /// @param surfaceNode Geometry node in the master frame.
+        /// @param[in,out] masterNeighbors First neighbor of this master, receiving pair area sums.
+        /// @param masterParticleIndex Index of the master particle.
         /// @param globalSurfaceNodeIndex Owner of the contact history.
-        /// @param surfaceNodeArea Area represented by the master surface node [m²].
-        void detectLevelSetNodeContacts(
+        /// @param candidateCount Number of candidates for this node.
+        /// @param particleNeighborRows Cached neighbor rows for this node, or null for the full master list.
+        /// @param firstMasterNeighborRow Starting row of the master in the cached particle neighbor table.
+        /// @return Number of contacts detected for this node.
+        int detectLevelSetNodeContacts(
             std::vector<LevelSetContact>& blockContacts,
-            std::vector<std::size_t>& candidateIndicesByContact,
-            std::vector<LevelSetParticleNeighbor>& blockNeighbors,
+            std::vector<int>& candidateIndicesByContact,
             const LevelSetInteractionStorage& interactions,
             const std::vector<LevelSetContactCandidate>& candidates,
-            const Vec3& surfaceNodeWorldPosition,
-            std::size_t firstMasterNeighborRow,
+            const LevelSetParticle& masterParticle,
+            const SurfaceNode& surfaceNode,
+            LevelSetParticleNeighbor* masterNeighbors,
             int masterParticleIndex,
             int globalSurfaceNodeIndex,
-            Real surfaceNodeArea)
+            int candidateCount,
+            const int* particleNeighborRows = nullptr,
+            int firstMasterNeighborRow = 0)
         {
-            for (std::size_t candidateIndex = 0; candidateIndex < candidates.size(); ++candidateIndex)
+            const Vec3 surfaceNodeWorldPosition =
+                masterParticle.position() + rotateUnit(masterParticle.orientation(), surfaceNode.localPosition());
+            const auto firstNodeContactRow = blockContacts.size();
+            for (int nodeCandidateIndex = 0; nodeCandidateIndex < candidateCount; ++nodeCandidateIndex)
             {
-                auto& particleNeighbor = blockNeighbors[firstMasterNeighborRow + candidateIndex];
-                const auto& candidate = candidates[candidateIndex];
+                const int candidateIndex = particleNeighborRows
+                    ? particleNeighborRows[nodeCandidateIndex] - firstMasterNeighborRow
+                    : nodeCandidateIndex;
                 if (tryAppendLevelSetNodeContact(
-                    blockContacts, particleNeighbor,
-                    interactions, candidate, surfaceNodeWorldPosition,
-                    masterParticleIndex, globalSurfaceNodeIndex, surfaceNodeArea))
+                        blockContacts, masterNeighbors[candidateIndex], interactions, candidates[candidateIndex],
+                        surfaceNodeWorldPosition, masterParticleIndex, globalSurfaceNodeIndex, surfaceNode.area()))
                 {
                     candidateIndicesByContact.push_back(candidateIndex);
                 }
             }
+            return static_cast<int>(blockContacts.size() - firstNodeContactRow);
         }
     } // namespace
 
-    /// Searches node contacts using either ordinary positions or a periodic image per particle pair.
-    static int launchSearchLevelSetLevelSetContacts(
+    int launchSearchLevelSetLevelSetContacts(
         LevelSetInteractionStorage& interactions,
         const LevelSetParticleStorage& levelSetParticles,
         const GeometryStorage& geometries,
         const SpatialGridStorage& levelSetParticleSpatialGrid,
-        const Vec3* domainLength,
-        const FixedArray<bool, 3>* periodicAxes)
+        const Vec3& domainLength,
+        const FixedArray<bool, 3>& periodicAxes)
     {
         interactions.invalidateParticleNeighborCache();
         const auto globalSurfaceNodeCount = interactions.globalSurfaceNodes().size();
@@ -220,10 +226,7 @@ namespace fundem
         auto& nodeContactRanges = interactions.contactRangeScratchHost();
         nodeContactRanges.assign(globalSurfaceNodeCount, NeighborRange{});
 
-        const auto spatialCellRowEndsByGridLevel = cellRowEndsByGridLevelHost(levelSetParticleSpatialGrid);
-
-        const auto& globalSurfaceNodeOffsetsByLevelSetParticle =
-            interactions.globalSurfaceNodeOffsetsByLevelSetParticle();
+        const auto& globalSurfaceNodeOffsets = interactions.globalSurfaceNodeOffsetsByLevelSetParticle();
 
         detail::launchSearchBlocks(
             [&](int blockIndex, int firstMasterParticleIndex, int masterParticleEndIndex)
@@ -231,7 +234,7 @@ namespace fundem
                 auto& blockContacts = contactsByBlock[blockIndex];
                 auto& blockNeighbors = particleNeighborsByBlock[blockIndex];
                 std::vector<LevelSetContactCandidate> candidates;
-                std::vector<std::size_t> candidateIndicesByContact;
+                std::vector<int> candidateIndicesByContact;
                 for (int masterParticleIndex = firstMasterParticleIndex;
                      masterParticleIndex < masterParticleEndIndex; ++masterParticleIndex)
                 {
@@ -243,10 +246,8 @@ namespace fundem
                     const auto firstMasterNeighborRow = blockNeighbors.size();
                     candidates.clear();
                     findLevelSetParticleNeighbors(
-                        blockNeighbors,
-                        levelSetParticles, geometries,
-                        levelSetParticleSpatialGrid, spatialCellRowEndsByGridLevel,
-                        masterParticleIndex, domainLength, periodicAxes, &candidates);
+                        blockNeighbors, levelSetParticles, geometries, levelSetParticleSpatialGrid,
+                        domainLength, periodicAxes, masterParticleIndex, &candidates);
                     particleNeighborRanges[masterParticleIndex].setCount(
                         static_cast<int>(blockNeighbors.size() - firstMasterNeighborRow));
                     if (firstMasterNeighborRow == blockNeighbors.size())
@@ -254,52 +255,48 @@ namespace fundem
                         continue;
                     }
 
-                    const int masterGeometryIndex = masterParticle.geometryIndex();
-                    const int geometrySurfaceNodeOffset = geometries.geometry(masterGeometryIndex).surfaceNodeOffset();
+                    const int firstGlobalSurfaceNodeIndex = globalSurfaceNodeOffsets[masterParticleIndex];
+                    const int globalSurfaceNodeEndIndex = globalSurfaceNodeOffsets[masterParticleIndex + 1];
+                    if (firstGlobalSurfaceNodeIndex == globalSurfaceNodeEndIndex)
+                    {
+                        continue;
+                    }
+                    const auto* surfaceNodes = &geometries.surfaceNode(masterParticle.geometryIndex(), 0);
+                    auto* masterNeighbors = &blockNeighbors[firstMasterNeighborRow];
                     const auto firstMasterContactRow = blockContacts.size();
                     candidateIndicesByContact.clear();
-                    for (int globalSurfaceNodeIndex = globalSurfaceNodeOffsetsByLevelSetParticle[masterParticleIndex];
-                         globalSurfaceNodeIndex < globalSurfaceNodeOffsetsByLevelSetParticle[masterParticleIndex + 1];
-                         ++globalSurfaceNodeIndex)
+                    for (int globalSurfaceNodeIndex = firstGlobalSurfaceNodeIndex;
+                         globalSurfaceNodeIndex < globalSurfaceNodeEndIndex; ++globalSurfaceNodeIndex)
                     {
-                        const auto& globalSurfaceNode = interactions.globalSurfaceNodes().host(globalSurfaceNodeIndex);
-                        const int localSurfaceNodeIndex =
-                            globalSurfaceNode.computeParticleSurfaceNodeIndex(geometrySurfaceNodeOffset);
-                        const auto& surfaceNode = geometries.surfaceNode(masterGeometryIndex, localSurfaceNodeIndex);
-                        const Vec3 surfaceNodeWorldPosition =
-                            masterParticle.position() + rotateUnit(
-                                masterParticle.orientation(), surfaceNode.localPosition());
-                        const auto firstNodeContactRow = blockContacts.size();
-                        detectLevelSetNodeContacts(
-                            blockContacts, candidateIndicesByContact, blockNeighbors,
-                            interactions, candidates, surfaceNodeWorldPosition,
-                            firstMasterNeighborRow, masterParticleIndex, globalSurfaceNodeIndex, surfaceNode.area());
-                        nodeContactRanges[globalSurfaceNodeIndex].setCount(
-                            static_cast<int>(blockContacts.size() - firstNodeContactRow));
+                        const auto& surfaceNode = surfaceNodes[globalSurfaceNodeIndex - firstGlobalSurfaceNodeIndex];
+                        const int nodeContactCount = detectLevelSetNodeContacts(
+                            blockContacts, candidateIndicesByContact, interactions, candidates,
+                            masterParticle, surfaceNode, masterNeighbors, masterParticleIndex, globalSurfaceNodeIndex,
+                            static_cast<int>(candidates.size()));
+                        nodeContactRanges[globalSurfaceNodeIndex].setCount(nodeContactCount);
                     }
 
                     if (!candidateIndicesByContact.empty())
                     {
                         assignLevelSetNodeEffectiveMasses(
-                            candidateIndicesByContact, candidates, &blockContacts[firstMasterContactRow],
-                            &blockNeighbors[firstMasterNeighborRow]);
+                            candidateIndicesByContact, candidates,
+                            &blockContacts[firstMasterContactRow], masterNeighbors);
                     }
                 }
             },
             levelSetParticleCount, searchBlockCount);
 
-        const int totalNeighborCount = NeighborRange::computeEndOffsets(particleNeighborRanges);
+        NeighborRange::computeEndOffsets(particleNeighborRanges);
         const int totalContactCount = NeighborRange::computeEndOffsets(nodeContactRanges);
         const auto neighborBlockOffsets = detail::computeSearchBlockOffsets(particleNeighborsByBlock);
         const auto contactBlockOffsets = detail::computeSearchBlockOffsets(contactsByBlock);
         auto mergedNeighbors = detail::prepareMergeBuffer(
-            interactions.particleNeighbors(), totalNeighborCount, searchBlockCount);
-        auto mergedContacts = detail::prepareMergeBuffer(interactions.contacts(), totalContactCount, searchBlockCount);
+            interactions.particleNeighbors(), neighborBlockOffsets);
+        auto mergedContacts = detail::prepareMergeBuffer(interactions.contacts(), contactBlockOffsets);
         detail::launchPublishSearchBlocks(
-            interactions.particleNeighbors(), particleNeighborsByBlock, mergedNeighbors, neighborBlockOffsets,
-            totalNeighborCount);
+            interactions.particleNeighbors(), particleNeighborsByBlock, mergedNeighbors, neighborBlockOffsets);
         detail::launchPublishSearchBlocks(
-            interactions.contacts(), contactsByBlock, mergedContacts, contactBlockOffsets, totalContactCount);
+            interactions.contacts(), contactsByBlock, mergedContacts, contactBlockOffsets);
         interactions.particleNeighborRanges().replaceRowsHost(std::move(particleNeighborRanges));
         interactions.nodeContactRanges().swapRowsHost(nodeContactRanges);
         return totalContactCount;
@@ -312,21 +309,7 @@ namespace fundem
         const SpatialGridStorage& levelSetParticleSpatialGrid)
     {
         return launchSearchLevelSetLevelSetContacts(
-            interactions, levelSetParticles, geometries, levelSetParticleSpatialGrid, nullptr, nullptr);
-    }
-
-    int launchSearchLevelSetLevelSetContacts(
-        LevelSetInteractionStorage& interactions,
-        const LevelSetParticleStorage& levelSetParticles,
-        const GeometryStorage& geometries,
-        const SpatialGridStorage& levelSetParticleSpatialGrid,
-        const Vec3& domainLength,
-        const FixedArray<bool, 3>& periodicAxes)
-    {
-        const bool usesPeriodicAxes = hasPeriodicAxes(periodicAxes);
-        return launchSearchLevelSetLevelSetContacts(
-            interactions, levelSetParticles, geometries, levelSetParticleSpatialGrid,
-            usesPeriodicAxes ? &domainLength : nullptr, usesPeriodicAxes ? &periodicAxes : nullptr);
+            interactions, levelSetParticles, geometries, levelSetParticleSpatialGrid, {}, {});
     }
 
     namespace
@@ -437,8 +420,8 @@ namespace fundem
             const LevelSetParticleStorage& levelSetParticles,
             const GeometryStorage& geometries,
             const SpatialGridStorage& levelSetParticleSpatialGrid,
-            const Vec3* domainLength,
-            const FixedArray<bool, 3>* periodicAxes,
+            const Vec3& domainLength,
+            const FixedArray<bool, 3>& periodicAxes,
             Real particleVerletSkin)
         {
             interactions.invalidateParticleNeighborCache();
@@ -447,7 +430,6 @@ namespace fundem
             auto& neighborsByBlock = interactions.particleNeighborSearchBlocksHost();
             detail::resetSearchBlocks(neighborsByBlock, searchBlockCount);
             std::vector<NeighborRange> particleNeighborRanges(particleCount);
-            const auto spatialCellRowEndsByGridLevel = cellRowEndsByGridLevelHost(levelSetParticleSpatialGrid);
             detail::launchSearchBlocks(
                 [&](int blockIndex, int firstMasterParticleIndex, int masterParticleEndIndex)
                 {
@@ -461,22 +443,21 @@ namespace fundem
                         }
                         const auto firstMasterNeighborRow = blockNeighbors.size();
                         findLevelSetParticleNeighbors(
-                            blockNeighbors, levelSetParticles, geometries,
-                            levelSetParticleSpatialGrid, spatialCellRowEndsByGridLevel,
-                            masterParticleIndex, domainLength, periodicAxes, nullptr, particleVerletSkin);
+                            blockNeighbors, levelSetParticles, geometries, levelSetParticleSpatialGrid,
+                            domainLength, periodicAxes, masterParticleIndex, nullptr, particleVerletSkin);
                         particleNeighborRanges[masterParticleIndex].setCount(
                             static_cast<int>(blockNeighbors.size() - firstMasterNeighborRow));
                     }
                 },
                 particleCount, searchBlockCount);
 
-            const int totalNeighborCount = NeighborRange::computeEndOffsets(particleNeighborRanges);
+            NeighborRange::computeEndOffsets(particleNeighborRanges);
             const auto neighborBlockOffsets = detail::computeSearchBlockOffsets(neighborsByBlock);
             auto mergedNeighbors = detail::prepareMergeBuffer(
-                interactions.particleNeighbors(), totalNeighborCount, searchBlockCount);
+                interactions.particleNeighbors(), neighborBlockOffsets);
             detail::launchPublishSearchBlocks(
                 interactions.particleNeighbors(), neighborsByBlock, mergedNeighbors,
-                neighborBlockOffsets, totalNeighborCount);
+                neighborBlockOffsets);
             interactions.particleNeighborRanges().replaceRowsHost(std::move(particleNeighborRanges));
             launchWriteLevelSetParticleVerletReferencePoses(
                 interactions.particleNeighborReferencePoses(), levelSetParticles);
@@ -494,13 +475,14 @@ namespace fundem
             const LevelSetParticle& masterParticle,
             const NeighborRange& particleNeighborRange,
             const Vec3& minimumBoundary,
-            const Vec3* domainLength,
-            const FixedArray<bool, 3>* periodicAxes)
+            const Vec3& domainLength,
+            const FixedArray<bool, 3>& periodicAxes)
         {
             candidates.clear();
             const auto& masterPosition = masterParticle.position();
-            const Vec3 foldedMasterPosition = domainLength != nullptr
-                ? wrapPeriodicPosition(masterPosition, minimumBoundary, *domainLength, *periodicAxes)
+            const bool usesPeriodicAxes = hasPeriodicAxes(periodicAxes);
+            const Vec3 foldedMasterPosition = usesPeriodicAxes
+                ? wrapPeriodicPosition(masterPosition, minimumBoundary, domainLength, periodicAxes)
                 : masterPosition;
             for (int particleNeighborRow = particleNeighborRange.beginOffset();
                  particleNeighborRow < particleNeighborRange.endOffset(); ++particleNeighborRow)
@@ -512,12 +494,12 @@ namespace fundem
                 const auto& slaveGeometry = geometries.geometry(slaveGeometryIndex);
                 auto& candidate = candidates.emplace_back();
                 candidate.slavePosition_ = slaveParticle.position();
-                if (domainLength != nullptr)
+                if (usesPeriodicAxes)
                 {
                     FixedArray<int, 3> slaveImageIndex{};
                     candidate.slavePosition_ = computePeriodicSlavePosition(
                         slaveImageIndex, masterPosition, foldedMasterPosition, slaveParticle.position(),
-                        minimumBoundary, *domainLength, *periodicAxes);
+                        minimumBoundary, domainLength, periodicAxes);
                 }
                 candidate.slaveOrientation_ = &slaveParticle.orientation();
                 candidate.slaveGeometry_ = &slaveGeometry;
@@ -565,32 +547,16 @@ namespace fundem
             const auto& sdfGridNodeCountsPerAxis = slaveGeometry.gridNodeCountsPerAxis();
             FixedArray<int, 3> minimumSdfCellCoordinates{}, maximumSdfCellCoordinates{};
             if (!computeBufferedSdfCellBounds(
-                minimumSdfCellCoordinates, maximumSdfCellCoordinates,
-                surfaceNodeWorldPosition, candidate.slavePosition_, *candidate.slaveOrientation_,
-                slaveGeometry.gridOrigin(), sdfGridNodeCountsPerAxis, slaveGeometry.gridSpacing(),
-                    slaveGeometry.inverseGridSpacing(), surfaceNodeVerletSkin))
+                    minimumSdfCellCoordinates, maximumSdfCellCoordinates,
+                    surfaceNodeWorldPosition, candidate.slavePosition_, *candidate.slaveOrientation_,
+                    slaveGeometry.gridOrigin(), sdfGridNodeCountsPerAxis,
+                    slaveGeometry.gridSpacing(), slaveGeometry.inverseGridSpacing(), surfaceNodeVerletSkin))
             {
                 return false;
             }
-            const int sdfPlaneStride = sdfGridNodeCountsPerAxis[0] * sdfGridNodeCountsPerAxis[1];
-            for (int sdfCellZ = minimumSdfCellCoordinates[2];
-                 sdfCellZ <= maximumSdfCellCoordinates[2]; ++sdfCellZ)
-            {
-                for (int sdfCellY = minimumSdfCellCoordinates[1];
-                     sdfCellY <= maximumSdfCellCoordinates[1]; ++sdfCellY)
-                {
-                    const int sdfRowOffset = sdfCellZ * sdfPlaneStride + sdfCellY * sdfGridNodeCountsPerAxis[0];
-                    for (int sdfCellX = minimumSdfCellCoordinates[0];
-                         sdfCellX <= maximumSdfCellCoordinates[0]; ++sdfCellX)
-                    {
-                        if (candidate.sdfCellContactFlags_[sdfRowOffset + sdfCellX] != 0)
-                        {
-                            return true;
-                        }
-                    }
-                }
-            }
-            return false;
+            return hasPotentialContactInSdfCells(
+                minimumSdfCellCoordinates, maximumSdfCellCoordinates, sdfGridNodeCountsPerAxis,
+                candidate.sdfCellContactFlags_);
         }
 
         /// Builds a sparse surface-node cache from all buffered particle pairs in global node order.
@@ -599,8 +565,8 @@ namespace fundem
             const LevelSetParticleStorage& levelSetParticles,
             const GeometryStorage& geometries,
             const Vec3& minimumBoundary,
-            const Vec3* domainLength,
-            const FixedArray<bool, 3>* periodicAxes,
+            const Vec3& domainLength,
+            const FixedArray<bool, 3>& periodicAxes,
             Real surfaceNodeVerletSkin)
         {
             interactions.invalidateSurfaceNodeNeighborCache();
@@ -664,26 +630,34 @@ namespace fundem
                 particleCount, searchBlockCount);
 
             auto& surfaceNodeNeighborCache = interactions.surfaceNodeNeighbors();
-            std::vector<NeighborRange> nodeNeighborRanges;
-            for (const auto& blockNodeNeighborRanges : nodeNeighborRangesByBlock)
-            {
-                nodeNeighborRanges.insert(
-                    nodeNeighborRanges.end(), blockNodeNeighborRanges.begin(), blockNodeNeighborRanges.end());
-            }
-            const int activeSurfaceNodeCount = static_cast<int>(nodeNeighborRanges.size());
-            const int totalNodeNeighborCount = NeighborRange::computeEndOffsets(nodeNeighborRanges);
             const auto nodeBlockOffsets = detail::computeSearchBlockOffsets(activeNodesByBlock);
+            // Each active node contributes exactly one range in the same block order.
+            std::vector<NeighborRange> nodeNeighborRanges;
+            if (searchBlockCount == 1)
+            {
+                nodeNeighborRanges = std::move(nodeNeighborRangesByBlock.front());
+            }
+            else if (searchBlockCount > 1)
+            {
+                nodeNeighborRanges.reserve(nodeBlockOffsets.back());
+                for (const auto& blockNodeNeighborRanges : nodeNeighborRangesByBlock)
+                {
+                    nodeNeighborRanges.insert(
+                        nodeNeighborRanges.end(), blockNodeNeighborRanges.begin(), blockNodeNeighborRanges.end());
+                }
+            }
+            NeighborRange::computeEndOffsets(nodeNeighborRanges);
             const auto neighborBlockOffsets = detail::computeSearchBlockOffsets(neighborRowsByBlock);
             auto mergedNodes = detail::prepareMergeBuffer(
-                surfaceNodeNeighborCache.activeGlobalSurfaceNodeIndices(), activeSurfaceNodeCount, searchBlockCount);
+                surfaceNodeNeighborCache.activeGlobalSurfaceNodeIndices(), nodeBlockOffsets);
             auto mergedNeighborRows = detail::prepareMergeBuffer(
-                surfaceNodeNeighborCache.particleNeighborRowIndices(), totalNodeNeighborCount, searchBlockCount);
+                surfaceNodeNeighborCache.particleNeighborRowIndices(), neighborBlockOffsets);
             detail::launchPublishSearchBlocks(
                 surfaceNodeNeighborCache.activeGlobalSurfaceNodeIndices(), activeNodesByBlock,
-                mergedNodes, nodeBlockOffsets, activeSurfaceNodeCount);
+                mergedNodes, nodeBlockOffsets);
             detail::launchPublishSearchBlocks(
                 surfaceNodeNeighborCache.particleNeighborRowIndices(), neighborRowsByBlock, mergedNeighborRows,
-                neighborBlockOffsets, totalNodeNeighborCount);
+                neighborBlockOffsets);
             surfaceNodeNeighborCache.nodeNeighborRanges().replaceRowsHost(std::move(nodeNeighborRanges));
             launchWriteLevelSetParticleVerletReferencePoses(
                 interactions.surfaceNodeNeighborReferencePoses(), levelSetParticles);
@@ -762,8 +736,8 @@ namespace fundem
             const LevelSetParticleStorage& levelSetParticles,
             const GeometryStorage& geometries,
             const Vec3& minimumBoundary,
-            const Vec3* domainLength,
-            const FixedArray<bool, 3>* periodicAxes,
+            const Vec3& domainLength,
+            const FixedArray<bool, 3>& periodicAxes,
             bool useSurfaceNodeNeighbors)
         {
             const int particleCount = static_cast<int>(levelSetParticles.size());
@@ -775,8 +749,10 @@ namespace fundem
             const auto& globalSurfaceNodeOffsets = interactions.globalSurfaceNodeOffsetsByLevelSetParticle();
             const auto& surfaceNodeNeighborCache = interactions.surfaceNodeNeighbors();
             const auto& activeGlobalSurfaceNodeIndices = surfaceNodeNeighborCache.activeGlobalSurfaceNodeIndices();
-            const auto& surfaceNodeNeighborRanges = surfaceNodeNeighborCache.nodeNeighborRanges();
+            const auto& nodeNeighborRanges = surfaceNodeNeighborCache.nodeNeighborRanges();
             const auto& particleNeighborRowIndices = surfaceNodeNeighborCache.particleNeighborRowIndices();
+            const auto& particleNeighborRanges = interactions.particleNeighborRanges();
+            auto& particleNeighbors = interactions.particleNeighbors();
             const int activeSurfaceNodeCount = static_cast<int>(activeGlobalSurfaceNodeIndices.size());
             // Keep the dense scan when most nodes are active to avoid a second pass over a nearly full table.
             const bool useCompactContactRanges =
@@ -794,7 +770,7 @@ namespace fundem
                 {
                     auto& blockContacts = contactsByBlock[blockIndex];
                     std::vector<LevelSetContactCandidate> candidates;
-                    std::vector<std::size_t> candidateIndicesByContact;
+                    std::vector<int> candidateIndicesByContact;
                     int activeSurfaceNodeRow = 0;
                     if (useSurfaceNodeNeighbors && activeSurfaceNodeCount > 0)
                     {
@@ -807,16 +783,15 @@ namespace fundem
                     for (int masterParticleIndex = firstMasterParticleIndex;
                          masterParticleIndex < masterParticleEndIndex; ++masterParticleIndex)
                     {
-                        const auto& particleNeighborRange =
-                            interactions.particleNeighborRanges().host(masterParticleIndex);
+                        const auto& particleNeighborRange = particleNeighborRanges.host(masterParticleIndex);
                         if (particleNeighborRange.count() == 0)
                         {
                             continue;
                         }
-                        for (int particleNeighborRow = particleNeighborRange.beginOffset();
-                             particleNeighborRow < particleNeighborRange.endOffset(); ++particleNeighborRow)
+                        auto* masterNeighbors = &particleNeighbors.host(particleNeighborRange.beginOffset());
+                        for (int candidateIndex = 0; candidateIndex < particleNeighborRange.count(); ++candidateIndex)
                         {
-                            auto& particleNeighbor = interactions.particleNeighbors().host(particleNeighborRow);
+                            auto& particleNeighbor = masterNeighbors[candidateIndex];
                             particleNeighbor.setTotalContactArea(0);
                             particleNeighbor.setTotalPenetratingNodeArea(0);
                         }
@@ -838,45 +813,35 @@ namespace fundem
                         const auto* surfaceNodes = &geometries.surfaceNode(masterParticle.geometryIndex(), 0);
                         const auto firstMasterContactRow = blockContacts.size();
                         candidateIndicesByContact.clear();
-                        const auto detectNodeContacts = [&](
-                            int globalSurfaceNodeIndex, int candidateRowBegin, int candidateRowEnd)
+                        const auto recordNodeContacts = [&](
+                            int globalSurfaceNodeIndex, int contactRangeRow, int candidateCount,
+                            const int* particleNeighborRows)
                         {
                             const auto& surfaceNode =
                                 surfaceNodes[globalSurfaceNodeIndex - firstGlobalSurfaceNodeIndex];
-                            const Vec3 surfaceNodeWorldPosition = masterParticle.position() +
-                                rotateUnit(masterParticle.orientation(), surfaceNode.localPosition());
-                            const auto firstNodeContactRow = blockContacts.size();
-                            for (int candidateRow = candidateRowBegin; candidateRow < candidateRowEnd; ++candidateRow)
-                            {
-                                const int particleNeighborRow = useSurfaceNodeNeighbors
-                                    ? particleNeighborRowIndices.host(candidateRow) : candidateRow;
-                                const int candidateIndex = particleNeighborRow - particleNeighborRange.beginOffset();
-                                const auto& candidate = candidates[candidateIndex];
-                                if (tryAppendLevelSetNodeContact(
-                                    blockContacts, interactions.particleNeighbors().host(particleNeighborRow),
-                                    interactions, candidate,
-                                    surfaceNodeWorldPosition, masterParticleIndex, globalSurfaceNodeIndex,
-                                    surfaceNode.area()))
-                                {
-                                    candidateIndicesByContact.push_back(candidateIndex);
-                                }
-                            }
-                            const int contactRangeRow = useCompactContactRanges
-                                ? activeSurfaceNodeRow : globalSurfaceNodeIndex;
-                            nodeContactRanges[contactRangeRow].setCount(
-                                static_cast<int>(blockContacts.size() - firstNodeContactRow));
+                            const int nodeContactCount = detectLevelSetNodeContacts(
+                                blockContacts, candidateIndicesByContact, interactions, candidates,
+                                masterParticle, surfaceNode, masterNeighbors, masterParticleIndex,
+                                globalSurfaceNodeIndex, candidateCount, particleNeighborRows,
+                                particleNeighborRange.beginOffset());
+                            nodeContactRanges[contactRangeRow].setCount(nodeContactCount);
                         };
                         if (useSurfaceNodeNeighbors)
                         {
-                            while (activeSurfaceNodeRow < activeSurfaceNodeCount &&
-                                   activeGlobalSurfaceNodeIndices.host(activeSurfaceNodeRow) <
-                                       globalSurfaceNodeEndIndex)
+                            while (activeSurfaceNodeRow < activeSurfaceNodeCount)
                             {
-                                const auto& surfaceNodeNeighborRange =
-                                    surfaceNodeNeighborRanges.host(activeSurfaceNodeRow);
-                                detectNodeContacts(
-                                    activeGlobalSurfaceNodeIndices.host(activeSurfaceNodeRow),
-                                    surfaceNodeNeighborRange.beginOffset(), surfaceNodeNeighborRange.endOffset());
+                                const int globalSurfaceNodeIndex =
+                                    activeGlobalSurfaceNodeIndices.host(activeSurfaceNodeRow);
+                                if (globalSurfaceNodeIndex >= globalSurfaceNodeEndIndex)
+                                {
+                                    break;
+                                }
+                                const auto& nodeNeighbors = nodeNeighborRanges.host(activeSurfaceNodeRow);
+                                const int contactRangeRow =
+                                    useCompactContactRanges ? activeSurfaceNodeRow : globalSurfaceNodeIndex;
+                                recordNodeContacts(
+                                    globalSurfaceNodeIndex, contactRangeRow, nodeNeighbors.count(),
+                                    &particleNeighborRowIndices.host(nodeNeighbors.beginOffset()));
                                 ++activeSurfaceNodeRow;
                             }
                         }
@@ -885,16 +850,16 @@ namespace fundem
                             for (int globalSurfaceNodeIndex = firstGlobalSurfaceNodeIndex;
                                  globalSurfaceNodeIndex < globalSurfaceNodeEndIndex; ++globalSurfaceNodeIndex)
                             {
-                                detectNodeContacts(
-                                    globalSurfaceNodeIndex,
-                                    particleNeighborRange.beginOffset(), particleNeighborRange.endOffset());
+                                recordNodeContacts(
+                                    globalSurfaceNodeIndex, globalSurfaceNodeIndex,
+                                    particleNeighborRange.count(), nullptr);
                             }
                         }
                         if (!candidateIndicesByContact.empty())
                         {
                             assignLevelSetNodeEffectiveMasses(
                                 candidateIndicesByContact, candidates, &blockContacts[firstMasterContactRow],
-                                &interactions.particleNeighbors().host(particleNeighborRange.beginOffset()));
+                                masterNeighbors);
                         }
                     }
                 },
@@ -903,9 +868,9 @@ namespace fundem
             const int totalContactCount = NeighborRange::computeEndOffsets(nodeContactRanges);
             const auto contactBlockOffsets = detail::computeSearchBlockOffsets(contactsByBlock);
             auto mergedContacts = detail::prepareMergeBuffer(
-                interactions.contacts(), totalContactCount, searchBlockCount);
+                interactions.contacts(), contactBlockOffsets);
             detail::launchPublishSearchBlocks(
-                interactions.contacts(), contactsByBlock, mergedContacts, contactBlockOffsets, totalContactCount);
+                interactions.contacts(), contactsByBlock, mergedContacts, contactBlockOffsets);
             if (useCompactContactRanges)
             {
                 launchExpandActiveNodeContactRanges(
@@ -932,7 +897,7 @@ namespace fundem
         }
         if (launchComputeLevelSetRelativeDisplacementBound(
                 interactions.particleNeighborReferencePoses(),
-                    levelSetParticles, geometries, false) >= particleVerletSkin)
+                levelSetParticles, geometries, false) >= particleVerletSkin)
         {
             interactions.invalidateParticleNeighborCache();
         }
@@ -955,31 +920,28 @@ namespace fundem
         Real particleVerletSkin,
         Real surfaceNodeVerletSkin)
     {
-        const bool usesPeriodicAxes = hasPeriodicAxes(periodicAxes);
-        const Vec3* periodicDomainLength = usesPeriodicAxes ? &domainLength : nullptr;
-        const auto* enabledPeriodicAxes = usesPeriodicAxes ? &periodicAxes : nullptr;
         if (particleVerletSkin == 0)
         {
             return launchSearchLevelSetLevelSetContacts(
                 interactions, levelSetParticles, geometries, levelSetParticleSpatialGrid,
-                periodicDomainLength, enabledPeriodicAxes);
+                domainLength, periodicAxes);
         }
         if (!interactions.hasValidParticleNeighborCache())
         {
             launchBuildLevelSetParticleNeighbors(
                 interactions, levelSetParticles, geometries, levelSetParticleSpatialGrid,
-                    periodicDomainLength, enabledPeriodicAxes, particleVerletSkin);
+                domainLength, periodicAxes, particleVerletSkin);
         }
         const bool useSurfaceNodeNeighbors = surfaceNodeVerletSkin > 0;
         if (useSurfaceNodeNeighbors && !interactions.hasValidSurfaceNodeNeighborCache())
         {
             launchBuildLevelSetParticleSurfaceNodeNeighbors(
                 interactions, levelSetParticles, geometries, levelSetParticleSpatialGrid.minimumBoundary(),
-                periodicDomainLength, enabledPeriodicAxes, surfaceNodeVerletSkin);
+                domainLength, periodicAxes, surfaceNodeVerletSkin);
         }
         return launchDetectLevelSetParticleVerletContacts(
             interactions, levelSetParticles, geometries, levelSetParticleSpatialGrid.minimumBoundary(),
-            periodicDomainLength, enabledPeriodicAxes, useSurfaceNodeNeighbors);
+            domainLength, periodicAxes, useSurfaceNodeNeighbors);
     }
 
     int launchSearchLevelSetParticleVerletContacts(

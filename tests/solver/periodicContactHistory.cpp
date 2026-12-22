@@ -301,9 +301,10 @@ namespace
             const SphereRelatedInteractionStorage& sphereSphereInteractions,
             const SphereRelatedInteractionStorage&,
             const LevelSetInteractionStorage& levelSetLevelSetInteractions,
-            std::size_t evaluationStep,
+            const std::size_t*,
             cudaStream_t stream) override
         {
+            const auto evaluationStep = stepIndex();
             if (useLevelSets_)
             {
                 checkVerletCaches(levelSetLevelSetInteractions);
@@ -415,11 +416,18 @@ namespace
     {
         HistorySolver reference(
             directory / "reference", mode, false, useLevelSets, LevelSetParticleVerletSkins{0, 0});
-        reference.configure();
-        reference.run();
         HistorySolver periodic(directory / "periodic", mode, true, useLevelSets, verletSkins, sphereSkin);
-        periodic.configure();
-        periodic.run();
+        // The host callback samples the restored spring and clears the loads on every step.
+        for (auto* solver : {&reference, &periodic})
+        {
+            solver->configure();
+            solver->initialize();
+            while (solver->stepIndex() < k_steps)
+            {
+                solver->step();
+            }
+            solver->finalize();
+        }
 
         const auto& expected = reference.springs();
         const auto& actual = periodic.springs();

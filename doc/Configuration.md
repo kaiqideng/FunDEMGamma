@@ -28,7 +28,7 @@ See [DEMSolver.h](../src/solver/DEMSolver.h) for the full declarations.
 | Setter or action | Getter | Use |
 | --- | --- | --- |
 | `setExecutionCpu(int cpuThreadCount)` | | Select CPU execution. Use a positive OpenMP thread count. |
-| `setExecutionGpu(int gpuDeviceId)` | | Select a visible CUDA device in a CUDA build. IDs are zero-based. |
+| `setExecutionGpu(int gpuDeviceId)` | | Select a zero-based CUDA device. Standalone DEM `run()` advances continuously on the GPU. |
 | `setExecutionHybrid(int cpuThreadCount, int gpuDeviceId)` | | Select a visible CUDA device for sphere integration and contacts involving spheres. The CPU integrates level-set particles and handles level-set–level-set contacts. |
 | `setDomain(const Vec3& minimumBoundary, const Vec3& maximumBoundary)` | `minimumBoundary()`, `maximumBoundary()` | Order the finite world-space search bounds [m] on every axis. A periodic axis needs positive length. |
 | `setPeriodicAxes(bool periodicX, bool periodicY, bool periodicZ)` | | Enable periodic images per axis. All three axes default to off. |
@@ -42,6 +42,80 @@ See [DEMSolver.h](../src/solver/DEMSolver.h) for the full declarations.
 | `loadFastStart(const std::filesystem::path& path)` | `stepIndex()`, `time()`, `timeStep()` | With HDF5, restore the saved model, state and time step into a fresh solver. The new run starts at step and time zero. Set execution and output options, then schedule steps with `addSteps()`. |
 | `setAnimationOutputIntervalSteps(std::size_t intervalSteps)` | `animationOutputIntervalSteps()` | Set the interval between animation frames in positive steps. |
 | `setAnimationOutputFields(const AnimationOutputFields& extraFields)` | | Replace the selection of optional animation columns. |
+
+### GPU step batches
+
+GPU and Hybrid builds require CUDA Toolkit 12.0 or newer. Every GPU contact
+search uses CUDA Device Graph Launch. Call `setExecutionGpu(0)` in
+`configure()` to select the first GPU. For standalone DEM, `run()` advances
+on the GPU to the next scheduled animation frame or the final step.
+Without HDF5 the target is always the final step.
+
+For example, with output every 100 steps, a 250-step run from zero advances
+to steps 100, 200 and 250. Frames are written at steps 0, 100 and 200.
+The GPU sizes the active lists after each scan. If a reservation is exhausted,
+the solver automatically grows storage and resumes at contact search. No
+motion, spring update or bond evolution is repeated.
+
+CPU, Hybrid and coupled SPH–DEM runs call virtual `step()` once per DEM
+step. This also applies to SPH–DEM on the GPU.
+
+For an interactive pure DEM GPU session, a derived solver can call
+`advanceGpuSteps(targetStepIndex, shouldYield)` between `initialize()`
+and `finalize()`. The target is an absolute step within the configured run.
+The optional host predicate should return promptly. A request stops the
+graph at a complete step. Read `stepIndex()` to determine the actual progress
+before continuing or calling `step()`. The caller schedules its own frames
+and Event changes.
+
+`applyStepEndpointGpu(evaluationStepDevice, stream)` records optional
+kernels after the final velocity update of each continuous GPU step.
+Use it for endpoint constraints or per-step device observations. It runs
+before the device advances its clock. Explicit step overrides handle
+their own endpoint work after `DEMSolver::step()`.
+
+#### GPU callbacks
+
+Override either callback once for initialization, explicit `step()` and
+continuous GPU `run()`.
+
+| Callback | When its kernels execute |
+| --- | --- |
+| `applyPrescribedMotionGpu` | Before contact search |
+| `applyExternalLoadsGpu` | After contact and bond assembly, before coupled loads |
+
+The GPU step argument is `const std::size_t* evaluationStepDevice`. Pass it
+to a kernel on the supplied stream. Read `*evaluationStepDevice` inside
+the kernel. A new run starts at step 0 and the first integration step uses
+1. A continuation initializes at its current step. The CPU and Hybrid
+callbacks still receive the step by value.
+
+Standalone DEM captures the kernels for continuous GPU execution. The GPU
+updates the index on each step. The host callback runs during capture and
+may run again after storage growth. Avoid host-side time calculations,
+counters, transfers or synchronization inside a callback that will be
+captured. Allocate scratch space before capture and use the pointers
+provided on each call.
+See the [device graph requirements](https://docs.nvidia.com/cuda/archive/12.0.0/cuda-c-programming-guide/index.html#device-graph-requirements).
+
+If you need a host decision or a `step()` override on every step, use this
+loop inside your derived DEM solver after configuration in place of `run()`.
+
+```cpp
+initialize();
+while (stepIndex() < totalSteps())
+{
+    step();
+}
+finalize();
+```
+
+Each explicit `step()` invokes the callbacks on the host. In an HDF5 build,
+`initialize()` still writes the initial frame at step zero when steps are
+scheduled. The manual loop skips the later scheduled frames and the final
+`restart.fstart` archive that `run()` would write.
+
+[Graph execution and capacity recovery](design/Solver-Workflow.md#gpu-step-batches)
 
 ### Contact search caches
 
@@ -119,7 +193,8 @@ particle, contact-law, and bond setters.
 
 For ongoing prescribed motion, override `applyPrescribedMotionCpu(...)`.
 For persistent force or torque, override `applyExternalLoadsCpu(...)`. The
-solver calls the corresponding GPU or Hybrid callbacks on those backends.
+corresponding GPU and Hybrid callbacks follow the same order. For the
+device step argument, see [GPU callbacks](#gpu-callbacks).
 These hooks are part of run-time load and motion evaluation. In the CPU
 load callback, `sphereStates[i].force_` refers to the force on sphere `i`.
 Use `sphereStates[i].force_.x` to access its x component.

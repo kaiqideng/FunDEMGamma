@@ -9,6 +9,7 @@
 
 #include <cuda_runtime.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <type_traits>
 
@@ -76,7 +77,7 @@ namespace fundem
         using LevelSetContactRow = LevelSetContactStorage::FieldRow<LevelSetContactStorage::DeviceView>;
 
         /// Updates a sphere-related contact spring state using the pair coefficients and relative velocities.
-        /// @param[out] directTorque Direct couple on the master, excluding the force lever arm [N·m].
+        /// @param[out] directTorque Direct torque on the master, excluding the force lever arm [N·m].
         /// @param contact Writable row whose spring state and energies are advanced.
         /// @return Contact force on the master in world coordinates [N].
         __device__ Vec3 updateSphereRelatedContact(
@@ -184,7 +185,7 @@ namespace fundem
                 false, timeStep);
         }
 
-        /// Updates one active device contact per thread and accumulates loads at its two endpoints.
+        /// Traverses the scanned contact prefix and accumulates loads at both endpoints of each active row.
         /// @tparam t_masterView Writable sphere or level-set view used for master particle rows.
         /// @tparam t_slaveView Writable sphere or level-set view used for slave particle rows.
         /// @tparam t_contactView Writable sphere-related or level-set node contact view.
@@ -202,72 +203,68 @@ namespace fundem
             Vec3 minimumBoundary,
             Vec3 domainLength,
             cuda::std::array<bool, 3> periodicAxes,
-            int activeContactCount,
+            const int* finalContactEndOffset,
             Real timeStep)
         {
-            const std::ptrdiff_t contactIndex = static_cast<std::ptrdiff_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-            if (contactIndex >= activeContactCount)
+            const int activeContactCount = *finalContactEndOffset;
+            const std::ptrdiff_t stride = gridDim.x * blockDim.x;
+            for (std::ptrdiff_t contactRow = static_cast<std::ptrdiff_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+                 contactRow < activeContactCount; contactRow += stride)
             {
-                return;
+                const auto contact = contacts.row(contactRow);
+                const auto master = masters.row(contact.template get<Contact::MasterParticleIndexField>());
+                const auto slave = slaves.row(contact.template get<Contact::SlaveParticleIndexField>());
+                using Master = std::conditional_t<
+                    std::is_same_v<t_masterView, SphereStorage::DeviceView>, Sphere, LevelSetParticle>;
+                using Slave = std::conditional_t<
+                    std::is_same_v<t_slaveView, SphereStorage::DeviceView>, Sphere, LevelSetParticle>;
+                const int masterParticleMaterialIndex = master.template get<typename Master::ParticleMaterialIndexField>();
+                const int slaveParticleMaterialIndex = slave.template get<typename Slave::ParticleMaterialIndexField>();
+                const Vec3 contactPoint = contact.template get<Contact::PointField>();
+                const Vec3 masterPosition = master.template get<PointMass::PositionField>();
+                const Vec3 slaveImagePosition = computePeriodicSlavePosition(
+                    masterPosition, slave.template get<PointMass::PositionField>(),
+                    minimumBoundary, domainLength, periodicAxes);
+                const Vec3 masterAngularVelocity = master.template get<RigidBody::AngularVelocityField>();
+                const Vec3 slaveAngularVelocity = slave.template get<RigidBody::AngularVelocityField>();
+                const Vec3 relativeContactVelocity = computeRelativeContactVelocity(
+                    contactPoint,
+                    masterPosition, master.template get<PointMass::VelocityField>(), masterAngularVelocity,
+                    slaveImagePosition, slave.template get<PointMass::VelocityField>(), slaveAngularVelocity);
+                Vec3 forceOnMaster, directTorque{};
+                if constexpr (std::is_same_v<t_contactView, SphereRelatedContactStorage::DeviceView>)
+                {
+                    forceOnMaster = updateSphereRelatedContact(
+                        directTorque, contact,
+                        contactMaterials, particleMaterials,
+                        relativeContactVelocity, masterAngularVelocity - slaveAngularVelocity,
+                        masterParticleMaterialIndex, slaveParticleMaterialIndex,
+                        timeStep);
+                }
+                else
+                {
+                    forceOnMaster = updateLevelSetContact(
+                        contact, contactMaterials,
+                        relativeContactVelocity,
+                        masterParticleMaterialIndex, slaveParticleMaterialIndex,
+                        master.template get<PointMass::InverseMassField>(),
+                        slave.template get<PointMass::InverseMassField>(),
+                        timeStep);
+                }
+                contact.template get<Contact::ForceField>() = forceOnMaster;
+                const Vec3 masterTorque = computeTorqueAtParticleCenter(
+                    contactPoint - masterPosition,
+                    forceOnMaster, directTorque);
+                const Vec3 slaveTorque = computeTorqueAtParticleCenter(
+                    contactPoint - slaveImagePosition,
+                    -forceOnMaster, -directTorque);
+                addParticleLoad(
+                    master.template get<PointMass::ForceField>(), master.template get<RigidBody::TorqueField>(),
+                    forceOnMaster, masterTorque);
+                addParticleLoad(
+                    slave.template get<PointMass::ForceField>(), slave.template get<RigidBody::TorqueField>(),
+                    -forceOnMaster, slaveTorque);
             }
-            const auto contact = contacts.row(contactIndex);
-            const auto master = masters.row(contact.template get<Contact::MasterParticleIndexField>());
-            const auto slave = slaves.row(contact.template get<Contact::SlaveParticleIndexField>());
-            using Master = std::conditional_t<
-                std::is_same_v<t_masterView, SphereStorage::DeviceView>, Sphere, LevelSetParticle>;
-            using Slave = std::conditional_t<
-                std::is_same_v<t_slaveView, SphereStorage::DeviceView>, Sphere, LevelSetParticle>;
-            const int masterParticleMaterialIndex = master.template get<typename Master::ParticleMaterialIndexField>();
-            const int slaveParticleMaterialIndex = slave.template get<typename Slave::ParticleMaterialIndexField>();
-            const Vec3 contactPoint = contact.template get<Contact::PointField>();
-            const Vec3 masterPosition = master.template get<PointMass::PositionField>();
-            const Vec3 slavePosition = slave.template get<PointMass::PositionField>();
-            Vec3 slaveImagePosition = slavePosition;
-            if (periodicAxes[0] || periodicAxes[1] || periodicAxes[2])
-            {
-                cuda::std::array<int, 3> slaveImageIndex;
-                slaveImagePosition = computePeriodicSlavePosition(
-                    slaveImageIndex, masterPosition, slavePosition, minimumBoundary, domainLength, periodicAxes);
-            }
-            const Vec3 masterAngularVelocity = master.template get<RigidBody::AngularVelocityField>();
-            const Vec3 slaveAngularVelocity = slave.template get<RigidBody::AngularVelocityField>();
-            const Vec3 relativeContactVelocity = computeRelativeContactVelocity(
-                contactPoint,
-                masterPosition, master.template get<PointMass::VelocityField>(), masterAngularVelocity,
-                slaveImagePosition, slave.template get<PointMass::VelocityField>(), slaveAngularVelocity);
-            Vec3 forceOnMaster, directTorque{};
-            if constexpr (std::is_same_v<t_contactView, SphereRelatedContactStorage::DeviceView>)
-            {
-                forceOnMaster = updateSphereRelatedContact(
-                    directTorque, contact,
-                    contactMaterials, particleMaterials,
-                    relativeContactVelocity, masterAngularVelocity - slaveAngularVelocity,
-                    masterParticleMaterialIndex, slaveParticleMaterialIndex,
-                    timeStep);
-            }
-            else
-            {
-                forceOnMaster = updateLevelSetContact(
-                    contact, contactMaterials,
-                    relativeContactVelocity,
-                    masterParticleMaterialIndex, slaveParticleMaterialIndex,
-                    master.template get<PointMass::InverseMassField>(),
-                    slave.template get<PointMass::InverseMassField>(),
-                    timeStep);
-            }
-            contact.template get<Contact::ForceField>() = forceOnMaster;
-            const Vec3 masterTorque = computeTorqueAtParticleCenter(
-                contactPoint - masterPosition,
-                forceOnMaster, directTorque);
-            const Vec3 slaveTorque = computeTorqueAtParticleCenter(
-                contactPoint - slaveImagePosition,
-                -forceOnMaster, -directTorque);
-            addParticleLoad(
-                master.template get<PointMass::ForceField>(), master.template get<RigidBody::TorqueField>(),
-                forceOnMaster, masterTorque);
-            addParticleLoad(
-                slave.template get<PointMass::ForceField>(), slave.template get<RigidBody::TorqueField>(),
-                -forceOnMaster, slaveTorque);
         }
 
         /// Evaluates one bond per thread and commits its response, damage and endpoint loads.
@@ -346,7 +343,7 @@ namespace fundem
                 axialStiffness, shearStiffness, bendingStiffness, torsionalStiffness,
                 bond.get<Bond::MasterPrecedesSlaveField>());
 
-            const auto fractureMode = bondMaterial.get<BondMaterial::FractureModeField>();
+            const auto fractureMode = bondMaterial.template get<BondMaterial::FractureModeField>();
             if (fractureMode != BondMaterial::FractureMode::Disabled)
             {
                 updateBondDamage(
@@ -360,12 +357,12 @@ namespace fundem
                     axialEnergy, shearEnergy, bendingEnergy, torsionalEnergy,
                     bond.get<Bond::CrossSectionAreaField>(),
                     fractureMode == BondMaterial::FractureMode::StiffnessSoftening,
-                    bondMaterial.get<BondMaterial::TensileStrengthField>(),
-                    bondMaterial.get<BondMaterial::CohesionField>(),
-                    bondMaterial.get<BondMaterial::InternalFrictionCoefficientField>(),
-                    bondMaterial.get<BondMaterial::ModeICriticalEnergyField>(),
-                    bondMaterial.get<BondMaterial::ModeIICriticalEnergyField>(),
-                    bondMaterial.get<BondMaterial::ModeMixityExponentField>());
+                    bondMaterial.template get<BondMaterial::TensileStrengthField>(),
+                    bondMaterial.template get<BondMaterial::CohesionField>(),
+                    bondMaterial.template get<BondMaterial::InternalFrictionCoefficientField>(),
+                    bondMaterial.template get<BondMaterial::ModeICriticalEnergyField>(),
+                    bondMaterial.template get<BondMaterial::ModeIICriticalEnergyField>(),
+                    bondMaterial.template get<BondMaterial::ModeMixityExponentField>());
             }
             applyBondDamageToResponse(
                 forceOnMaster, sectionTorque, masterEndpointTorque, slaveEndpointTorque,
@@ -395,6 +392,7 @@ namespace fundem
         /// @param[in,out] slaves Slave device load accumulators. May alias masters.
         /// @param[in,out] contacts Current contact rows, including response and spring state.
         /// @param[in,out] bonds Bond rows, including response and damage.
+        /// @param contactRanges Device ranges describing the active prefix, independent of the contact capacity.
         /// @param minimumBoundary Lower domain corner [m].
         /// @param domainLength Domain lengths [m].
         /// @param periodicAxes Periodic axes in x, y, z order.
@@ -405,30 +403,34 @@ namespace fundem
             t_slaveStorage& slaves,
             t_contactStorage& contacts,
             BondStorage& bonds,
+            const NeighborRangeStorage& contactRanges,
             const t_contactMaterialStorage& contactMaterials,
             const BondMaterialStorage& bondMaterials,
             const Vec3& minimumBoundary,
             const Vec3& domainLength,
             const cuda::std::array<bool, 3>& periodicAxes,
             const ParticleMaterialStorage* particleMaterialStorage,
-            int activeContactCount,
             Real timeStep,
             cudaStream_t stream)
         {
-            // A new, unused bond table has no device view until its first upload.
-            const auto bondView = bonds.canGrowTo(0) ? BondStorage::DeviceView{} : bonds.device();
-            if (activeContactCount > 0)
+            // Bond-only batches may have reserved contact rows but no contact material table.
+            if (contacts.deviceRowCount() && contactRanges.deviceRowCount() && contactMaterials.deviceRowCount())
             {
+                const auto endOffsets = contactRanges.device<NeighborRange::EndOffsetField>();
+                const auto contactView = contacts.device();
                 const auto particleMaterialView = particleMaterialStorage
                     ? particleMaterialStorage->readOnlyDevice() : ParticleMaterialStorage::ConstDeviceView{{}};
-                assembleContactForcesKernel<<<computeBlockCount(activeContactCount), k_threadsPerBlock, 0, stream>>>(
-                    masters.device(), slaves.device(),
-                    contacts.device(),
-                    contactMaterials.readOnlyDevice(), particleMaterialView,
-                    minimumBoundary, domainLength, periodicAxes, activeContactCount, timeStep);
+
+                // Reuse a bounded grid even if an earlier dense step left many unused contact rows.
+                constexpr unsigned k_maximumContactBlocks = 1024;
+                const auto blockCount = std::min(k_maximumContactBlocks, computeBlockCount(contactView.size_));
+                assembleContactForcesKernel<<<blockCount, k_threadsPerBlock, 0, stream>>>(
+                    masters.device(), slaves.device(), contactView, contactMaterials.readOnlyDevice(), particleMaterialView,
+                    minimumBoundary, domainLength, periodicAxes, endOffsets.data_ + endOffsets.size_ - 1, timeStep);
             }
-            if (bondView.size_ > 0)
+            if (bonds.deviceRowCount() > 0)
             {
+                const auto bondView = bonds.device();
                 assembleBondForcesKernel<<<computeBlockCount(bondView.size_), k_threadsPerBlock, 0, stream>>>(
                     masters.device(), slaves.device(), bondView, bondMaterials.readOnlyDevice());
             }
@@ -451,13 +453,12 @@ namespace fundem
         const ParticleMaterialStorage& particleMaterials,
         const LinearContactMaterialStorage& contactMaterials,
         const BondMaterialStorage& bondMaterials,
-        int activeContactCount,
         Real timeStep,
         cudaStream_t stream)
     {
         launchAssembleInteractionForces(
             spheres, interactions, particleMaterials, contactMaterials, bondMaterials,
-            {}, {}, {}, activeContactCount, timeStep, stream);
+            {}, {}, {}, timeStep, stream);
     }
 
     void launchAssembleInteractionForces(
@@ -469,16 +470,15 @@ namespace fundem
         const Vec3& minimumBoundary,
         const Vec3& domainLength,
         const cuda::std::array<bool, 3>& periodicAxes,
-        int activeContactCount,
         Real timeStep,
         cudaStream_t stream)
     {
         launchAssembleContactAndBondLoads(
             spheres, spheres,
             interactions.contacts(), interactions.bonds(),
-            contactMaterials, bondMaterials,
+            interactions.contactRanges(), contactMaterials, bondMaterials,
             minimumBoundary, domainLength, periodicAxes,
-            &particleMaterials, activeContactCount, timeStep, stream);
+            &particleMaterials, timeStep, stream);
     }
 
     void launchAssembleInteractionForces(
@@ -488,13 +488,12 @@ namespace fundem
         const ParticleMaterialStorage& particleMaterials,
         const LinearContactMaterialStorage& contactMaterials,
         const BondMaterialStorage& bondMaterials,
-        int activeContactCount,
         Real timeStep,
         cudaStream_t stream)
     {
         launchAssembleInteractionForces(
             spheres, levelSetParticles, interactions, particleMaterials, contactMaterials, bondMaterials,
-            {}, {}, {}, activeContactCount, timeStep, stream);
+            {}, {}, {}, timeStep, stream);
     }
 
     void launchAssembleInteractionForces(
@@ -507,16 +506,15 @@ namespace fundem
         const Vec3& minimumBoundary,
         const Vec3& domainLength,
         const cuda::std::array<bool, 3>& periodicAxes,
-        int activeContactCount,
         Real timeStep,
         cudaStream_t stream)
     {
         launchAssembleContactAndBondLoads(
             spheres, levelSetParticles,
             interactions.contacts(), interactions.bonds(),
-            contactMaterials, bondMaterials,
+            interactions.contactRanges(), contactMaterials, bondMaterials,
             minimumBoundary, domainLength, periodicAxes,
-            &particleMaterials, activeContactCount, timeStep, stream);
+            &particleMaterials, timeStep, stream);
     }
 
     void launchAssembleInteractionForces(
@@ -524,13 +522,12 @@ namespace fundem
         LevelSetInteractionStorage& interactions,
         const LevelSetContactMaterialStorage& contactMaterials,
         const BondMaterialStorage& bondMaterials,
-        int activeContactCount,
         Real timeStep,
         cudaStream_t stream)
     {
         launchAssembleInteractionForces(
             levelSetParticles, interactions, contactMaterials, bondMaterials,
-            {}, {}, {}, activeContactCount, timeStep, stream);
+            {}, {}, {}, timeStep, stream);
     }
 
     void launchAssembleInteractionForces(
@@ -541,15 +538,14 @@ namespace fundem
         const Vec3& minimumBoundary,
         const Vec3& domainLength,
         const cuda::std::array<bool, 3>& periodicAxes,
-        int activeContactCount,
         Real timeStep,
         cudaStream_t stream)
     {
         launchAssembleContactAndBondLoads(
             levelSetParticles, levelSetParticles,
             interactions.contacts(), interactions.bonds(),
-            contactMaterials, bondMaterials,
+            interactions.nodeContactRanges(), contactMaterials, bondMaterials,
             minimumBoundary, domainLength, periodicAxes,
-            nullptr, activeContactCount, timeStep, stream);
+            nullptr, timeStep, stream);
     }
 } // namespace fundem

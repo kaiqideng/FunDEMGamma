@@ -97,7 +97,7 @@ namespace
                     : launchSearchLevelSetLevelSetContacts(
                           interactions, particles, geometries, levelSetParticleSpatialGrid, stream);
             launchAssembleInteractionForces(
-                particles, interactions, laws, bondMaterials, contactCount, k_timeStep, stream);
+                particles, interactions, laws, bondMaterials, k_timeStep, stream);
             interactions.contacts().download(stream);
             particles.download<RigidBody::TorqueField>(stream);
             if (useEnvelope)

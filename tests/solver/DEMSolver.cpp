@@ -265,6 +265,11 @@ namespace
             const DEMParticleMotionHost<Sphere>& spheres, const DEMParticleMotionHost<LevelSetParticle>&,
             std::size_t evaluationStep) override
         {
+            // Hybrid dispatches sphere motion to the device hook.
+            if (spheres.size_ == 0)
+            {
+                return;
+            }
             if (prescribedMotion_ == PrescribedMotion::SeparateSpheres && evaluationStep == 0)
             {
                 spheres[1].position_ = separatedPosition_;
@@ -288,8 +293,16 @@ namespace
         /// Enqueues the same prescribed edits before the GPU contact search.
         void applyPrescribedMotionGpu(
             const DEMParticleMotionDevice<SphereStorage>& spheres, const DEMParticleMotionDevice<LevelSetParticleStorage>&,
-            std::size_t evaluationStep, cudaStream_t stream) override
+            const std::size_t*, cudaStream_t stream) override
         {
+            // These host pose edits are fixtures for initialization and explicit step() calls only.
+            cudaStreamCaptureStatus captureStatus;
+            throwOnCudaError(cudaStreamIsCapturing(stream, &captureStatus));
+            if (captureStatus == cudaStreamCaptureStatusActive)
+            {
+                return;
+            }
+            const auto evaluationStep = stepIndex();
             auto* positions = spheres.fieldData<PointMass::PositionField>();
             auto* angularVelocities = spheres.fieldData<RigidBody::AngularVelocityField>();
             if (prescribedMotion_ == PrescribedMotion::SeparateSpheres && evaluationStep == 0)
@@ -313,14 +326,6 @@ namespace
                     throwOnCudaError(cudaMemsetAsync(angularVelocities, 0, sizeof(Vec3), stream));
                 }
             }
-        }
-
-        /// Applies prescribed sphere motion using the device view in Hybrid mode.
-        void applyPrescribedMotionHybrid(
-            const DEMParticleMotionDevice<SphereStorage>& spheres, const DEMParticleMotionHost<LevelSetParticle>&,
-            std::size_t evaluationStep, cudaStream_t stream) override
-        {
-            applyPrescribedMotionGpu(spheres, {}, evaluationStep, stream);
         }
 #endif
 
@@ -373,7 +378,7 @@ namespace
             const DEMParticleStatesDevice<SphereStorage>& spheres,
             const DEMParticleStatesDevice<LevelSetParticleStorage>& levelSets,
             const SphereRelatedInteractionStorage&, const SphereRelatedInteractionStorage&,
-            const LevelSetInteractionStorage&, std::size_t evaluationStep, cudaStream_t stream) override
+            const LevelSetInteractionStorage&, const std::size_t*, cudaStream_t stream) override
         {
             if (prescribedMotion_ == PrescribedMotion::RotateContactNormal)
             {
@@ -382,9 +387,15 @@ namespace
                 throwOnCudaError(cudaMemsetAsync(
                     spheres.fieldData<RigidBody::TorqueField>(), 0, spheres.size_ * sizeof(Vec3), stream));
             }
-            setExternalCouplingLoadsDevice(spheres, k_sphereLoads, evaluationStep, stream);
-            setExternalCouplingLoadsDevice(levelSets, k_levelSetLoads, evaluationStep, stream);
-            recordLoadEvaluation(evaluationStep);
+            // Graph capture records kernels once. Only live host evaluations can be sampled here.
+            cudaStreamCaptureStatus captureStatus;
+            throwOnCudaError(cudaStreamIsCapturing(stream, &captureStatus));
+            if (captureStatus == cudaStreamCaptureStatusNone)
+            {
+                setExternalCouplingLoadsDevice(spheres, k_sphereLoads, stepIndex(), stream);
+                setExternalCouplingLoadsDevice(levelSets, k_levelSetLoads, stepIndex(), stream);
+                recordLoadEvaluation(stepIndex());
+            }
         }
 
         /// Observes one load evaluation per step and applies sphere loads on the device stream.
@@ -626,7 +637,9 @@ namespace
         DEMSolverProbe solver(root, mode);
         solver.configure();
         solver.addSteps(1);
-        solver.run();
+        solver.initialize();
+        solver.step();
+        solver.finalize();
         const Real firstPosition = solver.spheres().host(0).position().x;
         const Real inverseMass = solver.spheres().host(0).inverseMass();
         const Real xSeparation = 0.5;
@@ -637,7 +650,9 @@ namespace
         const Real expectedVelocity = 0.5 * k_timeStep * k_normalStiffness * overlap * inverseMass * normalX;
         solver.addSphere(0.25);
         solver.addSteps(1);
-        solver.run();
+        solver.initialize();
+        solver.step();
+        solver.finalize();
         require(solver.stepIndex() == 2 && solver.state() == DEMSolverState::Configurating,
                 "The modified model did not advance one step.");
         require(solver.evaluatedSteps_ == std::vector<std::size_t>{0, 1, 1, 2},
@@ -786,23 +801,30 @@ namespace
         DEMSolverProbe solver(root, mode);
         solver.configure();
         solver.addSteps(1);
-        solver.run();
+        solver.initialize();
+        solver.step();
+        solver.finalize();
         solver.failingStep_ = 2;
         solver.addSteps(1);
-        bool failed = false;
-        try
+        solver.initialize();
+        for (auto operation : {&DEMSolverProbe::step, &DEMSolverProbe::step, &DEMSolverProbe::finalize,
+                               &DEMSolverProbe::writeAnimationFrame, &DEMSolverProbe::run})
         {
-            solver.run();
+            bool failed = false;
+            try
+            {
+                (solver.*operation)();
+            }
+            catch (const std::runtime_error& error)
+            {
+                require(std::string_view(error.what()) == "Intentional load calculation error.",
+                        "The calculation error was replaced.");
+                failed = true;
+            }
+            require(failed && solver.state() == DEMSolverState::Stepping, "A partial step was resumed or published.");
         }
-        catch (const std::runtime_error& error)
-        {
-            require(std::string_view(error.what()) == "Intentional load calculation error.",
-                    "The calculation error was replaced.");
-            failed = true;
-        }
-        require(failed && solver.state() == DEMSolverState::Stepping, "A partial step entered output recovery.");
         require(solver.evaluatedSteps_ == std::vector<std::size_t>{0, 1, 1, 2},
-                "A continuation without model edits did not reevaluate its starting loads.");
+                "The failed step was evaluated again or its initial loads were skipped.");
         require(solver.stepIndex() == 1 && solver.time() == k_timeStep, "A failed calculation changed step and time.");
         require(!fs::exists(root / "animation/frame_step_000000000002.vtkhdf"), "A partial step was written.");
     }
@@ -880,11 +902,15 @@ namespace
         fields.sphereRelatedContacts_.add<SphereRelatedContact::TorsionalElasticEnergyField>("twist_energy");
         fields.sphereRelatedContacts_.add<SphereRelatedContact::TorqueField>("torque");
         solver.setAnimationOutputFields(fields);
-        solver.addSteps(1);
-        solver.run();
-        // Refresh the still-spinning contact at step one without accumulating another increment of twist.
-        solver.addSteps(1);
-        solver.run();
+        // The host motion callback rotates the contact normal on the second step.
+        for (int completedSteps = 0; completedSteps < 2; ++completedSteps)
+        {
+            solver.addSteps(1);
+            solver.initialize();
+            solver.step();
+            solver.writeAnimationFrame();
+            solver.finalize();
+        }
 
         const auto first = root / "animation/frame_step_000000000001.vtkhdf";
         const auto second = root / "animation/frame_step_000000000002.vtkhdf";
@@ -962,7 +988,10 @@ namespace
         restored.run();
         checkFastStartClock(restoredDirectory / "restart.fstart", 1);
         const auto initialFrame = restoredDirectory / "animation/frame_step_000000000000.vtkhdf";
-        require(restored.evaluatedSteps_ == std::vector<std::size_t>{0, 1} &&
+        const auto expectedHostEvaluations = mode == DEMExecutionMode::Gpu
+            ? std::vector<std::size_t>{0}
+            : std::vector<std::size_t>{0, 1};
+        require(restored.evaluatedSteps_ == expectedHostEvaluations &&
                 readAttribute(initialFrame, "/ONDEM/Scene", "iteration") == 0 &&
                 readAttribute(initialFrame, "/ONDEM/Scene", "time") == 0,
                 "A loaded model must evaluate and write its first frame at step and time zero.");
@@ -1096,7 +1125,10 @@ namespace
         restored.loadFastStart(source);
         restored.addSteps(1);
         restored.run();
-        require(restored.evaluatedSteps_ == std::vector<std::size_t>{0, 1},
+        const auto expectedHostEvaluations = mode == DEMExecutionMode::Gpu
+            ? std::vector<std::size_t>{0}
+            : std::vector<std::size_t>{0, 1};
+        require(restored.evaluatedSteps_ == expectedHostEvaluations,
                 "Continuation did not evaluate loads from step zero.");
 
         const auto expected = root / "continuous/restart.fstart";
@@ -1224,7 +1256,10 @@ namespace
             solver.finalize();
             solver.addSteps(1);
             solver.run();
-            require(solver.evaluatedSteps_ == std::vector<std::size_t>{0, 0, 1} &&
+            const auto expectedHostEvaluations = mode == DEMExecutionMode::Gpu
+                ? std::vector<std::size_t>{0, 0}
+                : std::vector<std::size_t>{0, 0, 1};
+            require(solver.evaluatedSteps_ == expectedHostEvaluations &&
                     fs::is_regular_file(initializationOnly / "animation/frame_step_000000000000.vtkhdf"),
                     "Preparing without steps prevented the first run from evaluating or recording its initial state.");
         }
@@ -1278,9 +1313,12 @@ namespace
             solver.setAnimationOutputIntervalSteps(1);
             solver.addSteps(2);
             solver.failingStep_ = 2;
+            solver.initialize();
+            solver.step();
+            solver.writeAnimationFrame();
             try
             {
-                solver.run();
+                solver.step();
             }
             catch (const std::runtime_error& error)
             {
@@ -1318,6 +1356,12 @@ namespace
         solver.addSteps(4);
         solver.run();
 
+        // GPU run() evaluates initial loads on the host, then advances on the device even across frames.
+        const auto expectedHostEvaluations = mode == DEMExecutionMode::Gpu
+            ? std::vector<std::size_t>{0}
+            : std::vector<std::size_t>{0, 1, 2, 3, 4};
+        require(solver.evaluatedSteps_ == expectedHostEvaluations,
+                "Unexpected host load callbacks during a run across frame boundaries.");
         require(!fs::exists(staleFrame) && !fs::exists(staleModel) &&
                 !fs::exists(staleDirectory) && !fs::exists(staleFile),
                 "The first initialization retained old output.");

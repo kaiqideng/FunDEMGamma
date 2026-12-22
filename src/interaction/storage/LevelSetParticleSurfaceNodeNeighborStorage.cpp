@@ -3,6 +3,18 @@
 
 namespace fundem
 {
+#if FUNDEMGAMMA_HAS_CUDA
+    std::size_t LevelSetParticleSurfaceNodeNeighborStorage::contactScanBlockCount(std::size_t globalNodeCount) noexcept
+    {
+        return (globalNodeCount + k_nodesPerContactScanBlock - 1) / k_nodesPerContactScanBlock;
+    }
+
+    HostDeviceStorage<int>& LevelSetParticleSurfaceNodeNeighborStorage::activeNodeCount() noexcept
+    {
+        return activeNodeCount_;
+    }
+#endif
+
     HostDeviceStorage<int>&
     LevelSetParticleSurfaceNodeNeighborStorage::activeGlobalSurfaceNodeIndices() noexcept
     {

@@ -68,8 +68,6 @@ namespace fundem
                     }
                     if (!hasSpatialCellChanges)
                     {
-                        // A device update may have changed the spatial cell end row since the last host pass.
-                        spatialGridLevel.cellRowEnd_ = spatialGrid.cellRowEndHost(spatialGridLevelIndex);
                         continue;
                     }
                     std::sort(
@@ -135,6 +133,11 @@ namespace fundem
         const Vec3& domainLength,
         const FixedArray<bool, 3>& periodicAxes)
     {
+        if (!hasPeriodicAxes(periodicAxes))
+        {
+            launchUpdateParticleGridCellMapping(sphereSpatialGrid, spheres);
+            return;
+        }
         launchUpdateParticleGridCellMapping<true>(
             sphereSpatialGrid.cells_, sphereSpatialGrid.sortedParticles_, sphereSpatialGrid.gridLevels_,
             sphereSpatialGrid, spheres, domainLength, periodicAxes);
@@ -146,6 +149,11 @@ namespace fundem
         const Vec3& domainLength,
         const FixedArray<bool, 3>& periodicAxes)
     {
+        if (!hasPeriodicAxes(periodicAxes))
+        {
+            launchUpdateParticleGridCellMapping(levelSetParticleSpatialGrid, levelSetParticles);
+            return;
+        }
         launchUpdateParticleGridCellMapping<true>(
             levelSetParticleSpatialGrid.cells_, levelSetParticleSpatialGrid.sortedParticles_,
             levelSetParticleSpatialGrid.gridLevels_,

@@ -105,28 +105,26 @@ namespace fundem
 
 #if FUNDEMGAMMA_HAS_CUDA
         // CUDA stream operations
-        /// Borrows the compact contact scan workspace. Global node ranges remain the public result.
-        NeighborRangeStorage& activeNodeContactRanges() noexcept
+        /// Borrows one range per block of global surface nodes. Global node ranges hold the public result.
+        NeighborRangeStorage& activeNodeContactBlockRanges() noexcept
         {
-            return activeNodeContactRanges_;
+            return activeNodeContactBlockRanges_;
         }
 
         /// Uploads all interaction tables from their host rows on the supplied stream.
         /// Throws std::invalid_argument if existing host and device range rows differ.
         void upload(cudaStream_t stream);
 
-        /// Downloads every interaction table to its host rows on the supplied stream.
+        /// Restores host tables on stream, copying only active contacts, histories and candidates.
         /// Each table must have an initialized device layout.
         void download(cudaStream_t stream);
 
-        /// Reads the scanned candidate count and ensures device rows in the particle neighbor table.
-        int downloadParticleNeighborCount(cudaStream_t stream);
-
-        /// Reads and saves the scanned contact total and grows the device contact rows if needed.
+        /// Explicitly synchronizes stream to read the scanned total and grow the contact table if needed.
         /// Reacquire the contact view before launching the fill kernel. Host contact rows grow on download.
         int downloadContactCount(cudaStream_t stream);
 
-        /// Enqueues the current contact history on stream. Order readers on the same stream or wait explicitly.
+        /// Copies the active contacts and range ends entirely on stream, reusing the history capacity.
+        /// The history range ends determine the valid prefix. Order all readers after this operation.
         void captureContactHistory(cudaStream_t stream);
 #endif
 
@@ -232,8 +230,7 @@ namespace fundem
 
     private:
 #if FUNDEMGAMMA_HAS_CUDA
-        NeighborRangeStorage activeNodeContactRanges_; ///< Scan workspace, indexed by active node row.
-        int contactCountDevice_{0}; ///< Active contact count of the current device ranges.
+        NeighborRangeStorage activeNodeContactBlockRanges_; ///< Block totals for the compact contact scan.
 #endif
 
         NeighborRangeStorage nodeContactRanges_; ///< Current contact ranges indexed by global surface node.

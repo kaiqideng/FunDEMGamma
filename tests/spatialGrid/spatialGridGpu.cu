@@ -91,7 +91,7 @@ namespace
                   spatialGridLevel.cellCountsPerAxis_[1] == 2 && spatialGridLevel.cellCountsPerAxis_[2] == 2 &&
                   spatialGridLevel.sortedParticleRowBegin_ == 0 && spatialGridLevel.sortedParticleRowEnd_ == 2 &&
                   !spatialGridLevel.isFixedParticleGridLevel_ && spatialGridLevel.cellRowBegin_ == 0 &&
-                  spatialGridLevel.cellRowEnd_ == 1 && spatialGridView.cells_.size_ == 2 &&
+                  spatialGridView.occupiedSpatialCellCounts_[0] == 1 && spatialGridView.cells_.size_ == 2 &&
                   spatialGridView.sortedParticles_.size_ == 2 &&
                   spatialGridView.cells_.get<GridCell::CellHashField>(0) == 3 &&
                   spatialGridView.cells_.get<GridCell::CellHashField>(1) == -1 &&
@@ -110,15 +110,14 @@ namespace
                   spatialGridLevel.maximumParticleDiameter_ == 0 && spatialGridLevel.cellCountsPerAxis_[0] == 1 &&
                   spatialGridLevel.cellCountsPerAxis_[1] == 1 && spatialGridLevel.cellCountsPerAxis_[2] == 1 &&
                   spatialGridLevel.sortedParticleRowBegin_ == 0 && spatialGridLevel.sortedParticleRowEnd_ == 0 &&
-                  spatialGridLevel.cellRowBegin_ == 0 && spatialGridLevel.cellRowEnd_ == 0 &&
+                  spatialGridLevel.cellRowBegin_ == 0 && spatialGridView.occupiedSpatialCellCounts_[0] == 0 &&
                   spatialGridView.sortedParticles_.size_ == 0 && spatialGridView.cells_.size_ == 0;
     }
 
     __global__ void checkUploadedSpatialGridKernel(SpatialGridStorage::SpatialGridView spatialGridView, int* result)
     {
-        const auto& spatialGridLevel = spatialGridView.gridLevels_[0];
         constexpr int k_lastOccupiedRow = 2;
-        *result = spatialGridLevel.cellRowEnd_ == 3 &&
+        *result = spatialGridView.occupiedSpatialCellCounts_[0] == 3 &&
             spatialGridView.cells_.get<GridCell::CellHashField>(k_lastOccupiedRow) == 10 &&
             spatialGridView.cells_.get<GridCell::SortedParticleRowBeginField>(k_lastOccupiedRow) == 2 &&
             spatialGridView.cells_.get<GridCell::SortedParticleRowEndField>(k_lastOccupiedRow) == 3 &&
@@ -132,6 +131,17 @@ namespace
         checkCuda(cudaMemcpyAsync(&hostResult, deviceResult, sizeof(hostResult), cudaMemcpyDeviceToHost, stream));
         checkCuda(cudaStreamSynchronize(stream));
         return hostResult == 1;
+    }
+
+    /// Reads the live per-level device counts without updating the independent CPU mapping.
+    std::vector<int> readOccupiedSpatialCellCounts(
+        const SpatialGridStorage::SpatialGridView& spatialGridView, cudaStream_t stream)
+    {
+        std::vector<int> counts(spatialGridView.gridLevelCount_);
+        checkCuda(cudaMemcpyAsync(counts.data(), spatialGridView.occupiedSpatialCellCounts_,
+                                  counts.size() * sizeof(int), cudaMemcpyDeviceToHost, stream));
+        checkCuda(cudaStreamSynchronize(stream));
+        return counts;
     }
 
     /// Reads one device column into independent test data without changing the grid's host mapping.
@@ -173,15 +183,29 @@ namespace
         spatialGrid.upload(stream);
         require(spatialGrid.readOnlyDevice().cells_.size_ == spheres.size(),
                 "sparse GPU storage reserves one cell row per particle");
-        launchUpdateParticleGridCellMapping(spatialGrid, spheres, stream);
         const auto initialSpatialGridView = spatialGrid.readOnlyDevice();
-        require(initialSpatialGridView.gridLevels_[0].cellRowEnd_ -
-                            initialSpatialGridView.gridLevels_[0].cellRowBegin_ ==
-                        3 &&
-                    initialSpatialGridView.gridLevels_[2].cellRowEnd_ -
-                            initialSpatialGridView.gridLevels_[2].cellRowBegin_ ==
-                        1,
-                "GPU separates high-bit keys and merges equal cells");
+        cudaGraph_t mappingGraph{};
+        cudaGraphExec_t mappingExecution{};
+        checkCuda(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal));
+        launchUpdateParticleGridCellMapping(spatialGrid, spheres, stream);
+        checkCuda(cudaStreamEndCapture(stream, &mappingGraph));
+        std::size_t nodeCount = 0;
+        checkCuda(cudaGraphGetNodes(mappingGraph, nullptr, &nodeCount));
+        std::vector<cudaGraphNode_t> nodes(nodeCount);
+        checkCuda(cudaGraphGetNodes(mappingGraph, nodes.data(), &nodeCount));
+        for (auto node : nodes)
+        {
+            cudaGraphNodeType type{};
+            checkCuda(cudaGraphNodeGetType(node, &type));
+            require(type == cudaGraphNodeTypeKernel || type == cudaGraphNodeTypeMemset ||
+                        type == cudaGraphNodeTypeEmpty || type == cudaGraphNodeTypeMemcpy,
+                    "captured grid mapping requires no allocation or host nodes");
+        }
+        checkCuda(cudaGraphInstantiateWithFlags(&mappingExecution, mappingGraph, 0));
+        checkCuda(cudaGraphDestroy(mappingGraph));
+        checkCuda(cudaGraphLaunch(mappingExecution, stream));
+        require(readOccupiedSpatialCellCounts(initialSpatialGridView, stream) == std::vector<int>{3, 0, 1},
+                "GPU separates high-bit keys, skips an empty level and merges equal cells");
         const auto spatialCellHashes =
             readSpatialGridColumnDevice<GridCell::CellHashField>(spatialGrid.cells(), stream);
         const auto spatialCellParticleRowBegins =
@@ -222,7 +246,8 @@ namespace
         const Vec3 largeParticleInverseSpatialCellSize = initialSpatialGridView.gridLevels_[2].inverseCellSize_;
         spheres.host(5).setPosition(farPosition);
         spheres.upload<PointMass::PositionField>(stream);
-        launchUpdateParticleGridCellMapping(spatialGrid, spheres, stream);
+        checkCuda(cudaGraphLaunch(mappingExecution, stream));
+        checkCuda(cudaGraphExecDestroy(mappingExecution));
         const auto movedSpatialGridView = spatialGrid.readOnlyDevice();
         const auto& movedSpatialGridLevel = movedSpatialGridView.gridLevels_[2];
         require(movedSpatialGridView.gridLevelCount_ == 3 &&
@@ -242,7 +267,8 @@ namespace
                                                                          movedSpatialGridView.minimumBoundary_,
                                                                          movedSpatialGridLevel.inverseCellSize_,
                                                                          movedSpatialGridLevel.cellCountsPerAxis_);
-        require(movedSpatialGridLevel.cellRowEnd_ == movedSpatialCellRow + 1 &&
+        require(readOccupiedSpatialCellCounts(initialSpatialGridView, stream) == std::vector<int>{3, 0, 2} &&
+                    spatialGrid.cellCount(2) == 1 &&
                     movedSpatialCellHashes[movedSpatialCellRow] == movedSpatialCellHash &&
                     movedSpatialCellParticleRowBegins[movedSpatialCellRow] == movedParticleRow &&
                     movedSpatialCellParticleRowEnds[movedSpatialCellRow] == movedParticleRow + 1 &&
@@ -281,8 +307,7 @@ namespace
         const auto mergedSpatialGridView = spatialGrid.readOnlyDevice();
         const auto mergedParticleIndices = readSpatialGridColumnDevice<SortedGridParticle::ParticleIndexField>(
             spatialGrid.sortedParticles(), stream);
-        require(mergedSpatialGridView.gridLevels_[2].cellRowEnd_ - mergedSpatialGridView.gridLevels_[2].cellRowBegin_ ==
-                        1 &&
+        require(readOccupiedSpatialCellCounts(mergedSpatialGridView, stream)[2] == 1 &&
                     mergedParticleIndices[firstLargeParticleRow] == 4 &&
                     mergedParticleIndices[firstLargeParticleRow + 1] == 5,
                 "rejoining a cell restores particle index order at a nonzero level offset");
@@ -311,7 +336,8 @@ namespace
             readSpatialGridColumnDevice<SortedGridParticle::CellHashField>(spatialGrid.sortedParticles(), stream);
         const auto sortedParticleIndices = readSpatialGridColumnDevice<SortedGridParticle::ParticleIndexField>(
             spatialGrid.sortedParticles(), stream);
-        require(initialSpatialGridView.gridLevels_[0].cellRowEnd_ == 2 && spatialCellHashes.size() == 2 &&
+        require(readOccupiedSpatialCellCounts(initialSpatialGridView, stream)[0] == 2 &&
+                    spatialCellHashes.size() == 2 &&
                     spatialCellHashes[0] == 0 && spatialCellHashes[1] == k_lastHash &&
                     sortedSpatialCellHashes[1] == k_lastHash && sortedParticleIndices[1] == 0,
                 "the GPU maps the maximum boundary to the final cell of the capped sparse grid");
@@ -337,7 +363,8 @@ namespace
             readSpatialGridColumnDevice<GridCell::SortedParticleRowEndField>(spatialGrid.cells(), stream);
         const auto movedParticleIndices = readSpatialGridColumnDevice<SortedGridParticle::ParticleIndexField>(
             spatialGrid.sortedParticles(), stream);
-        require(movedSpatialGridView.gridLevels_[0].cellRowEnd_ == 1 && movedSpatialCellHashes[0] == 0 &&
+        require(readOccupiedSpatialCellCounts(movedSpatialGridView, stream)[0] == 1 &&
+                    movedSpatialCellHashes[0] == 0 &&
                     movedSpatialCellHashes[1] == -1 && movedSpatialCellParticleRowBegins[0] == 0 &&
                     movedSpatialCellParticleRowEnds[0] == 2,
                 "moving the far sphere into the first cell shrinks the device range and clears the vacated row");
@@ -396,7 +423,8 @@ namespace
             readSpatialGridColumnDevice<GridCell::SortedParticleRowEndField>(spatialGrid.cells(), stream);
         const auto movedParticleIndices = readSpatialGridColumnDevice<SortedGridParticle::ParticleIndexField>(
             spatialGrid.sortedParticles(), stream);
-        require(movedSpatialGridView.gridLevels_[0].cellRowEnd_ == 1 && movedSpatialCellHashes[0] == 0 &&
+        require(readOccupiedSpatialCellCounts(movedSpatialGridView, stream)[0] == 1 &&
+                    movedSpatialCellHashes[0] == 0 &&
                     movedSpatialCellHashes[1] == -1 && movedSpatialCellHashes[2] == -1 &&
                     movedSpatialCellParticleRowBegins[0] == 0 && movedSpatialCellParticleRowEnds[0] == 3,
                 "the GPU replaces the uploaded cell ranges after particle motion");
@@ -440,10 +468,11 @@ namespace
             spatialGrid.upload(stream);
             const auto view = spatialGrid.readOnlyDevice();
             require(view.cells_.size_ == spheres.size() && view.sortedParticles_.size_ == spheres.size() &&
-                    view.gridLevels_[0].cellRowEnd_ == 0, "reconfigured device tables start with no occupied cells");
+                    readOccupiedSpatialCellCounts(view, stream)[0] == 0,
+                    "reconfigured device tables start with no occupied cells");
             launchUpdateParticleGridCellMapping(spatialGrid, spheres, stream);
             const auto mappedSpatialGridView = spatialGrid.readOnlyDevice();
-            require(mappedSpatialGridView.gridLevels_[0].cellRowEnd_ == particleCount,
+            require(readOccupiedSpatialCellCounts(mappedSpatialGridView, stream)[0] == particleCount,
                     "each reconfigured grid has one occupied cell per particle");
             const auto spatialCellHashes =
                 readSpatialGridColumnDevice<GridCell::CellHashField>(spatialGrid.cells(), stream);
@@ -505,8 +534,7 @@ int main()
         readSpatialGridColumnDevice<GridCell::SortedParticleRowEndField>(spatialGrid.cells(), stream);
     const auto restoredParticleSpatialCellHashes = readSpatialGridColumnDevice<SortedGridParticle::CellHashField>(
         spatialGrid.sortedParticles(), stream);
-    require(restoredSpatialGridView.gridLevels_[0].cellRowBegin_ ==
-                    restoredSpatialGridView.gridLevels_[0].cellRowEnd_ &&
+    require(readOccupiedSpatialCellCounts(restoredSpatialGridView, stream)[0] == 0 &&
                 restoredSpatialCellHashes == std::vector<std::int64_t>{-1, -1} &&
                 restoredSpatialCellParticleRowBegins == std::vector<int>{-1, -1} &&
                 restoredSpatialCellParticleRowEnds == std::vector<int>{-1, -1} &&

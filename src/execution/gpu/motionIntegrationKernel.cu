@@ -56,6 +56,48 @@ namespace fundem
                 particle.template get<RigidBody::InertiaTensorField>(),
                 particle.template get<RigidBody::InverseInertiaTensorField>(), timeStep);
         }
+
+        /// Launches the velocity update with only the load, velocity and inertia fields it reads.
+        /// @tparam t_particleStorage Sphere or level-set storage with the required rigid-body fields.
+        template <class t_particleStorage>
+        void launchIntegrateVelocities(
+            t_particleStorage& particles,
+            const Vec3& gravity,
+            Real timeStep,
+            cudaStream_t stream)
+        {
+            const auto deviceParticles = particles.template device<
+                PointMass::VelocityField, PointMass::ForceField,
+                PointMass::InverseMassField, RigidBody::AngularVelocityField, RigidBody::TorqueField,
+                RigidBody::OrientationField, RigidBody::InertiaTensorField, RigidBody::InverseInertiaTensorField>();
+            if (deviceParticles.size_ == 0)
+            {
+                return;
+            }
+            const auto blockCount =
+                static_cast<unsigned>((deviceParticles.size_ + k_threadsPerBlock - 1) / k_threadsPerBlock);
+            integrateParticleVelocitiesKernel<<<blockCount, k_threadsPerBlock, 0, stream>>>(
+                deviceParticles, gravity, timeStep);
+        }
+
+        /// Launches the drift with only the pose, velocity and inertia fields it reads.
+        /// @tparam t_particleStorage Sphere or level-set storage with the required rigid-body fields.
+        template <class t_particleStorage>
+        void launchIntegratePoses(
+            t_particleStorage& particles, Real timeStep, cudaStream_t stream)
+        {
+            const auto deviceParticles = particles.template device<
+                PointMass::PositionField, PointMass::VelocityField,
+                RigidBody::OrientationField, RigidBody::AngularVelocityField,
+                RigidBody::InertiaTensorField, RigidBody::InverseInertiaTensorField>();
+            if (deviceParticles.size_ == 0)
+            {
+                return;
+            }
+            const auto blockCount =
+                static_cast<unsigned>((deviceParticles.size_ + k_threadsPerBlock - 1) / k_threadsPerBlock);
+            integrateParticlePosesKernel<<<blockCount, k_threadsPerBlock, 0, stream>>>(deviceParticles, timeStep);
+        }
     } // namespace
 
     void launchIntegrateParticleVelocities(
@@ -64,17 +106,7 @@ namespace fundem
         Real timeStep,
         cudaStream_t stream)
     {
-        const auto deviceParticles = particles.device<PointMass::VelocityField, PointMass::ForceField,
-            PointMass::InverseMassField, RigidBody::AngularVelocityField, RigidBody::TorqueField,
-            RigidBody::OrientationField, RigidBody::InertiaTensorField, RigidBody::InverseInertiaTensorField>();
-        if (deviceParticles.size_ == 0)
-        {
-            return;
-        }
-        const auto blockCount =
-            static_cast<unsigned>((deviceParticles.size_ + k_threadsPerBlock - 1) / k_threadsPerBlock);
-        integrateParticleVelocitiesKernel<<<blockCount, k_threadsPerBlock, 0, stream>>>(
-            deviceParticles, gravity, timeStep);
+        launchIntegrateVelocities(particles, gravity, timeStep, stream);
     }
 
     void launchIntegrateParticleVelocities(
@@ -83,44 +115,16 @@ namespace fundem
         Real timeStep,
         cudaStream_t stream)
     {
-        const auto deviceParticles = particles.device<PointMass::VelocityField, PointMass::ForceField,
-            PointMass::InverseMassField, RigidBody::AngularVelocityField, RigidBody::TorqueField,
-            RigidBody::OrientationField, RigidBody::InertiaTensorField, RigidBody::InverseInertiaTensorField>();
-        if (deviceParticles.size_ == 0)
-        {
-            return;
-        }
-        const auto blockCount =
-            static_cast<unsigned>((deviceParticles.size_ + k_threadsPerBlock - 1) / k_threadsPerBlock);
-        integrateParticleVelocitiesKernel<<<blockCount, k_threadsPerBlock, 0, stream>>>(
-            deviceParticles, gravity, timeStep);
+        launchIntegrateVelocities(particles, gravity, timeStep, stream);
     }
 
     void launchIntegrateParticlePoses(SphereStorage& particles, Real timeStep, cudaStream_t stream)
     {
-        const auto deviceParticles = particles.device<PointMass::PositionField, PointMass::VelocityField,
-            RigidBody::OrientationField, RigidBody::AngularVelocityField,
-            RigidBody::InertiaTensorField, RigidBody::InverseInertiaTensorField>();
-        if (deviceParticles.size_ == 0)
-        {
-            return;
-        }
-        const auto blockCount =
-            static_cast<unsigned>((deviceParticles.size_ + k_threadsPerBlock - 1) / k_threadsPerBlock);
-        integrateParticlePosesKernel<<<blockCount, k_threadsPerBlock, 0, stream>>>(deviceParticles, timeStep);
+        launchIntegratePoses(particles, timeStep, stream);
     }
 
     void launchIntegrateParticlePoses(LevelSetParticleStorage& particles, Real timeStep, cudaStream_t stream)
     {
-        const auto deviceParticles = particles.device<PointMass::PositionField, PointMass::VelocityField,
-            RigidBody::OrientationField, RigidBody::AngularVelocityField,
-            RigidBody::InertiaTensorField, RigidBody::InverseInertiaTensorField>();
-        if (deviceParticles.size_ == 0)
-        {
-            return;
-        }
-        const auto blockCount =
-            static_cast<unsigned>((deviceParticles.size_ + k_threadsPerBlock - 1) / k_threadsPerBlock);
-        integrateParticlePosesKernel<<<blockCount, k_threadsPerBlock, 0, stream>>>(deviceParticles, timeStep);
+        launchIntegratePoses(particles, timeStep, stream);
     }
 } // namespace fundem

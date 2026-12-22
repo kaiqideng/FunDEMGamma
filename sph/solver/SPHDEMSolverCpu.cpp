@@ -12,12 +12,12 @@ namespace fundem
             if (!backend_.isInitialized())
             {
                 captureWallInterval(states, 0);
-                initializeCoupling(time());
+                initializeCoupling();
             }
-            else if (const Real duration = couplingIntervalDuration(time()); duration > 0)
+            else if (const Real duration = couplingIntervalDuration(); duration > 0)
             {
                 captureWallInterval(states, duration);
-                advanceFluidTo(time(), duration);
+                advanceFluid(duration);
                 previousWallMotions_.swap(currentWallMotions_);
             }
             addWallLoadsCpu(states);

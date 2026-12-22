@@ -113,7 +113,7 @@ namespace
             {
                 return;
             }
-            launchAssembleInteractionForces(spheres, batch, particleMaterials, contactMaterials, bondMaterials, count, 0.01, stream);
+            launchAssembleInteractionForces(spheres, batch, particleMaterials, contactMaterials, bondMaterials, 0.01, stream);
             spheres.download<PointMass::ForceField>(stream);
             batch.contacts().download(stream);
         }
@@ -433,6 +433,94 @@ namespace
         particles.host<PointMass::InverseMassField>(row) = inverseMass;
     }
 
+    /// Exercises standalone count-returning queries with matching sphere and plane contact surfaces.
+    void checkStandaloneSphereVerletQueries(const GeometryStorage& geometries, cudaStream_t stream)
+    {
+        constexpr Real k_radius = 0.5;
+        constexpr Real k_skin = 0.5;
+        SphereStorage spheres(2);
+        setSphere(spheres, {6, 0, 0}, 0, k_radius, 1);
+        setSphere(spheres, {-k_radius, 0, 0}, 1, k_radius, 0);
+        LevelSetParticleStorage planes(1);
+        setLevelSet(planes, {}, 0, 1, 0);
+        spheres.upload(stream);
+        planes.upload(stream);
+
+        SpatialGridStorage sphereSpatialGrid, levelSetParticleSpatialGrid;
+        sphereSpatialGrid.build(spheres, {-4, -4, -4}, {8, 4, 4});
+        levelSetParticleSpatialGrid.build(planes, geometries, {-4, -4, -4}, {8, 4, 4});
+        sphereSpatialGrid.upload(stream);
+        levelSetParticleSpatialGrid.upload(stream);
+        SphereRelatedInteractionStorage sphereContacts, mixedContacts;
+        for (auto* batch : {&sphereContacts, &mixedContacts})
+        {
+            batch->build(spheres);
+            batch->upload(stream);
+        }
+        SphereRelatedVerletStorage sphereNeighbors, mixedNeighbors;
+        sphereNeighbors.reset(spheres.size());
+        mixedNeighbors.reset(spheres.size(), planes.size());
+        sphereNeighbors.upload(stream);
+        mixedNeighbors.upload(stream);
+
+        // Empty -> buffered only -> contact without rebuild -> consume exactly the skin -> empty.
+        constexpr Real k_masterX[] = {6, 0.625, 0.375, 0.375, 6};
+        constexpr Real k_slaveSurfaceX[] = {0, 0, 0, 0.25, 0.25};
+        for (int step = 0; step < 5; ++step)
+        {
+            spheres.host(0).setPosition({k_masterX[step], 0, 0});
+            spheres.host(1).setPosition({k_slaveSurfaceX[step] - k_radius, 0, 0});
+            planes.host(0).setPosition({k_slaveSurfaceX[step], 0, 0});
+            spheres.upload<PointMass::PositionField>(stream);
+            planes.upload<PointMass::PositionField>(stream);
+
+            const int sphereCount = launchSearchSphereSphereContacts(
+                sphereContacts, sphereNeighbors, sphereSpatialGrid, spheres, {}, {}, k_skin, stream);
+            launchCheckSphereLevelSetVerletNeighbors(mixedNeighbors, spheres, planes, k_skin, stream);
+            require(mixedNeighbors.hasValidNeighbors() == (step == 2), "mixed Verlet displacement decision");
+            if (!mixedNeighbors.hasValidNeighbors())
+            {
+                launchUpdateParticleGridCellMapping(levelSetParticleSpatialGrid, planes, stream);
+            }
+            const int mixedCount = launchSearchSphereLevelSetContacts(
+                mixedContacts, mixedNeighbors, spheres, planes, geometries, levelSetParticleSpatialGrid,
+                {}, {}, k_skin, stream);
+            const Real overlap = k_slaveSurfaceX[step] + k_radius - k_masterX[step];
+            const int expectedCount = overlap >= 0 ? 1 : 0;
+            require(sphereCount == expectedCount && mixedCount == expectedCount, "standalone Verlet contact counts");
+
+            for (auto* neighbors : {&sphereNeighbors, &mixedNeighbors})
+            {
+                neighbors->neighborRanges().download(stream);
+                neighbors->masterReferencePositions().download(stream);
+                const int referenceStep = step == 2 ? 1 : step;
+                require(neighbors->hasValidNeighbors() &&
+                        neighbors->masterReferencePositions().host(0).x == k_masterX[referenceStep] &&
+                        neighbors->neighborRanges().host(1).endOffset() == (step > 0 && step < 4 ? 1 : 0),
+                        "standalone Verlet rebuild or reuse");
+            }
+            mixedNeighbors.slaveReferencePositions().download(stream);
+            require(mixedNeighbors.slaveReferencePositions().host(0) == planes.host(0).position(),
+                    "mixed Verlet slave reference");
+            for (auto* batch : {&sphereContacts, &mixedContacts})
+            {
+                batch->download(stream);
+                require(batch->contactCount() == expectedCount &&
+                        batch->contactRanges().host(0).count() == expectedCount,
+                        "standalone Verlet owner range");
+                if (expectedCount != 0)
+                {
+                    const auto& contact = batch->contacts().host(0);
+                    require(contact.masterParticleIndex() == 0 &&
+                            contact.slaveParticleIndex() == (batch == &sphereContacts ? 1 : 0) &&
+                            contact.overlap() == overlap && contact.normal() == Vec3::unitX() &&
+                            contact.point().x == k_slaveSurfaceX[step] - 0.5 * overlap,
+                            "standalone Verlet contact geometry");
+                }
+            }
+        }
+    }
+
     void checkMixed(const GeometryStorage& geometries, cudaStream_t stream)
     {
         LevelSetParticleStorage particles(2);
@@ -502,7 +590,7 @@ namespace
             const int count =
                 launchSearchLevelSetLevelSetContacts(batch, particles, geometries, levelSetParticleSpatialGrid, stream);
             require(count == 2, "GPU must keep both the penetrating and touching nodes");
-            launchAssembleInteractionForces(particles, batch, contactMaterials, bondMaterials, count, 0.01, stream);
+            launchAssembleInteractionForces(particles, batch, contactMaterials, bondMaterials, 0.01, stream);
             particles.download<PointMass::ForceField>(stream);
             batch.download(stream);
         }
@@ -698,6 +786,10 @@ int main()
     fundem::GeometryStorage geometries;
     populateGeometries(geometries);
     geometries.upload(stream);
+    checkStandaloneSphereVerletQueries(geometries, stream);
+    // The legacy stream orders replay even though CUDA requires capture on a different stream.
+    checkStandaloneSphereVerletQueries(geometries, nullptr);
+    checkNodes(geometries, cudaStreamLegacy);
     checkMixed(geometries, stream);
     checkNodes(geometries, stream);
     for (bool useDevice : {false, true})

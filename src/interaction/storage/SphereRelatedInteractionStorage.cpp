@@ -14,8 +14,7 @@ namespace fundem
 #if FUNDEMGAMMA_HAS_CUDA
     void SphereRelatedInteractionStorage::upload(cudaStream_t stream)
     {
-        const int uploadedContactCount = contactCount();
-        if (uploadedContactCount < 0)
+        if (contactCount() < 0)
         {
             throw std::range_error("The final host contact range end offset is negative.");
         }
@@ -42,15 +41,16 @@ namespace fundem
         contactHistoryRanges_.upload(stream);
         contactHistories_.upload(stream);
         bonds_.upload(stream);
-        contactCountDevice_ = uploadedContactCount;
     }
 
     void SphereRelatedInteractionStorage::download(cudaStream_t stream)
     {
         contactRanges_.download(stream);
-        contacts_.download(stream);
+        contacts_.downloadPrefix(static_cast<std::size_t>(contactCount()), stream);
         contactHistoryRanges_.download(stream);
-        contactHistories_.download(stream);
+        const std::size_t historyOwnerCount = contactHistoryRanges_.size();
+        const int historyCount = historyOwnerCount == 0 ? 0 : contactHistoryRanges_.host(historyOwnerCount - 1);
+        contactHistories_.downloadPrefix(static_cast<std::size_t>(historyCount), stream);
         bonds_.download(stream);
     }
 
@@ -58,19 +58,7 @@ namespace fundem
     {
         const int activeContactCount = NeighborRange::downloadTotalCount(contactRanges_, stream);
         contacts_.ensureRowsDevice(static_cast<std::size_t>(activeContactCount), stream);
-        contactCountDevice_ = activeContactCount;
-        return contactCountDevice_;
-    }
-
-    void SphereRelatedInteractionStorage::captureContactHistory(cudaStream_t stream)
-    {
-        using Current = SphereRelatedContact;
-        contactHistories_.assignRowsFromDevice<
-            Current::SlaveParticleIndexField, Current::SlidingSpringDeformationField,
-            Current::RollingSpringDeformationField, Current::TorsionalSpringDeformationField,
-            Current::NormalField>(contacts_, static_cast<std::size_t>(contactCountDevice_), stream);
-        contactHistoryRanges_.assignRowsFromDevice<NeighborRange::EndOffsetField>(
-            contactRanges_, contactRanges_.device<NeighborRange::EndOffsetField>().size_, stream);
+        return activeContactCount;
     }
 #endif
 

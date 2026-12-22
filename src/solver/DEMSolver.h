@@ -21,10 +21,15 @@
 #include "spatialGrid/storage/SpatialGridStorage.h"
 
 #if FUNDEMGAMMA_HAS_CUDA
+#include "execution/gpu/DEMStepGraph.h"
+
 #include <cuda_runtime_api.h>
+#include <functional>
+#include <memory>
 #endif
 
 #include <cstddef>
+#include <exception>
 #include <filesystem>
 #include <stdexcept>
 #include <string>
@@ -131,8 +136,6 @@ namespace fundem
             PointMass::ForceField, RigidBody::TorqueField>;
 
     public:
-        using Row = typename t_particleStorage::template FieldRow<DEMParticleStatesDevice>;
-
         std::size_t size_{0}; ///< Number of particles available in the callback.
 
         /// Constructs an empty view when this backend handles no particles of this type.
@@ -143,13 +146,6 @@ namespace fundem
             : size_(loads.size_), motion_(motion), loads_(loads)
         {
         }
-
-        /// Borrows one existing device row for use within a kernel.
-        __device__ Row row(std::size_t particleIndex) const &
-        {
-            return {*this, particleIndex};
-        }
-        __device__ Row row(std::size_t particleIndex) const && = delete;
 
         /// Returns a device pointer with the access mode of the selected field.
         /// @tparam t_field Kinematic or load field exposed by the view.
@@ -165,14 +161,6 @@ namespace fundem
             {
                 return motion_.template fieldData<t_field>();
             }
-        }
-
-        /// Returns the selected field of an existing device row.
-        /// @tparam t_field Kinematic or load field exposed by the view.
-        template <class t_field>
-        __device__ decltype(auto) get(std::size_t particleIndex) const
-        {
-            return fieldData<t_field>()[particleIndex];
         }
 
     private:
@@ -215,6 +203,8 @@ namespace fundem
         /// Unlocks model additions and ordinary solve settings after downloading succeeds.
         void finalize();
         /// Initializes the solver, advances to the stopping step and writes scheduled output.
+        /// Standalone GPU DEM advances on the device to the next frame or stopping step.
+        /// CPU, Hybrid and SPH–DEM call virtual step() for each integration step.
         /// Finalizes the completed step and propagates a scheduled output failure.
         /// Returns in Configurating when there are no steps left to advance.
         virtual void run();
@@ -275,7 +265,8 @@ namespace fundem
 
         /// Selects host-only execution and sets the positive OpenMP thread count.
         void setExecutionCpu(int cpuThreadCount);
-        /// Selects the specified CUDA device and sets the OpenMP thread count to one.
+        /// Selects one GPU. Standalone DEM run() uses recorded motion and load kernels.
+        /// Use initialize(), explicit step() calls and finalize() for per-step host callbacks.
         /// @throws std::logic_error if the build does not support CUDA execution.
         void setExecutionGpu(int gpuDeviceId);
         /// Selects the specified CUDA device and sets the positive OpenMP thread count for host work.
@@ -336,7 +327,7 @@ namespace fundem
 
         /// Advances one velocity-Verlet step from the initialized model.
         /// Starts with particle loads already evaluated for the current step.
-        /// Exceptions during integration or load evaluation can leave a partial step in the working tables.
+        /// An integration failure leaves the tables unusable. Subsequent steps and finalization rethrow it.
         virtual void step();
 
         /// Returns the elapsed simulation time [s].
@@ -387,11 +378,18 @@ namespace fundem
             const DEMParticleStatesHost<LevelSetParticle>& levelSetParticleStates);
 
 #if FUNDEMGAMMA_HAS_CUDA
-        /// Prescribes device particle motion on the supplied stream before contact search.
+        /// Advances to an absolute step without finalizing. A host request returns control after a complete step.
+        virtual void advanceGpuSteps(std::size_t targetStepIndex, const std::function<bool()>& shouldYield = {});
+
+        /// Records endpoint constraints and observations after the final velocity update in continuous GPU mode.
+        virtual void applyStepEndpointGpu(const std::size_t*, cudaStream_t) {}
+
+        /// Prescribes motion before contact search.
+        /// Enqueue kernels on stream and read *evaluationStepDevice inside the kernels during replay.
         virtual void applyPrescribedMotionGpu(
             const DEMParticleMotionDevice<SphereStorage>& sphereMotion,
             const DEMParticleMotionDevice<LevelSetParticleStorage>& levelSetParticleMotion,
-            std::size_t evaluationStep,
+            const std::size_t* evaluationStepDevice,
             cudaStream_t stream);
 
         /// Prescribes device sphere and host level-set motion before contact search in Hybrid mode.
@@ -402,14 +400,15 @@ namespace fundem
             std::size_t evaluationStep,
             cudaStream_t stream);
 
-        /// Applies external loads to both device particle populations on the supplied stream in GPU mode.
+        /// Applies external loads after contact and bond assembly.
+        /// Enqueue kernels on stream and read *evaluationStepDevice inside the kernels during replay.
         virtual void applyExternalLoadsGpu(
             const DEMParticleStatesDevice<SphereStorage>& sphereStates,
             const DEMParticleStatesDevice<LevelSetParticleStorage>& levelSetParticleStates,
             const SphereRelatedInteractionStorage& sphereSphereInteractions,
             const SphereRelatedInteractionStorage& sphereLevelSetInteractions,
             const LevelSetInteractionStorage& levelSetLevelSetInteractions,
-            std::size_t evaluationStep,
+            const std::size_t* evaluationStepDevice,
             cudaStream_t stream);
 
         /// Applies external loads to device spheres on the stream and to host level-set particles in Hybrid mode.
@@ -450,56 +449,67 @@ namespace fundem
         /// Publishes the completed fast-start file and the final animation scene.
         void writeFinalOutput();
 
-        /// Returns the largest configured sphere radius, or zero when there are no spheres.
-        Real computeMaximumSphereRadius() const;
-        /// Requires every positive level-set boundary sample to exceed the largest sphere radius.
-        /// @param maximumSphereRadius Largest configured sphere radius [m], or zero when there are no spheres.
-        void validateSphereRadiiAgainstSdfGridBoundaries(Real maximumSphereRadius) const;
+        /// Requires a model open to additions and changes between runs.
+        void requireConfigurable() const;
+        /// Rejects changes to settings locked by the first initialization.
+        void requireBeforeInitialization() const;
+
+        /// Checks SDF boundary clearance and builds sphere envelopes from the spatial level radii.
+        void prepareSphereContactEnvelopes();
+        /// Sets the automatic Verlet distances and checks the reach of distinct periodic pairs.
+        void initializeContactSearchDistances();
         /// Validates the positive finite period of each enabled axis before building the grids.
         void validatePeriodicDomainLengths() const;
         /// Selects automatic skins from the current LevelSetParticle sizes and query grids after grid construction.
         void initializeLevelSetParticleVerletSkin(Real levelSetLevelSetPairReach);
-        /// Validates the contact search reach against each period after building the grids.
-        void validatePeriodicContactSearchReach(
-            Real sphereSpherePairReach, Real sphereLevelSetPairReach, Real levelSetLevelSetPairReach) const;
 
         /// Evaluates the current particle loads at the start of a run without advancing the springs.
         void initializeParticleLoads();
 
-        /// Applies prescribed motion and prepares only the required host grid mappings.
-        void updateParticleGridCellMappingsCpu();
+        /// Applies prescribed motion, captures history and searches current host contacts.
+        void prepareParticleInteractionsCpu();
 #if FUNDEMGAMMA_HAS_CUDA
-        /// Checks device neighbor motion and updates the grids needed for the current searches.
-        void updateParticleGridCellMappingsGpu(cudaStream_t stream);
-        /// Shares a fresh host level-set mapping with the GPU only when the mixed search needs one.
-        void updateParticleGridCellMappingsHybrid(cudaStream_t stream);
+        /// Applies prescribed motion, captures history and searches current device contacts.
+        void prepareParticleInteractionsGpu(cudaStream_t stream);
+        /// Prepares the host node search and completes both sphere-related searches on the GPU.
+        void prepareParticleInteractionsHybrid(cudaStream_t stream);
+        /// Captures the preceding spring state once, before the first search attempt.
+        void captureContactHistoryGpu(cudaStream_t stream);
+        /// Reserves the initial or requested capacities and invalidates any recorded device addresses.
+        void prepareDEMStepGraph(cudaStream_t stream);
+        /// Records grid mapping, candidate and contact passes on the current graph capture stream.
+        void launchContactSearchPassesGpu(cudaStream_t stream);
+        /// Captures the old history and enqueues the first search without blocking Hybrid host preparation.
+        void launchContactSearchGpu(cudaStream_t stream);
+        /// Collects pending growth requests and repeats only the search after resizing.
+        void finishContactSearchGpu(cudaStream_t stream);
 #endif
 
-        /// Captures host contact history before rebuilding the contacts and updating particle loads.
+        /// Assembles host contact and bond forces before applying external and coupled loads.
         void updateParticleLoadsCpu(Real historyTimeStep);
 #if FUNDEMGAMMA_HAS_CUDA
-        /// Captures device contact history before searching and updating particle loads on the stream.
+        /// Assembles the current device contacts and bonds before applying external and coupled loads.
         void updateParticleLoadsGpu(Real historyTimeStep, cudaStream_t stream);
-        /// Captures hybrid contact history before searching and updating particle loads on both backends.
+        /// Combines device sphere-related loads with the host level-set search and assembly.
         void updateParticleLoadsHybrid(Real historyTimeStep, cudaStream_t stream);
 #endif
 
-        /// Advances host particle velocities and angular velocities over the supplied interval [s].
-        void launchIntegrateVelocitiesCpu(Real timeStep);
+        /// Advances host linear and angular velocities by half a time step.
+        void launchIntegrateVelocitiesCpu();
 #if FUNDEMGAMMA_HAS_CUDA
-        /// Enqueues the velocity and angular velocity update for both populations on the device stream.
-        void launchIntegrateVelocitiesGpu(Real timeStep, cudaStream_t stream);
-        /// Advances sphere velocities on the supplied device stream and level-set velocities on the CPU.
-        void launchIntegrateVelocitiesHybrid(Real timeStep, cudaStream_t stream);
+        /// Advances device linear and angular velocities by half a time step.
+        void launchIntegrateVelocitiesGpu(cudaStream_t stream);
+        /// Advances sphere velocities on the GPU and level-set velocities on the CPU by half a time step.
+        void launchIntegrateVelocitiesHybrid(cudaStream_t stream);
 #endif
 
-        /// Advances host particle positions and orientations over the supplied interval [s].
-        void launchIntegratePosesCpu(Real timeStep);
+        /// Advances host positions and orientations by one time step.
+        void launchIntegratePosesCpu();
 #if FUNDEMGAMMA_HAS_CUDA
-        /// Enqueues the position and orientation update for both populations on the device stream.
-        void launchIntegratePosesGpu(Real timeStep, cudaStream_t stream);
-        /// Advances sphere poses on the supplied device stream and level-set poses on the CPU.
-        void launchIntegratePosesHybrid(Real timeStep, cudaStream_t stream);
+        /// Advances device positions and orientations by one time step.
+        void launchIntegratePosesGpu(cudaStream_t stream);
+        /// Advances sphere poses on the GPU and level-set poses on the CPU by one time step.
+        void launchIntegratePosesHybrid(cudaStream_t stream);
 #endif
 
         SphereStorage spheres_;
@@ -529,6 +539,10 @@ namespace fundem
         Real surfaceNodeVerletSkin_{0}; ///< Extra surface-node search distance [m].
         bool hasExplicitLevelSetParticleVerletSkin_{false}; ///< A configured pair of values overrides automatic sizing.
 
+#if FUNDEMGAMMA_HAS_CUDA
+        std::unique_ptr<gpuSearch::DEMStepGraph> demStepGraph_; ///< Current search or multi-step executable.
+#endif
+
         // Recomputed at initialization. A batch with no possible contact may still have bonds.
         bool hasEligibleSphereSpherePairs_{false}; ///< At least two spheres, including a mobile one.
         bool hasEligibleSphereLevelSetPairs_{false}; ///< Both particle types present with at least one mobile body.
@@ -540,6 +554,7 @@ namespace fundem
         AnimationOutputFields animationOutputFields_{};
         DEMExecutionMode executionMode_{DEMExecutionMode::Cpu}; ///< Mode selected during configuration.
 
+        std::exception_ptr stepFailure_{}; ///< Prevents advancing or publishing a partially integrated step.
         bool hasInitialized_{false}; ///< Tracks successful model preparation and locks settings during initialization.
         std::size_t stepIndex_{0};
         Real time_{0};

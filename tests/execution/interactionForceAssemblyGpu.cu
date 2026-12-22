@@ -49,7 +49,7 @@ namespace
 
         LinearContactMaterialStorage unusedContactMaterials;
         launchAssembleInteractionForces(spheres, batch, particleMaterials, unusedContactMaterials, bondMaterials,
-                                       activeContactCount, 0, stream);
+                                       0, stream);
         spheres.download<PointMass::ForceField>(stream);
         if (!isNearlyEqual(spheres.host(0).force(), {4, 0, 0}) || !isNearlyEqual(spheres.host(1).force(), {-4, 0, 0}))
         {
@@ -82,9 +82,7 @@ int main()
     fixture.levelSetPairs_.bonds().upload(stream);
 
     // These prepared contact rows stand in for the results of detection on this stream.
-    const int sphereContactCount = fixture.spherePairs_.downloadContactCount(stream);
-    const int mixedContactCount = fixture.mixedPairs_.downloadContactCount(stream);
-    const int nodeContactCount = fixture.levelSetPairs_.downloadContactCount(stream);
+    // Keep the host ranges deliberately stale. Assembly must use only the device scan.
     fixture.spherePairs_.contactRanges().host(1).setEndOffset(0);
     fixture.levelSetPairs_.nodeContactRanges().host(fixture.k_nodeCount - 1).setEndOffset(0);
     const auto assemble = [&]
@@ -94,7 +92,6 @@ int main()
                                         fixture.particleMaterials_,
                                         fixture.linearMaterials_,
                                         fixture.bondMaterials_,
-                                        sphereContactCount,
                                         fixture.k_timeStep,
                                         stream);
         launchAssembleInteractionForces(fixture.spheres_,
@@ -103,11 +100,10 @@ int main()
                                         fixture.particleMaterials_,
                                         fixture.linearMaterials_,
                                         fixture.bondMaterials_,
-                                        mixedContactCount,
                                         fixture.k_timeStep,
                                         stream);
         launchAssembleInteractionForces(fixture.levelSets_, fixture.levelSetPairs_,
-            fixture.nodeMaterials_, fixture.bondMaterials_, nodeContactCount, fixture.k_timeStep, stream);
+            fixture.nodeMaterials_, fixture.bondMaterials_, fixture.k_timeStep, stream);
     };
     const auto download = [&]
     {
@@ -137,7 +133,7 @@ int main()
     collapsedSpheres.upload(stream);
     collapsedPair.bonds().upload(stream);
     launchAssembleInteractionForces(collapsedSpheres, collapsedPair,
-        fixture.particleMaterials_, fixture.linearMaterials_, fixture.bondMaterials_, 0, fixture.k_timeStep, stream);
+        fixture.particleMaterials_, fixture.linearMaterials_, fixture.bondMaterials_, fixture.k_timeStep, stream);
     collapsedSpheres.download<PointMass::ForceField, RigidBody::TorqueField>(stream);
     test::checkCoincidentBondAnchorLoads(collapsedSpheres);
 
@@ -156,7 +152,7 @@ int main()
             spheres.upload(stream);
             interactions.bonds().upload(stream);
             launchAssembleInteractionForces(spheres, interactions, fixture.particleMaterials_, fixture.linearMaterials_,
-                fixture.bondMaterials_, 0, fixture.k_timeStep, stream);
+                fixture.bondMaterials_, fixture.k_timeStep, stream);
             spheres.download<PointMass::ForceField, RigidBody::TorqueField>(stream);
             test::checkReversedCollapsedBonds(spheres, rotation, coincidentCenters);
         }
@@ -165,7 +161,7 @@ int main()
     SphereRelatedInteractionStorage emptyBatch;
     emptyBatch.upload(stream);
     launchAssembleInteractionForces(fixture.spheres_, emptyBatch,
-        fixture.particleMaterials_, fixture.linearMaterials_, fixture.bondMaterials_, 0, fixture.k_timeStep, stream);
+        fixture.particleMaterials_, fixture.linearMaterials_, fixture.bondMaterials_, fixture.k_timeStep, stream);
     download();
     fixture.checkResponse(2, false);
 }

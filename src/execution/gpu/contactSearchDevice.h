@@ -2,6 +2,7 @@
 #pragma once
 
 #include "contactSearchKernel.h"
+#include "DEMStepGraph.h"
 #include "data/CudaStatus.h"
 #include "execution/sharedCore/contactDetection.h"
 #include "execution/sharedCore/periodicBoundary.h"
@@ -14,7 +15,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <memory>
 
 namespace fundem::gpuSearch
 {
@@ -66,6 +66,8 @@ namespace fundem::gpuSearch
             {
                 continue;
             }
+            const int occupiedSpatialCellCount = spatialGrid.occupiedSpatialCellCounts_[spatialGridLevelIndex];
+            const int spatialCellRowEnd = spatialGridLevel.cellRowBegin_ + occupiedSpatialCellCount;
             const auto& spatialCellCountsPerAxis = spatialGridLevel.cellCountsPerAxis_;
             int minimumSpatialCellCoordinates[3], maximumSpatialCellCoordinates[3];
             const auto spatialXScanlineCount = computeSpatialGridSearchBounds(
@@ -87,10 +89,10 @@ namespace fundem::gpuSearch
             };
 
             // A large query against a fine sparse spatial grid can span many empty rows of cells.
-            if (spatialXScanlineCount > spatialGridLevel.cellRowEnd_ - spatialGridLevel.cellRowBegin_)
+            if (spatialXScanlineCount > occupiedSpatialCellCount)
             {
                 for (int spatialCellRow = spatialGridLevel.cellRowBegin_;
-                     spatialCellRow < spatialGridLevel.cellRowEnd_; ++spatialCellRow)
+                     spatialCellRow < spatialCellRowEnd; ++spatialCellRow)
                 {
                     const std::int64_t spatialCellHash =
                         spatialGrid.cells_.get<GridCell::CellHashField>(spatialCellRow);
@@ -104,6 +106,8 @@ namespace fundem::gpuSearch
                 continue;
             }
 
+            // X scanlines have increasing hashes, so an earlier row cannot match again.
+            int spatialCellRow = spatialGridLevel.cellRowBegin_;
             for (int spatialCellZ = minimumSpatialCellCoordinates[2];
                  spatialCellZ <= maximumSpatialCellCoordinates[2]; ++spatialCellZ)
             {
@@ -114,10 +118,13 @@ namespace fundem::gpuSearch
                         spatialCellCountsPerAxis, minimumSpatialCellCoordinates[0], spatialCellY, spatialCellZ);
                     const std::int64_t lastSpatialCellHash =
                         firstSpatialCellHash + (maximumSpatialCellCoordinates[0] - minimumSpatialCellCoordinates[0]);
-                    int spatialCellRow = findFirstSpatialCellRowAtOrAboveHash(
-                        spatialGrid.cells_, spatialGridLevel.cellRowBegin_, spatialGridLevel.cellRowEnd_,
-                        firstSpatialCellHash);
-                    while (spatialCellRow < spatialGridLevel.cellRowEnd_ &&
+                    if (spatialCellRow < spatialCellRowEnd &&
+                        spatialGrid.cells_.get<GridCell::CellHashField>(spatialCellRow) < firstSpatialCellHash)
+                    {
+                        spatialCellRow = findFirstSpatialCellRowAtOrAboveHash(
+                            spatialGrid.cells_, spatialCellRow + 1, spatialCellRowEnd, firstSpatialCellHash);
+                    }
+                    while (spatialCellRow < spatialCellRowEnd &&
                            spatialGrid.cells_.get<GridCell::CellHashField>(spatialCellRow) <= lastSpatialCellHash)
                     {
                         visitSpatialCell(spatialCellRow++);
@@ -288,23 +295,26 @@ namespace fundem::gpuSearch
         auto& slidingSpringDeformation = contact.get<Current::SlidingSpringDeformationField>();
         auto& rollingSpringDeformation = contact.get<Current::RollingSpringDeformationField>();
         auto& torsionalSpringDeformation = contact.get<Current::TorsionalSpringDeformationField>();
-        slidingSpringDeformation = rollingSpringDeformation = torsionalSpringDeformation = Vec3::zero();
         const int historyBeginOffset = masterParticleIndex == 0 ? 0
             : contactHistoryRanges.data_[masterParticleIndex - 1];
         const int historyEndOffset = contactHistoryRanges.data_[masterParticleIndex];
-        for (int historyRow = historyBeginOffset; historyRow < historyEndOffset; ++historyRow)
+        int historyRow = historyBeginOffset;
+        while (historyRow < historyEndOffset &&
+               contactHistories.get<History::SlaveParticleIndexField>(historyRow) != slaveParticleIndex)
         {
-            const auto history = contactHistories.row(historyRow);
-            if (history.get<History::SlaveParticleIndexField>() == slaveParticleIndex)
-            {
-                slidingSpringDeformation = history.get<History::SlidingSpringDeformationField>();
-                rollingSpringDeformation = history.get<History::RollingSpringDeformationField>();
-                const Real signedTorsionalDeformation = dot(
-                    history.get<History::TorsionalSpringDeformationField>(), history.get<History::NormalField>());
-                torsionalSpringDeformation = signedTorsionalDeformation * contactNormal;
-                break;
-            }
+            ++historyRow;
         }
+        if (historyRow == historyEndOffset)
+        {
+            slidingSpringDeformation = rollingSpringDeformation = torsionalSpringDeformation = Vec3::zero();
+            return;
+        }
+        const auto history = contactHistories.row(historyRow);
+        slidingSpringDeformation = history.get<History::SlidingSpringDeformationField>();
+        rollingSpringDeformation = history.get<History::RollingSpringDeformationField>();
+        const Real signedTorsionalDeformation = dot(
+            history.get<History::TorsionalSpringDeformationField>(), history.get<History::NormalField>());
+        torsionalSpringDeformation = signedTorsionalDeformation * contactNormal;
     }
 
     /// Returns the spatial grid level whose sorted particle interval contains the requested row.
@@ -320,88 +330,74 @@ namespace fundem::gpuSearch
         return spatialGridLevelIndex;
     }
 
-    /// Allocates scratch space whose release is ordered after use on the supplied stream.
-    inline auto allocateVerletSearchBufferDevice(std::size_t scratchBytes, cudaStream_t stream)
+    // Sphere pairs cache only slave indices. Each level-set hit also needs a normal and overlap.
+    inline constexpr int k_maxCachedSlavesPerSphere = 8;
+    inline constexpr std::size_t k_levelSetHitBytes = 4 * sizeof(Real) + sizeof(int);
+
+    /// Caps the shared hit buffer. Large searches repeat detection when the cache would exceed this budget.
+    inline std::size_t contactHitBytes(std::size_t ownerCount, std::size_t bytesPerOwner)
     {
-        void* scratchBuffer{};
-        throwOnCudaError(cudaMallocAsync(&scratchBuffer, scratchBytes, stream));
-        const auto release = [stream](void* pointer)
-        {
-            cudaFreeAsync(pointer, stream);
-        };
-        return std::unique_ptr<void, decltype(release)>(scratchBuffer, release);
+        constexpr std::size_t k_maximumCacheBytes = 64 * 1024 * 1024;
+        // Each layout has at least one index per owner.
+        return ownerCount <= k_maximumCacheBytes / bytesPerOwner ? ownerCount * bytesPerOwner : 0;
     }
 
-    /// Allocates optional first-contact storage, released on stream after both passes.
-    /// The 64 MiB per-batch limit bounds scratch space. Require at least one recent hit per warp on average.
-    /// Four planes store normal components and overlap. A final int plane identifies a slave or pair row.
-    /// Skip a cold or sparse batch and fall back to the regular two passes under memory pressure.
-    inline auto allocateFirstContactBuffer(
-        std::size_t ownerCount,
-        std::size_t previousContactCount,
-        cudaStream_t stream)
+    /// A second mixed SDF hit pays off for dense mixtures with multiple targets.
+    inline int mixedHitSlots(std::size_t sphereCount, std::size_t levelSetCount, std::size_t historyCapacity)
     {
-        constexpr std::size_t k_bytesPerOwner = 4 * sizeof(Real) + sizeof(int);
-        constexpr std::size_t k_maximumScratchBytes = 64 * 1024 * 1024;
+        return levelSetCount > 1 && historyCapacity * 4 >= sphereCount ? 2 : 1;
+    }
+
+    /// Avoid storing a hit for every surface node when the contact history is sparse.
+    inline std::size_t levelSetHitBytes(std::size_t ownerCount, std::size_t historyCapacity, int slotsPerOwner)
+    {
         constexpr std::size_t k_maximumOwnersPerContact = 32;
-        void* allocation = nullptr;
-        if (ownerCount != 0 && ownerCount <= k_maximumScratchBytes / k_bytesPerOwner &&
-            ownerCount <= k_maximumOwnersPerContact * previousContactCount)
-        {
-            const auto status = cudaMallocAsync(&allocation, ownerCount * k_bytesPerOwner, stream);
-            if (status == cudaErrorMemoryAllocation)
-            {
-                const auto lastError = cudaGetLastError();
-                if (lastError != cudaErrorMemoryAllocation)
-                {
-                    throwOnCudaError(lastError);
-                }
-                allocation = nullptr;
-            }
-            else
-            {
-                throwOnCudaError(status);
-            }
-        }
-        const auto release = [stream](Real* pointer)
-        {
-            cudaFreeAsync(pointer, stream);
-        };
-        return std::unique_ptr<Real, decltype(release)>(static_cast<Real*>(allocation), release);
+        return ownerCount > k_maximumOwnersPerContact * historyCapacity
+            ? 0 : contactHitBytes(ownerCount, slotsPerOwner * k_levelSetHitBytes);
     }
 
-    /// Saves the exact first hit of an owner during the counting pass.
-    /// @param slaveParticleIndexOrNeighborRow Mixed contacts store a particle index, node contacts a pair row.
-    __device__ inline void saveFirstContact(
-        const Vec3& contactNormal,
-        Real* firstContactBuffer,
+    /// Borrows the shared normal, overlap and slave-index cache for this pass.
+    inline Real* levelSetContactHitCache(
+        DEMStepGraph& graph,
         std::size_t ownerCount,
-        std::size_t ownerIndex,
+        std::size_t historyCapacity,
+        int slotsPerOwner)
+    {
+        return static_cast<Real*>(graph.contactCache(levelSetHitBytes(ownerCount, historyCapacity, slotsPerOwner)));
+    }
+
+    /// Saves one exact SDF hit during the counting pass.
+    /// @param slaveParticleIndexOrNeighborRow Mixed contacts store a particle index, node contacts a pair row.
+    __device__ inline void saveLevelSetHit(
+        const Vec3& contactNormal,
+        Real* levelSetHitCache,
+        std::size_t cacheSize,
+        std::size_t cacheRow,
         Real overlap,
         int slaveParticleIndexOrNeighborRow)
     {
-        firstContactBuffer[ownerIndex] = contactNormal.x;
-        firstContactBuffer[ownerCount + ownerIndex] = contactNormal.y;
-        firstContactBuffer[2 * ownerCount + ownerIndex] = contactNormal.z;
-        firstContactBuffer[3 * ownerCount + ownerIndex] = overlap;
-        reinterpret_cast<int*>(firstContactBuffer + 4 * ownerCount)[ownerIndex] = slaveParticleIndexOrNeighborRow;
+        levelSetHitCache[cacheRow] = contactNormal.x;
+        levelSetHitCache[cacheSize + cacheRow] = contactNormal.y;
+        levelSetHitCache[2 * cacheSize + cacheRow] = contactNormal.z;
+        levelSetHitCache[3 * cacheSize + cacheRow] = overlap;
+        reinterpret_cast<int*>(levelSetHitCache + 4 * cacheSize)[cacheRow] = slaveParticleIndexOrNeighborRow;
     }
 
-    /// Loads the only hit of an owner during the fill pass and returns its slave index or pair row.
+    /// Loads one cached SDF hit during the fill pass and returns its slave index or pair row.
     /// @param[out] contactNormal Exact world normal computed during counting.
     /// @param[out] overlap Geometric overlap [m].
-    __device__ inline int loadFirstContact(
+    __device__ inline int loadLevelSetHit(
         Vec3& contactNormal,
         Real& overlap,
-        const Real* firstContactBuffer,
-        std::size_t ownerCount,
-        std::size_t ownerIndex)
+        const Real* levelSetHitCache,
+        std::size_t cacheSize,
+        std::size_t cacheRow)
     {
-        contactNormal = {firstContactBuffer[ownerIndex],
-                         firstContactBuffer[ownerCount + ownerIndex],
-                         firstContactBuffer[2 * ownerCount + ownerIndex]};
-        overlap = firstContactBuffer[3 * ownerCount + ownerIndex];
-        return reinterpret_cast<const int*>(firstContactBuffer + 4 * ownerCount)[ownerIndex];
+        contactNormal = {levelSetHitCache[cacheRow],
+                         levelSetHitCache[cacheSize + cacheRow],
+                         levelSetHitCache[2 * cacheSize + cacheRow]};
+        overlap = levelSetHitCache[3 * cacheSize + cacheRow];
+        return reinterpret_cast<const int*>(levelSetHitCache + 4 * cacheSize)[cacheRow];
     }
 
     /// Invalidates a sphere-based cache when the two largest eligible center motions consume the skin.
@@ -415,21 +411,45 @@ namespace fundem::gpuSearch
         Real particleVerletSkin,
         cudaStream_t stream);
 
-    // Each launcher lends its callback by reference for the host-side passes.
-    using SphereContactPass = std::function<void(
-        const NeighborRangeStorage::DeviceView&,
-        const SphereRelatedContactStorage::DeviceView&,
-        const ContactHistoryRangeStorage::ConstDeviceView&,
-        const SphereRelatedContactHistoryStorage::ConstDeviceView&,
-        bool writeContactRows)>;
-
-    /// Runs sphere contact counting, determines the active count, then enqueues a fill.
-    /// @param[in,out] interactions Device ranges and current contact table for the batch.
-    /// @param launchContactPass Callback that enqueues the chosen count or fill kernel.
-    /// @param stream Stream ordering count, scan, capacity growth and fill.
-    /// @return Active contact count on the host. The fill may still be running on stream.
-    int launchCountAndFillSphereContacts(
+    /// Replays a standalone sphere query, recapturing only after a table has grown.
+    /// @param[in,out] interactions Contact ranges and destination rows for the requested pair type.
+    /// @param[in,out] verletNeighbors Candidate rows, unused for direct spatial queries.
+    /// @param recordSearch Records the same count, scan and fill passes used by the solver.
+    /// @param contactTable Sphere or mixed contact table for the capacity check.
+    /// @param stream Orders graph execution and the final host count read.
+    /// @return Active contact count after the graph completes.
+    int launchStandaloneSphereSearch(
         SphereRelatedInteractionStorage& interactions,
-        const SphereContactPass& launchContactPass,
+        SphereRelatedVerletStorage& verletNeighbors,
+        const std::function<void(DEMStepGraph&, cudaStream_t)>& recordSearch,
+        SearchTable contactTable,
         cudaStream_t stream);
+
+    /// Records count, scan and fill in order. The last range end is the active device contact count.
+    /// @tparam t_launchContactPass Launches a sphere contact pass with the supplied device views.
+    template <class t_launchContactPass>
+    void launchCountAndFillSphereContacts(
+        DEMStepGraph& graph,
+        SphereRelatedInteractionStorage& interactions,
+        const t_launchContactPass& launchContactPass,
+        SearchTable table,
+        cudaStream_t stream)
+    {
+        auto& ranges = interactions.contactRanges();
+        const auto contactRanges = ranges.device();
+        if (contactRanges.size_ == 0)
+        {
+            return;
+        }
+        const auto historyRanges = interactions.contactHistoryRanges().readOnlyDevice();
+        const auto histories = interactions.contactHistories().readOnlyDevice();
+        // Empty output selects the count pass. A full table with zero capacity must grow before filling.
+        launchContactPass(contactRanges, SphereRelatedContactStorage::DeviceView{}, historyRanges, histories);
+        const auto contactCapacity = interactions.contacts().deviceRowCount();
+        graph.launchScan(ranges, table, contactCapacity, stream);
+        if (contactCapacity > 0)
+        {
+            launchContactPass(contactRanges, interactions.contacts().device(), historyRanges, histories);
+        }
+    }
 } // namespace fundem::gpuSearch

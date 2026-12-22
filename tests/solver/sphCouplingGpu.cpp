@@ -315,7 +315,7 @@ namespace
         /// Write the same prescribed pose directly to the device before SPH samples it.
         void applyPrescribedMotionGpu(const DEMParticleMotionDevice<SphereStorage>&,
                                       const DEMParticleMotionDevice<LevelSetParticleStorage>& walls,
-                                      std::size_t,
+                                      const std::size_t*,
                                       cudaStream_t stream) override
         {
             if (scene_ == Scene::PrescribedPlate)
@@ -345,7 +345,7 @@ namespace
                                    const SphereRelatedInteractionStorage&,
                                    const SphereRelatedInteractionStorage&,
                                    const LevelSetInteractionStorage&,
-                                   std::size_t,
+                                   const std::size_t*,
                                    cudaStream_t stream) override
         {
             ++gpuEvaluations_;

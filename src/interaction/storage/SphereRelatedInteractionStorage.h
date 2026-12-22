@@ -28,15 +28,16 @@ namespace fundem
         /// Throws std::invalid_argument if existing host and device range rows differ.
         void upload(cudaStream_t stream);
 
-        /// Downloads every interaction table to its host rows on the supplied stream.
+        /// Restores host tables on stream, copying only active contacts and histories.
         /// Each table must have an initialized device layout.
         void download(cudaStream_t stream);
 
-        /// Reads and saves the scanned contact total and grows the device contact rows if needed.
+        /// Explicitly synchronizes stream to read the scanned total and grow the contact table if needed.
         /// Reacquire the contact view before launching the fill kernel. Host contact rows grow on download.
         int downloadContactCount(cudaStream_t stream);
 
-        /// Enqueues the current contact history on stream. Order readers on the same stream or wait explicitly.
+        /// Copies the active contacts and range ends entirely on stream, reusing the history capacity.
+        /// The history range ends determine the valid prefix. Order all readers after this operation.
         void captureContactHistory(cudaStream_t stream);
 #endif
 
@@ -94,10 +95,6 @@ namespace fundem
 #endif
 
     private:
-#if FUNDEMGAMMA_HAS_CUDA
-        int contactCountDevice_{0}; ///< Active contact count of the current device ranges.
-#endif
-
         NeighborRangeStorage contactRanges_; ///< Current contact ranges indexed by master sphere.
         SphereRelatedContactStorage contacts_; ///< Current contacts grouped by master sphere.
         ContactHistoryRangeStorage contactHistoryRanges_; ///< Previous contact range ends indexed by master sphere.

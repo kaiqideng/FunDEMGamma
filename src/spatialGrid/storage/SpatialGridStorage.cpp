@@ -2,6 +2,7 @@
 #include "SpatialGridStorage.h"
 
 #include "geometry/storage/GeometryStorage.h"
+#include "math/Indexing.h"
 
 #include <algorithm>
 #include <array>
@@ -93,25 +94,21 @@ namespace fundem
                 spatialGridLevel.inverseCellSize_[axis] =
                     static_cast<Real>(spatialCellCountOnAxis) / expandedSpatialGridExtent[axis];
             }
+            const auto& cellCounts = spatialGridLevel.cellCountsPerAxis_;
+            const auto maximumSpatialCellHash =
+                spatialGridCellHash(cellCounts, cellCounts[0] - 1, cellCounts[1] - 1, cellCounts[2] - 1);
+            // Even a single-cell level sorts one bit so the output receives the original particle indices.
+            spatialGridLevel.cellHashBitCount_ = 1;
+            for (auto remainingHashBits = maximumSpatialCellHash >> 1; remainingHashBits > 0; remainingHashBits >>= 1)
+            {
+                ++spatialGridLevel.cellHashBitCount_;
+            }
             if (!isFinite(spatialGridLevel.inverseCellSize_))
             {
                 throw std::invalid_argument("Spatial-grid reciprocal cell dimensions must be finite.");
             }
         }
     } // namespace
-
-#if FUNDEMGAMMA_HAS_CUDA
-    void SpatialGridStorage::upload(cudaStream_t stream)
-    {
-        cells_.upload(stream);
-        sortedParticles_.upload(stream);
-        for (int spatialGridLevelIndex = 0; spatialGridLevelIndex < gridLevelCount_; ++spatialGridLevelIndex)
-        {
-            gridLevels_[spatialGridLevelIndex].cellRowEnd_ = cellRowEndHost(spatialGridLevelIndex);
-        }
-        particleIndicesInSpatialGridLevelOrder_.upload(stream);
-    }
-#endif
 
     const GridCellStorage& SpatialGridStorage::cells() const noexcept
     {
@@ -204,29 +201,15 @@ namespace fundem
 
     int SpatialGridStorage::cellRowEndHost(int spatialGridLevelIndex) const
     {
-        const auto& spatialGridLevel = this->gridLevel(spatialGridLevelIndex);
-        if (spatialGridLevel.sortedParticleRowBegin_ == spatialGridLevel.sortedParticleRowEnd_)
-        {
-            return spatialGridLevel.cellRowBegin_;
-        }
-        // The host occupied prefix remains available even after a GPU mapping update.
-        const auto* firstSpatialCell = &cells_.host(spatialGridLevel.cellRowBegin_);
-        const auto* reservedSpatialCellsEnd =
-            firstSpatialCell + (spatialGridLevel.sortedParticleRowEnd_ - spatialGridLevel.sortedParticleRowBegin_);
-        const auto* occupiedSpatialCellsEnd = std::partition_point(firstSpatialCell,
-                                                                   reservedSpatialCellsEnd,
-                                                                   [](const GridCell& spatialCell)
-                                                                   {
-                                                                       return spatialCell.cellHash() >= 0;
-                                                                   });
-        return spatialGridLevel.cellRowBegin_ + static_cast<int>(occupiedSpatialCellsEnd - firstSpatialCell);
+        return gridLevel(spatialGridLevelIndex).cellRowEnd_;
     }
 
 #if FUNDEMGAMMA_HAS_CUDA
     SpatialGridStorage::SpatialGridView SpatialGridStorage::readOnlyDevice() const
     {
-        SpatialGridView spatialGridView{cells_.readOnlyDevice(), sortedParticles_.readOnlyDevice(),
-                             minimumBoundary_, {}, gridLevelCount_};
+        SpatialGridView spatialGridView{
+            cells_.readOnlyDevice(), sortedParticles_.readOnlyDevice(), occupiedSpatialCellCounts_.device().data_,
+            minimumBoundary_, {}, gridLevelCount_};
         std::copy_n(gridLevels_, gridLevelCount_, spatialGridView.gridLevels_);
         return spatialGridView;
     }

@@ -1,5 +1,6 @@
 add_library(
     FunDEMGamma_gpu STATIC
+    DEMStepGraph.cu
     contactSearchKernel.cu
     contactSearchDevice.h
     sphereSphereContactSearchKernel.cu
@@ -18,6 +19,7 @@ target_sources(
         TYPE HEADERS
         BASE_DIRS "${FUNDEMGAMMA_SOURCE_DIR}"
         FILES
+            DEMStepGraph.h
             contactSearchKernel.h
             interactionForceAssemblyKernel.h
             motionIntegrationKernel.h

@@ -5,7 +5,7 @@ one 3D fluid body with CPU or single-GPU execution. Set shared gravity, add the 
 configuration and initial particles, and register each LevelSet wall owner
 before initialization.
 
-[Ubuntu and WSL build](DEMSPH-Ubuntu-WSL.md) · [macOS build](DEMSPH-macOS.md) ·
+[Native Windows build](DEMSPH-Windows.md) · [Ubuntu and WSL build](DEMSPH-Ubuntu-WSL.md) · [macOS build](DEMSPH-macOS.md) ·
 [SPHDEMSolver.h](../sph/solver/SPHDEMSolver.h)
 
 [Documentation index](README.md) ·
@@ -24,7 +24,7 @@ before initialization.
 | Setter or action | Use |
 | --- | --- |
 | `setExecutionCpu(int cpuThreadCount)` | Request the same positive host thread count for DEM and SPHinXsys. |
-| `setExecutionGpu(int gpuDeviceId)` | Run both the fluid and DEM on one NVIDIA GPU. Requires the [GPU build](DEMSPH-Ubuntu-WSL.md#enable-nvidia-gpu-execution). |
+| `setExecutionGpu(int gpuDeviceId)` | Run both the fluid and DEM on one NVIDIA GPU. Requires a GPU build on [Windows](DEMSPH-Windows.md) or [Ubuntu and WSL](DEMSPH-Ubuntu-WSL.md#enable-nvidia-gpu-execution). |
 | `setGravity(const Vec3& worldGravity)` | Set shared gravity [m/s²] before the fluid backend is initialized. |
 | `setFluidConfig(const FluidConfig& config)` | Supply the SPH domain, material defaults, reference advection speed, and kernel-gradient correction. The SPH domain is stored separately from the DEM search domain. |
 | `add(const FluidParticleInput& particle)` | Add one initial SPH particle. The returned `std::size_t` is its original particle ID. |
@@ -33,6 +33,9 @@ before initialization.
 | `bindLevelSetWall(std::size_t levelSetRow, bool prescribedMotion = false)` | Bind an existing DEM LevelSet row and return its wall-owner index. Finite-mass owners and walls with nonzero initial linear or angular velocity use moving-wall interactions. Pass `true` for an infinite-mass wall that starts moving later. |
 | `setWallLoadOutputEnabled(bool enabled)` | Enable the optional `diagnostics/wall_loads.csv`. It is off by default. |
 | `result() const` | Read the last accepted state and wall reactions. Particle fields are collected on demand. The borrowed result is valid until the next successful publication. |
+
+On both CPU and GPU, coupled `run()` calls virtual `step()` once per DEM
+step so the solver can exchange wall motion and fluid loads at each step.
 
 ### GPU model limits
 
@@ -50,7 +53,10 @@ For a prescribed wall that starts at rest, the explicit flag keeps its
 samples in the moving wall group. The CPU equivalent uses
 `applyPrescribedMotionCpu`. To apply an additional force or torque to a
 free body, use the external load callback for the chosen backend. The
-coupling adds its contribution after that callback.
+coupling adds its contribution after that callback. Both [GPU callbacks](Configuration.md#gpu-callbacks)
+receive a device pointer to the current DEM step. Read its value in a kernel
+on the supplied stream. SPH–DEM continues to advance through `step()` for
+each DEM step.
 
 Both backends support circular jets and free-surface tension, separately or
 together. A coupled checkpoint written on either backend can resume on

@@ -175,7 +175,6 @@ namespace fundem
             const FixedArray<bool, 3>& periodicAxes,
             Real timeStep)
         {
-            const bool usesPeriodicBoundaries = periodicAxes[0] || periodicAxes[1] || periodicAxes[2];
             const int contactCount = interactions.contactCount();
             auto& contacts = interactions.contacts();
             launchAssembleRows<false>([&](int contactIndex, const auto& accumulateLoads)
@@ -208,14 +207,8 @@ namespace fundem
                     contact.effectiveRadius(), contact.overlap(), contact.effectiveMass(),
                     contactMaterial.dissipationCoefficient());
 
-                Vec3 slaveImagePosition = slave.position();
-                if (usesPeriodicBoundaries)
-                {
-                    FixedArray<int, 3> slaveImageIndex;
-                    slaveImagePosition = computePeriodicSlavePosition(
-                        slaveImageIndex, master.position(), slave.position(),
-                        minimumBoundary, domainLength, periodicAxes);
-                }
+                const Vec3 slaveImagePosition = computePeriodicSlavePosition(
+                    master.position(), slave.position(), minimumBoundary, domainLength, periodicAxes);
                 const Vec3 relativeContactVelocity = computeRelativeContactVelocity(
                     contact.point(),
                     master.position(), master.velocity(), master.angularVelocity(),
@@ -456,7 +449,6 @@ namespace fundem
         const FixedArray<bool, 3>& periodicAxes,
         Real timeStep)
     {
-        const bool usesPeriodicBoundaries = periodicAxes[0] || periodicAxes[1] || periodicAxes[2];
         const int contactCount = interactions.contactCount();
         auto& contacts = interactions.contacts();
         launchAssembleRows<true>([&](int contactIndex, const auto& accumulateLoads)
@@ -478,13 +470,8 @@ namespace fundem
                 master.inverseMass(), slave.inverseMass(),
                 contactMaterial.isDashpotDampingEnabled(), contactMaterial.dissipationCoefficient());
 
-            Vec3 slaveImagePosition = slave.position();
-            if (usesPeriodicBoundaries)
-            {
-                FixedArray<int, 3> slaveImageIndex;
-                slaveImagePosition = computePeriodicSlavePosition(
-                    slaveImageIndex, master.position(), slave.position(), minimumBoundary, domainLength, periodicAxes);
-            }
+            const Vec3 slaveImagePosition = computePeriodicSlavePosition(
+                master.position(), slave.position(), minimumBoundary, domainLength, periodicAxes);
             const Vec3 relativeContactVelocity = computeRelativeContactVelocity(
                 contact.point(),
                 master.position(), master.velocity(), master.angularVelocity(),

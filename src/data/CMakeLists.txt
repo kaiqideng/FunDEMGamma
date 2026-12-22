@@ -23,6 +23,14 @@ if(FUNDEMGAMMA_ENABLE_CUDA)
     target_link_libraries(FunDEMGamma_data INTERFACE CUDA::cudart)
 endif()
 
+if(WIN32 AND NOT FUNDEMGAMMA_HDF5_LIBRARY AND NOT FUNDEMGAMMA_HDF5_INCLUDE_DIR)
+    # The Windows import target carries H5_BUILT_AS_DYNAMIC_LIB for HDF5 data symbols.
+    find_package(hdf5 CONFIG QUIET COMPONENTS C shared)
+    if(TARGET hdf5-shared)
+        set(FUNDEMGAMMA_HDF5_LIBRARY hdf5-shared)
+        get_target_property(FUNDEMGAMMA_HDF5_INCLUDE_DIR hdf5-shared INTERFACE_INCLUDE_DIRECTORIES)
+    endif()
+endif()
 find_path(FUNDEMGAMMA_HDF5_INCLUDE_DIR NAMES hdf5.h PATH_SUFFIXES hdf5/serial)
 find_library(FUNDEMGAMMA_HDF5_LIBRARY NAMES hdf5 hdf5_serial)
 

@@ -16,12 +16,11 @@ namespace fundem
             const SphereStorage& spheres,
             const SpatialGridStorage& sphereSpatialGrid,
             const Sphere& masterSphere,
-            const std::array<int, SpatialGridStorage::k_maximumGridLevelCount>& spatialCellRowEndsByGridLevel,
+            const Vec3& domainLength,
+            const FixedArray<bool, 3>& periodicAxes,
             const t_visitCandidate& visitCandidate,
             int masterParticleIndex,
-            Real masterSearchRadius,
-            const Vec3* domainLength,
-            const FixedArray<bool, 3>* periodicAxes)
+            Real masterSearchRadius)
         {
             if (masterSphere.inverseMass() == 0)
             {
@@ -30,7 +29,7 @@ namespace fundem
             const int firstSpatialGridLevelIndex =
                 findFirstSpatialGridLevelIndex(sphereSpatialGrid, masterSphere.radius());
             detail::visitContactCandidates(
-                sphereSpatialGrid, spheres, masterSphere.position(), spatialCellRowEndsByGridLevel,
+                sphereSpatialGrid, spheres, masterSphere.position(), domainLength, periodicAxes,
                 [&](int slaveParticleIndex, const Sphere& slaveSphere, const Vec3& slavePosition)
                 {
                     if (isContactPairOwner(
@@ -40,7 +39,7 @@ namespace fundem
                         visitCandidate(slaveParticleIndex, slaveSphere, slavePosition);
                     }
                 },
-                masterSearchRadius, firstSpatialGridLevelIndex, domainLength, periodicAxes);
+                masterSearchRadius, firstSpatialGridLevelIndex);
         }
 
         /// Evaluates one sphere pair at the supplied image and appends an active contact.
@@ -65,30 +64,6 @@ namespace fundem
                     masterParticleIndex, slaveParticleIndex, overlap, effectiveRadius,
                     computeEffectiveMass(masterSphere.inverseMass(), slaveSphere.inverseMass()));
             }
-        }
-
-        /// Searches the nearby cells for contacts owned by one master sphere.
-        /// @param[in,out] blockContacts Contact rows to which the master sphere results are appended.
-        void findSphereSphereContacts(
-            std::vector<SphereRelatedContact>& blockContacts,
-            const SphereRelatedInteractionStorage& interactions,
-            const SphereStorage& spheres,
-            const SpatialGridStorage& sphereSpatialGrid,
-            const std::array<int, SpatialGridStorage::k_maximumGridLevelCount>& spatialCellRowEndsByGridLevel,
-            int masterParticleIndex,
-            const Vec3* domainLength,
-            const FixedArray<bool, 3>* periodicAxes)
-        {
-            const auto& masterSphere = spheres.host(masterParticleIndex);
-            visitOwnedSphereCandidates(
-                spheres, sphereSpatialGrid, masterSphere, spatialCellRowEndsByGridLevel,
-                [&](int slaveParticleIndex, const Sphere& slaveSphere, const Vec3& slavePosition)
-                {
-                    appendDetectedSphereSphereContact(
-                        blockContacts, interactions, masterSphere, slaveSphere, slavePosition,
-                        masterParticleIndex, slaveParticleIndex);
-                },
-                masterParticleIndex, masterSphere.radius(), domainLength, periodicAxes);
         }
 
         /// Bounds pair approach by the two largest displacements of distinct spheres, including prescribed motion.
@@ -138,18 +113,17 @@ namespace fundem
             SphereRelatedVerletStorage& verletNeighbors,
             const SphereStorage& spheres,
             const SpatialGridStorage& sphereSpatialGrid,
-            const Vec3* domainLength,
-            const FixedArray<bool, 3>* periodicAxes,
+            const Vec3& domainLength,
+            const FixedArray<bool, 3>& periodicAxes,
             Real particleVerletSkin)
         {
-            const auto spatialCellRowEndsByGridLevel = cellRowEndsByGridLevelHost(sphereSpatialGrid);
             detail::launchBuildSphereVerletNeighbors(
                 verletNeighbors, spheres,
                 [&](auto& blockNeighbors, const Sphere& masterSphere, int masterParticleIndex)
                 {
                     const Real masterSearchRadius = masterSphere.radius() + particleVerletSkin;
                     visitOwnedSphereCandidates(
-                        spheres, sphereSpatialGrid, masterSphere, spatialCellRowEndsByGridLevel,
+                        spheres, sphereSpatialGrid, masterSphere, domainLength, periodicAxes,
                         [&](int slaveParticleIndex, const Sphere& slaveSphere, const Vec3& slavePosition)
                         {
                             // Distinct coincident spheres remain candidates until their centers separate.
@@ -160,7 +134,7 @@ namespace fundem
                                 blockNeighbors.push_back(slaveParticleIndex);
                             }
                         },
-                        masterParticleIndex, masterSearchRadius, domainLength, periodicAxes);
+                        masterParticleIndex, masterSearchRadius);
                 });
         }
     } // namespace
@@ -181,17 +155,20 @@ namespace fundem
         const Vec3& domainLength,
         const FixedArray<bool, 3>& periodicAxes)
     {
-        const bool usesPeriodicAxes = hasPeriodicAxes(periodicAxes);
-        const auto spatialCellRowEndsByGridLevel = cellRowEndsByGridLevelHost(sphereSpatialGrid);
         return detail::launchSearchSphereContacts(
             interactions,
             [&](std::vector<SphereRelatedContact>& blockContacts, int masterParticleIndex)
             {
-                findSphereSphereContacts(
-                    blockContacts, interactions,
-                    spheres, sphereSpatialGrid, spatialCellRowEndsByGridLevel,
-                    masterParticleIndex,
-                    usesPeriodicAxes ? &domainLength : nullptr, usesPeriodicAxes ? &periodicAxes : nullptr);
+                const auto& masterSphere = spheres.host(masterParticleIndex);
+                visitOwnedSphereCandidates(
+                    spheres, sphereSpatialGrid, masterSphere, domainLength, periodicAxes,
+                    [&](int slaveParticleIndex, const Sphere& slaveSphere, const Vec3& slavePosition)
+                    {
+                        appendDetectedSphereSphereContact(
+                            blockContacts, interactions, masterSphere, slaveSphere, slavePosition,
+                            masterParticleIndex, slaveParticleIndex);
+                    },
+                    masterParticleIndex, masterSphere.radius());
             },
             spheres.size());
     }
@@ -224,11 +201,8 @@ namespace fundem
         }
         if (!verletNeighbors.hasValidNeighbors())
         {
-            const bool usesPeriodicAxes = hasPeriodicAxes(periodicAxes);
             launchBuildSphereSphereVerletNeighbors(
-                verletNeighbors, spheres, sphereSpatialGrid,
-                usesPeriodicAxes ? &domainLength : nullptr,
-                usesPeriodicAxes ? &periodicAxes : nullptr, particleVerletSkin);
+                verletNeighbors, spheres, sphereSpatialGrid, domainLength, periodicAxes, particleVerletSkin);
         }
         return detail::launchDetectSphereVerletContacts(
             interactions, verletNeighbors, spheres, spheres,
@@ -256,14 +230,7 @@ namespace fundem
             launchCheckSphereSphereVerletNeighbors(verletNeighbors, spheres, particleVerletSkin);
             if (!verletNeighbors.hasValidNeighbors())
             {
-                if (hasPeriodicAxes(periodicAxes))
-                {
-                    launchUpdateParticleGridCellMapping(sphereSpatialGrid, spheres, domainLength, periodicAxes);
-                }
-                else
-                {
-                    launchUpdateParticleGridCellMapping(sphereSpatialGrid, spheres);
-                }
+                launchUpdateParticleGridCellMapping(sphereSpatialGrid, spheres, domainLength, periodicAxes);
             }
         }
         return launchSearchSphereSphereContacts(

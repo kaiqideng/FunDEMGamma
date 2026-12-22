@@ -6,6 +6,10 @@ add_library(
 )
 add_library(FunDEMGamma::spatialGrid ALIAS FunDEMGamma_spatialGrid)
 
+if(FUNDEMGAMMA_ENABLE_CUDA)
+    target_sources(FunDEMGamma_spatialGrid PRIVATE storage/SpatialGridStorage.cu)
+endif()
+
 target_sources(
     FunDEMGamma_spatialGrid
     PUBLIC

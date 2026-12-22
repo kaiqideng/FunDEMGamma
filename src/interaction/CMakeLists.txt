@@ -18,7 +18,11 @@ add_library(
 add_library(FunDEMGamma::interaction ALIAS FunDEMGamma_interaction)
 
 if(FUNDEMGAMMA_ENABLE_CUDA)
-    target_sources(FunDEMGamma_interaction PRIVATE types/NeighborRange.cu)
+    target_sources(
+        FunDEMGamma_interaction PRIVATE
+        storage/contactHistoryKernel.cu
+        types/NeighborRange.cu
+    )
 endif()
 
 target_sources(

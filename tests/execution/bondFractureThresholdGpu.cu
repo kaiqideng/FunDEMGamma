@@ -141,7 +141,7 @@ namespace
             throw std::runtime_error("Rotated bonds did not exercise both sides of the brittle threshold");
         }
 
-        launchAssembleInteractionForces(spheres, interactions, particleMaterials, contactMaterials, bondMaterials, 0, 0, stream);
+        launchAssembleInteractionForces(spheres, interactions, particleMaterials, contactMaterials, bondMaterials, 0, stream);
         interactions.bonds().download(stream);
         for (int row = 0; row < k_bondCount; ++row)
         {

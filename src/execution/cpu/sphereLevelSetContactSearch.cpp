@@ -46,37 +46,6 @@ namespace fundem
             }
         }
 
-        /// Samples candidate level-set fields near one sphere and appends its detected contacts.
-        /// @param[in,out] blockContacts Contact rows to which the master sphere results are appended.
-        void findSphereLevelSetContacts(
-            std::vector<SphereRelatedContact>& blockContacts,
-            const SphereRelatedInteractionStorage& interactions,
-            const SphereStorage& spheres,
-            const LevelSetParticleStorage& levelSetParticles,
-            const GeometryStorage& geometries,
-            const SpatialGridStorage& levelSetParticleSpatialGrid,
-            const std::array<int, SpatialGridStorage::k_maximumGridLevelCount>& spatialCellRowEndsByGridLevel,
-            int masterParticleIndex,
-            const Vec3* domainLength,
-            const FixedArray<bool, 3>* periodicAxes)
-        {
-            const auto& masterSphere = spheres.host(masterParticleIndex);
-            detail::visitContactCandidates(
-                levelSetParticleSpatialGrid, levelSetParticles, masterSphere.position(), spatialCellRowEndsByGridLevel,
-                [&](int slaveParticleIndex, const LevelSetParticle& slaveParticle, const Vec3& slavePosition)
-                {
-                    const Real slaveInverseMass = slaveParticle.inverseMass();
-                    if (masterSphere.inverseMass() == 0 && slaveInverseMass == 0)
-                    {
-                        return;
-                    }
-                    appendDetectedSphereLevelSetContact(
-                        blockContacts, interactions, geometries, masterSphere, slaveParticle,
-                        slavePosition, masterParticleIndex, slaveParticleIndex);
-                },
-                masterSphere.radius(), 0, domainLength, periodicAxes);
-        }
-
         /// Builds a pose-independent superset using the full search radius of every slave field.
         /// The buffered spheres remain conservative under arbitrary rotation of the slave.
         void launchBuildSphereLevelSetVerletNeighbors(
@@ -85,8 +54,8 @@ namespace fundem
             const LevelSetParticleStorage& levelSetParticles,
             const GeometryStorage& geometries,
             const SpatialGridStorage& levelSetParticleSpatialGrid,
-            const Vec3* domainLength,
-            const FixedArray<bool, 3>* periodicAxes,
+            const Vec3& domainLength,
+            const FixedArray<bool, 3>& periodicAxes,
             Real particleVerletSkin)
         {
             auto& levelSetReferencePositions = verletNeighbors.slaveReferencePositions();
@@ -100,7 +69,6 @@ namespace fundem
                     levelSetParticles.host(slaveParticleIndex).position();
             }
 
-            const auto spatialCellRowEndsByGridLevel = cellRowEndsByGridLevelHost(levelSetParticleSpatialGrid);
             detail::launchBuildSphereVerletNeighbors(
                 verletNeighbors, spheres,
                 [&](auto& blockNeighbors, const Sphere& masterSphere, int)
@@ -108,7 +76,7 @@ namespace fundem
                     const Real masterSearchRadius = masterSphere.radius() + particleVerletSkin;
                     detail::visitContactCandidates(
                         levelSetParticleSpatialGrid, levelSetParticles,
-                        masterSphere.position(), spatialCellRowEndsByGridLevel,
+                        masterSphere.position(), domainLength, periodicAxes,
                         [&](int slaveParticleIndex, const LevelSetParticle& slaveParticle, const Vec3& slavePosition)
                         {
                             if (masterSphere.inverseMass() == 0 && slaveParticle.inverseMass() == 0)
@@ -123,7 +91,7 @@ namespace fundem
                                 blockNeighbors.push_back(slaveParticleIndex);
                             }
                         },
-                        masterSearchRadius, 0, domainLength, periodicAxes);
+                        masterSearchRadius, 0);
                 });
         }
     } // namespace
@@ -148,19 +116,24 @@ namespace fundem
         const Vec3& domainLength,
         const FixedArray<bool, 3>& periodicAxes)
     {
-        const bool usesPeriodicAxes = hasPeriodicAxes(periodicAxes);
-        const auto spatialCellRowEndsByGridLevel = cellRowEndsByGridLevelHost(levelSetParticleSpatialGrid);
         return detail::launchSearchSphereContacts(
             interactions,
             [&](std::vector<SphereRelatedContact>& blockContacts, int masterParticleIndex)
             {
-                findSphereLevelSetContacts(
-                    blockContacts, interactions,
-                    spheres, levelSetParticles,
-                    geometries,
-                    levelSetParticleSpatialGrid, spatialCellRowEndsByGridLevel,
-                    masterParticleIndex,
-                    usesPeriodicAxes ? &domainLength : nullptr, usesPeriodicAxes ? &periodicAxes : nullptr);
+                const auto& masterSphere = spheres.host(masterParticleIndex);
+                detail::visitContactCandidates(
+                    levelSetParticleSpatialGrid, levelSetParticles, masterSphere.position(), domainLength, periodicAxes,
+                    [&](int slaveParticleIndex, const LevelSetParticle& slaveParticle, const Vec3& slavePosition)
+                    {
+                        if (masterSphere.inverseMass() == 0 && slaveParticle.inverseMass() == 0)
+                        {
+                            return;
+                        }
+                        appendDetectedSphereLevelSetContact(
+                            blockContacts, interactions, geometries, masterSphere, slaveParticle,
+                            slavePosition, masterParticleIndex, slaveParticleIndex);
+                    },
+                    masterSphere.radius(), 0);
             },
             spheres.size());
     }
@@ -238,11 +211,9 @@ namespace fundem
         }
         if (!verletNeighbors.hasValidNeighbors())
         {
-            const bool usesPeriodicAxes = hasPeriodicAxes(periodicAxes);
             launchBuildSphereLevelSetVerletNeighbors(
                 verletNeighbors, spheres, levelSetParticles, geometries, levelSetParticleSpatialGrid,
-                usesPeriodicAxes ? &domainLength : nullptr,
-                usesPeriodicAxes ? &periodicAxes : nullptr, particleVerletSkin);
+                domainLength, periodicAxes, particleVerletSkin);
         }
         return detail::launchDetectSphereVerletContacts(
             interactions, verletNeighbors, spheres, levelSetParticles, levelSetParticleSpatialGrid.minimumBoundary(),

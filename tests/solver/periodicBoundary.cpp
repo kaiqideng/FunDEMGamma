@@ -94,6 +94,7 @@ namespace
 
         using DEMSolver::setSphereLevelSetVerletSkin;
         using DEMSolver::setSphereSphereVerletSkin;
+        using DEMSolver::step;
         bool failNextInitialLoad_{false};
 
         /// Forces both shared-grid rebuild orders, including a stale device mapping during Hybrid search.
@@ -445,10 +446,16 @@ namespace
         void applyExternalLoadsGpu(
             const DEMParticleStatesDevice<SphereStorage>&, const DEMParticleStatesDevice<LevelSetParticleStorage>&,
             const SphereRelatedInteractionStorage& ss, const SphereRelatedInteractionStorage& sl,
-            const LevelSetInteractionStorage& ll, std::size_t step, cudaStream_t stream) override
+            const LevelSetInteractionStorage& ll, const std::size_t*, cudaStream_t stream) override
         {
-            recordContactCounts({countDevice(ss.contactRanges(), stream), countDevice(sl.contactRanges(), stream),
-                                       countDevice(ll.nodeContactRanges(), stream)}, step);
+            // The checkpoint-only run captures a graph. Host observations belong to the explicit steps.
+            cudaStreamCaptureStatus captureStatus;
+            throwOnCudaError(cudaStreamIsCapturing(stream, &captureStatus));
+            if (captureStatus == cudaStreamCaptureStatusNone)
+            {
+                recordContactCounts({countDevice(ss.contactRanges(), stream), countDevice(sl.contactRanges(), stream),
+                                     countDevice(ll.nodeContactRanges(), stream)}, stepIndex());
+            }
         }
 
         void applyExternalLoadsHybrid(
@@ -487,16 +494,21 @@ int main(int argc, char** argv)
         {
             const auto label = std::to_string(static_cast<int>(scene));
             PeriodicSolver ordinary(mode, scene, false, temporary.path_ / label / "ordinary");
-            ordinary.configure();
-            ordinary.run();
             PeriodicSolver periodic(mode, scene, true, temporary.path_ / label / "periodic");
-            periodic.configure();
-            periodic.run();
-            periodic.compareWith(ordinary);
             PeriodicSolver cached(mode, scene, true, temporary.path_ / label / "cached");
+            ordinary.configure();
+            periodic.configure();
             cached.configure();
             cached.enableNeighborCaches();
-            cached.run();
+            // Contact counts at both steps are observed on the host.
+            for (auto* solver : {&ordinary, &periodic, &cached})
+            {
+                solver->initialize();
+                solver->step();
+                solver->step();
+                solver->finalize();
+            }
+            periodic.compareWith(ordinary);
             cached.compareWith(ordinary);
             if (scene == Scene::UnequalSpheres)
             {
@@ -530,10 +542,18 @@ int main(int argc, char** argv)
                     failedAsRequested = std::string_view(error.what()) == "Injected initial load failure.";
                 }
                 require(failedAsRequested, "The initial callback exception was lost.");
-                retry.run();
+                retry.initialize();
+                retry.step();
+                retry.step();
+                retry.finalize();
                 retry.compareWith(ordinary);
 
-                const auto checkpoint = temporary.path_ / label / "periodic" / "restart.fstart";
+                // Only run() publishes the final checkpoint.
+                const auto archiveDirectory = temporary.path_ / label / "checkpoint";
+                PeriodicSolver archiveSource(mode, scene, true, archiveDirectory);
+                archiveSource.configure();
+                archiveSource.run();
+                const auto checkpoint = archiveDirectory / "restart.fstart";
                 if (fs::is_regular_file(checkpoint))
                 {
                     PeriodicSolver restored(mode, scene, true, temporary.path_ / label / "restored");
