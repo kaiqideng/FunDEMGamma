@@ -23,27 +23,39 @@
 
 namespace fundem
 {
-    namespace
-    {
-        /// Interpolates unit orientations along the shorter quaternion arc.
-        Quaternion interpolateWallOrientation(const Quaternion& first, const Quaternion& second, Real fraction) noexcept
-        {
-            if (first == second)
-            {
-                return first;
-            }
-            const Quaternion alignedSecond = dot(first, second) < 0 ? -second : second;
-            const Quaternion interpolated = (1 - fraction) * first + fraction * alignedSecond;
-            // Unit endpoints in the same hemisphere have a nonzero convex combination.
-            return interpolated / std::sqrt(normSquared(interpolated));
-        }
-    } // namespace
-
     void SPHDEMSolver::initialize()
     {
         requireHealthyCoupling();
         if (state() == DEMSolverState::Configurating)
         {
+#if FUNDEMGAMMA_SPH_HAS_GPU
+            // A failed DEM initialization can unlock execution after a native SPH restore succeeded.
+            if (backend_.isInitialized() && backend_.isGpu() != (executionMode() == DEMExecutionMode::Gpu))
+            {
+                throw std::logic_error("Cannot switch CPU/GPU execution after SPH initialization.");
+            }
+#endif
+            if (executionMode() == DEMExecutionMode::Gpu)
+            {
+#if FUNDEMGAMMA_SPH_HAS_GPU
+                SPHBackend::validateGpuDevice();
+#else
+                throw std::logic_error("SPH GPU execution requires a build with FUNDEMGAMMA_ENABLE_SPH_GPU=ON.");
+#endif
+            }
+            else if (executionMode() != DEMExecutionMode::Cpu)
+            {
+                throw std::logic_error("SPH coupling does not support Hybrid execution.");
+            }
+            else if (!backend_.isInitialized() && cpuThreadCount_ == 0)
+            {
+                // Establish the default DEM thread count before the first initialization locks execution.
+#ifdef _OPENMP
+                DEMSolver::setExecutionCpu(omp_get_max_threads());
+#else
+                DEMSolver::setExecutionCpu(1);
+#endif
+            }
             if (stagedFastStart_)
             {
                 restoreCoupling();
@@ -53,16 +65,6 @@ namespace fundem
                 throw std::invalid_argument("Configure the fluid and add particles or a jet before initializing SPH coupling.");
             }
             validateWallBindings();
-        }
-        if (state() == DEMSolverState::Configurating && !cpuExecutionSelected_)
-        {
-            // Establish CPU execution before native initialization locks the execution settings.
-#ifdef _OPENMP
-            DEMSolver::setExecutionCpu(omp_get_max_threads());
-#else
-            DEMSolver::setExecutionCpu(1);
-#endif
-            cpuExecutionSelected_ = true;
         }
         DEMSolver::initialize();
         if (runActive_ && stepIndex() == 0 && backend_.isInitialized())
@@ -101,7 +103,6 @@ namespace fundem
     {
         DEMSolver::setExecutionCpu(cpuThreadCount);
         cpuThreadCount_ = cpuThreadCount;
-        cpuExecutionSelected_ = true;
     }
 
     void SPHDEMSolver::setFluidConfig(const FluidConfig& config)
@@ -272,6 +273,13 @@ namespace fundem
         backend_.captureFastStart(data.backend_);
         data.wallBindings_ = wallBindings_;
         data.previousWallMotions_ = previousWallMotions_;
+#if FUNDEMGAMMA_SPH_HAS_GPU
+        if (backend_.isGpu())
+        {
+            // A checkpoint between exchanges must retain the last accepted endpoint.
+            backend_.downloadWallMotions(data.previousWallMotions_);
+        }
+#endif
         data.previousDEMTime_ = previousDEMTime_.value();
         data.wallSpacing_ = wallSpacing_;
         data.wallLatticeOrigin_ = wallLatticeOrigin_;
@@ -287,9 +295,18 @@ namespace fundem
     void SPHDEMSolver::restoreCoupling()
     {
         auto& data = *stagedFastStart_;
-        const int threadCount = cpuThreadCount_ == 0 ? data.cpuThreadCount_ : cpuThreadCount_;
-        backend_.restoreFastStart(data.backend_, threadCount);
-        cpuThreadCount_ = threadCount;
+#if FUNDEMGAMMA_SPH_HAS_GPU
+        if (executionMode() == DEMExecutionMode::Gpu)
+        {
+            backend_.restoreFastStartGpu(data);
+        }
+        else
+#endif
+        {
+            const int threadCount = cpuThreadCount_ == 0 ? data.cpuThreadCount_ : cpuThreadCount_;
+            backend_.restoreFastStart(data.backend_, threadCount);
+            cpuThreadCount_ = threadCount;
+        }
         fluidConfig_ = data.backend_.config_;
         wallBindings_.swap(data.wallBindings_);
         previousWallMotions_.swap(data.previousWallMotions_);
@@ -356,25 +373,17 @@ namespace fundem
         }
     }
 
-    void SPHDEMSolver::advanceCoupling(const DEMParticleStatesHost<LevelSetParticle>& states, Real DEMTime)
+    Real SPHDEMSolver::couplingIntervalDuration(Real DEMTime)
     {
-        const Real duration = DEMTime - previousDEMTime_.value_or(DEMTime);
+        const Real duration = DEMTime - previousDEMTime_.value();
         if (!isFinite(duration) || duration < 0)
         {
             throw std::logic_error("SPH coupling requires a finite nondecreasing DEM clock.");
         }
-        if (!backend_.isInitialized())
-        {
-            captureWallInterval(states, 0);
-            initializeCoupling(DEMTime);
-            previousWallMotions_.swap(currentWallMotions_);
-            previousDEMTime_ = DEMTime;
-            return;
-        }
         if (duration == 0)
         {
             // Reinitializing at the same endpoint must preserve the open wall interval.
-            return;
+            return 0;
         }
         previousDEMTime_ = DEMTime;
 
@@ -392,15 +401,7 @@ namespace fundem
         const Real exchangeInterval = backend_.preparedAcousticTimeStep()
                                           ? acousticLimit_
                                           : std::max(Real{1}, wholeSteps) * timeStep();
-        if (elapsed + roundoff < exchangeInterval)
-        {
-            return;
-        }
-
-        captureWallInterval(states, elapsed);
-        advanceFluidTo(DEMTime, elapsed);
-        previousWallMotions_.swap(currentWallMotions_);
-        acousticLimit_ = 0;
+        return elapsed + roundoff < exchangeInterval ? 0 : elapsed;
     }
 
     void SPHDEMSolver::initializeCoupling(Real timeOrigin)
@@ -429,14 +430,20 @@ namespace fundem
                 binding.geometryIndex_, *wallSpacing_, owner, movingWalls[owner],
                 normalShapes[owner] ? &*normalShapes[owner] : nullptr, &sphinxsysLatticeOrigin);
         }
-        backend_.initialize(*fluidConfig_,
-                            fluidInputs_,
-                            samples,
-                            currentWallMotions_,
-                            gravity(),
-                            timeOrigin,
-                            cpuThreadCount_,
-                            jets_);
+#if FUNDEMGAMMA_SPH_HAS_GPU
+        if (executionMode() == DEMExecutionMode::Gpu)
+        {
+            backend_.initializeGpu(*fluidConfig_, fluidInputs_, samples, currentWallMotions_, gravity(),
+                                   wallBindings_, jets_, timeOrigin);
+        }
+        else
+#endif
+        {
+            backend_.initialize(*fluidConfig_, fluidInputs_, samples, currentWallMotions_, gravity(),
+                                timeOrigin, cpuThreadCount_, jets_);
+        }
+        previousWallMotions_.swap(currentWallMotions_);
+        previousDEMTime_ = timeOrigin;
         std::vector<FluidParticleInput>{}.swap(fluidInputs_);
         std::vector<FluidJet>{}.swap(jets_);
     }
@@ -449,7 +456,6 @@ namespace fundem
             const auto& previousLoad = backend_.wallLoads().front();
             previousDuration = previousLoad.sampleTime_ - previousLoad.wallMotionTime_;
         }
-        const Real midpointSpacing = 0.5 * (previousDuration + duration);
         currentWallMotions_.resize(wallBindings_.size());
         for (std::size_t owner = 0; owner < wallBindings_.size(); ++owner)
         {
@@ -458,23 +464,7 @@ namespace fundem
             WallMotion motion{row.position_, row.orientation_, row.velocity_, row.angularVelocity_};
             if (duration > 0 && binding.moving_)
             {
-                // DEM velocities at the force callback are staggered. Use the full pose increment instead.
-                const auto& previous = previousWallMotions_[owner];
-                motion.linearVelocity_ = (motion.position_ - previous.position_) / duration;
-                Quaternion rotation = motion.orientation_ * conjugate(previous.orientation_);
-                if (rotation.w < 0)
-                {
-                    rotation = -rotation;
-                }
-                const Vec3 axis{rotation.x, rotation.y, rotation.z};
-                const Real sine = norm(axis);
-                motion.angularVelocity_ = sine > 0
-                                             ? axis * (2 * std::atan2(sine, rotation.w) / (sine * duration))
-                                             : Vec3{};
-
-                // The initial velocity is instantaneous. Later averages are separated by two half intervals.
-                motion.linearAcceleration_ = (motion.linearVelocity_ - previous.linearVelocity_) / midpointSpacing;
-                motion.angularAcceleration_ = (motion.angularVelocity_ - previous.angularVelocity_) / midpointSpacing;
+                computeWallIntervalMotion(motion, previousWallMotions_[owner], duration, previousDuration);
             }
             currentWallMotions_[owner] = motion;
         }
@@ -487,11 +477,7 @@ namespace fundem
         {
             if (wallBindings_[owner].moving_)
             {
-                const auto& first = previousWallMotions_[owner];
-                const auto& last = currentWallMotions_[owner];
-                sampled[owner].position_ = lerp(first.position_, last.position_, fraction);
-                sampled[owner].orientation_ =
-                    interpolateWallOrientation(first.orientation_, last.orientation_, fraction);
+                interpolateWallPose(sampled[owner], previousWallMotions_[owner], fraction);
             }
         }
         return sampled;
@@ -501,46 +487,58 @@ namespace fundem
     {
         const Real startTime = backend_.acceptedTime();
         Real substepStart = startTime;
-        Real acousticLimit = acousticLimit_;
+        Real acousticLimit = std::exchange(acousticLimit_, Real{0});
+        const bool gpu = executionMode() == DEMExecutionMode::Gpu;
         std::vector<WallLoad> averageLoads;
         while (substepStart < DEMTime)
         {
             // The coupling window has positive duration and ends at this DEM endpoint.
-            const auto motions = sampleWallMotion((substepStart - startTime) / duration);
-            const Real substepEnd = backend_.advanceCouplingStep(motions, DEMTime, acousticLimit, timeStep());
+            // Device wall histories and substep impulses stay in the GPU backend.
+            std::vector<WallMotion> sampled;
+            if (!gpu)
+            {
+                sampled = sampleWallMotion((substepStart - startTime) / duration);
+            }
+            const Real substepEnd = backend_.advanceCouplingStep(
+                gpu ? previousWallMotions_ : sampled, DEMTime, acousticLimit, timeStep(), startTime);
             if (substepStart == startTime && substepEnd == DEMTime)
             {
                 return;
             }
 
-            const auto& loads = backend_.wallLoads();
-            if (substepStart == startTime)
+            if (!gpu)
             {
-                averageLoads.resize(loads.size());
+                const auto& loads = backend_.wallLoads();
+                if (substepStart == startTime)
+                {
+                    averageLoads.resize(loads.size());
+                    for (std::size_t owner = 0; owner < loads.size(); ++owner)
+                    {
+                        averageLoads[owner].torqueCenter_ = loads[owner].torqueCenter_;
+                        averageLoads[owner].wallMotionTime_ = startTime;
+                        averageLoads[owner].sampleTime_ = DEMTime;
+                    }
+                }
+                // Sum each impulse about one reference point before applying it at the DEM center.
+                const Real weight = (substepEnd - substepStart) / duration;
                 for (std::size_t owner = 0; owner < loads.size(); ++owner)
                 {
-                    averageLoads[owner].torqueCenter_ = loads[owner].torqueCenter_;
-                    averageLoads[owner].wallMotionTime_ = startTime;
-                    averageLoads[owner].sampleTime_ = DEMTime;
+                    const auto& load = loads[owner];
+                    auto& average = averageLoads[owner];
+                    average.force_ += weight * load.force_;
+                    average.torque_ +=
+                        weight * (load.torque_ + cross(load.torqueCenter_ - average.torqueCenter_, load.force_));
                 }
             }
-            // Sum each impulse about one reference point before applying it at the DEM center.
-            const Real weight = (substepEnd - substepStart) / duration;
-            for (std::size_t owner = 0; owner < loads.size(); ++owner)
-            {
-                const auto& load = loads[owner];
-                auto& average = averageLoads[owner];
-                average.force_ += weight * load.force_;
-                average.torque_ +=
-                    weight * (load.torque_ + cross(load.torqueCenter_ - average.torqueCenter_, load.force_));
-            }
             substepStart = substepEnd;
-            if (substepStart < DEMTime)
-            {
-                acousticLimit = backend_.acousticTimeStep();
-            }
+            // Recompute the next GPU limit in prepareStep, after any new-window forces.
+            // That pass also clips the acoustic step to the capillary and injection deadlines.
+            acousticLimit = !gpu && substepStart < DEMTime ? backend_.acousticTimeStep() : 0;
         }
-        backend_.publishCouplingLoads(averageLoads);
+        if (!gpu)
+        {
+            backend_.publishCouplingLoads(averageLoads);
+        }
     }
 
     void SPHDEMSolver::requireHealthyCoupling() const

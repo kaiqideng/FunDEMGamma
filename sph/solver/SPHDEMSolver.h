@@ -12,7 +12,7 @@
 
 namespace fundem
 {
-    /// Couples native LevelSet walls to a single SPHinXsys fluid body on the CPU.
+    /// Couples native LevelSet walls to a single SPHinXsys fluid body.
     class SPHDEMSolver : public DEMSolver
     {
     public:
@@ -27,9 +27,16 @@ namespace fundem
 
     protected:
         using DEMSolver::add;
+        using DEMSolver::setExecutionGpu;
 
         /// Uses the same requested host thread count for DEM and SPHinXsys.
         void setExecutionCpu(int cpuThreadCount);
+
+        /// Read the latest owner reactions without downloading the fluid particle columns.
+        const std::vector<WallLoad>& wallLoads() const
+        {
+            return backend_.wallLoads();
+        }
 
         /// Configures the fluid domain, default material and reference speed before the first solve.
         void setFluidConfig(const FluidConfig& config);
@@ -59,7 +66,6 @@ namespace fundem
         void step() override;
 
     private:
-        using DEMSolver::setExecutionGpu;
         using DEMSolver::setExecutionHybrid;
 
         /// Identifies the SPH extension in a fast-start archive.
@@ -83,11 +89,19 @@ namespace fundem
             const DEMParticleStatesHost<Sphere>&,
             const DEMParticleStatesHost<LevelSetParticle>& states) final;
 
-        /// Advances the SPH clock from the current host DEM states.
-        /// @param states Native host particle kinematics ordered by DEM row.
-        /// @param DEMTime Current DEM evaluation time [s].
-        void advanceCoupling(const DEMParticleStatesHost<LevelSetParticle>& states, Real DEMTime);
+#if FUNDEMGAMMA_SPH_HAS_GPU
+        /// Advances the fluid and adds the latest reactions to the device loads on the DEM stream.
+        void applyCouplingGpu(
+            const DEMParticleStatesDevice<SphereStorage>&,
+            const DEMParticleStatesDevice<LevelSetParticleStorage>& states,
+            cudaStream_t stream) final;
+#endif
+
+        /// Starts the fluid clock from the first captured wall poses without advancing it.
         void initializeCoupling(Real timeOrigin);
+
+        /// Returns the elapsed exchange interval [s], or zero while waiting for a complete DEM step.
+        Real couplingIntervalDuration(Real DEMTime);
 
         /// Computes mean wall velocities and accelerations over the whole coupling window.
         /// @param states Native host particle kinematics ordered by DEM row.
@@ -122,7 +136,6 @@ namespace fundem
         SPHBackend backend_;
         std::optional<SPHFastStartData> stagedFastStart_; ///< Validated rows awaiting native initialization.
         int cpuThreadCount_{}; ///< Zero selects the native host concurrency.
-        bool cpuExecutionSelected_{false};
         bool couplingFailed_{false}; ///< A failed integration may have left DEM or SPH partially advanced.
         bool runActive_{false}; ///< Enables scheduling when the native run loop is active.
         bool wallLoadOutputEnabled_{false}; ///< Records sampled reaction loads by DEM step.

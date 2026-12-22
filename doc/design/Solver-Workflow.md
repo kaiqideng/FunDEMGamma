@@ -164,6 +164,126 @@ The default time step is `1.e-6` s. `setTimeStep()` accepts positive, finite val
 
 After each complete step, `run()` writes an animation frame when the global step index is a multiple of the positive animation interval. `addSteps(stepCount)` sets the stopping step to the current step index plus `stepCount`. Once that step is reached, `run()` calls `finalize()` and publishes a fast-start archive in HDF5 builds. If a scheduled frame fails, the solver preserves the completed step and time, calls `finalize()` and propagates the error. A subsequent run advances to the next step and follows the same animation interval.
 
+## SPH execution and two-way wall coupling
+
+The optional SPH GPU build uses one FP64 SPHinXsys archive for both execution
+modes. The host selects the native CPU or SYCL policy when constructing
+the operators. Both paths use the same DEM clock, acoustic limits, advection
+windows, density regularization and kernel correction.
+
+Before preparing output, the solver checks that SYCL and CUDA use the same
+device and context. At step zero, sampling uses the bound rows after any
+prescribed motion. Fixed and moving walls have separate SPHinXsys tables.
+Each binding maps a distinct DEM row to a range in its own wall table,
+even when several rows use the same geometry.
+
+The GPU uses the native SPHinXsys per-particle CFL kernels and their final
+time-step formulas. Up to 2,048 active rows, one work group strides over
+the fluid and writes its maxima directly to pinned host memory. Larger
+populations reuse device scratch space for a two-pass reduction. At the start of an
+advection window, viscosity and surface tension update force without changing
+velocity. A single traversal then evaluates both the acoustic and advection
+limits. Within a window only the acoustic limit is needed. The reduction
+covers the active fluid rows, excluding any unreleased capacity.
+
+The first fluid query after a cold start or restore waits for the DEM stream
+before reading the managed particle count. When another step is scheduled,
+the solver caches the next acoustic limit at the end of the exchange, before
+resuming CUDA work. Steps holding a reaction can reuse that limit. A new
+window still evaluates the acoustic limit again after updating forces.
+For later acoustic substeps within the same exchange, the GPU computes the
+limit during substep preparation, once the new window's forces are ready.
+
+The GPU schedules native CK operations with SYCL event dependencies. The
+first pass publishes every particle's pressure. Each row then accumulates
+inner, fixed-wall and moving-wall momentum in that order and updates its
+velocity. Inlet conditions use the current sorted rows of unreleased particles
+before any neighbor reads velocity. Density-rate evaluation and wall
+pressure reactions can run independently. Both must finish before the
+density update because each wall reads the pre-update fluid density.
+Wall samples with no fluid neighbors still clear the previous pressure
+load. The solver waits for the final event before accumulating impulses,
+committing positions, injecting a layer or sorting particles.
+
+Wall sample counts are constant from binding until teardown. The GPU path
+uses those counts without reading managed memory during a submission.
+The active fluid count is read before each chain. Native relation updates
+invalidate the affected interaction kernels when neighbor buffers grow.
+
+For fluid pairs, the first momentum evaluation of a window stores the
+native kernel derivative in neighbor-list order. The SPHinXsys Riemann
+solver, gradient correction and neighbor accumulation order are unchanged.
+The density pass and subsequent momentum passes reuse the derivative while
+positions remain fixed. Each pass still reads current volumes, pressures or
+velocities. The cache is rebuilt after position commits, sorting, injection
+and checkpoint restoration, including restoration inside an open window.
+Wall derivatives are evaluated by the native contact operators.
+
+The transient cache uses one double per reserved directed fluid neighbor.
+When that capacity grows, the previous allocation is released first. If the
+new buffer would exceed one quarter of currently free GPU memory or cannot
+be allocated, both acoustic halves evaluate derivatives directly. The next
+capacity increase triggers another allocation decision. Checkpoints contain
+no derived cache data.
+
+At an exchange, the solver waits for the DEM stream before SYCL borrows
+the CUDA position and orientation columns. Each moving owner derives its
+average linear and angular velocities from the two endpoint poses. The
+angular increment follows the shorter quaternion arc. A reduction returns
+the maximum translational speed plus the rotational speed at the outermost
+sample. One work group traverses the owners in strides and writes this bound
+to pinned host memory. The solver uses it to limit the displacement during
+an advection window.
+
+At each acoustic start, the solver interpolates the pose and updates sample
+velocities and accelerations, including the centripetal term. Positions and
+normals stay aligned with their neighbor lists throughout an advection
+window. The next window refreshes the fluid and moving wall cell lists and
+both directions of each fluid–wall relation. The fixed cell list is reused.
+
+At binding time, each owner's contiguous sample range is split into chunks
+of up to 1,024 samples in the fixed or moving wall table. A SYCL work group
+reduces pressure and viscous forces and their torques about the interpolated
+center within each chunk. One work item per owner combines the partial
+loads in chunk order and shifts the torque to the first center of the
+interval before weighting each substep by its duration. The scratch space
+is reused across acoustic steps and rebuilt when restoring a checkpoint.
+The accepted motion and averaged reaction replace the previous values together
+at the exchange endpoint. A CUDA kernel adds the reaction to existing DEM
+loads and shifts the torque to the current center on every step, including
+steps that reuse a held reaction.
+
+The coupling loop keeps the wall history and sample fields on the GPU.
+Wall diagnostics download only owner loads. A result request, a scheduled
+frame or a checkpoint collects fluid fields in original particle order.
+A checkpoint between exchanges retains the last accepted wall motion
+alongside the current DEM poses.
+
+Jet layer times use the continuous native clock. An event ends the current
+advection window, activates rows from the preallocated particle buffer and
+refreshes neighbors at the next window. While a jet is active, the native
+CK emitter sets the velocity of the unreleased rows between acoustic halves.
+The inverse ID map is rebuilt on the active backend after sorting or restore.
+
+A positive surface tension enables the single-phase continuum surface force
+once per advection window. The GPU labels connected surfaces in device
+memory, counts their particles, and packs each isolated interface into a
+contiguous range using a prefix sum. A work group reduces the force and
+area-weighted normal matrix for each range and applies its correction in
+parallel. Explicit SYCL event dependencies order the curvature and smoothing
+passes and the surface labeling stages, even on an out-of-order queue.
+The scratch arrays never enter the checkpoint.
+Regions touching a wall or an inlet can exchange momentum with that boundary.
+Zero surface tension skips the operator, scratch arrays and capillary time limit.
+
+Both backends use the same archive. A GPU restore delegates the saved
+columns and ordered neighbor lists to the device before advancing. It
+preserves the active inlet layers, previous force contributions, last
+accepted wall motion and reaction, and remaining advection time.
+
+See the [SPH configuration reference](../SPHDEM-Configuration.md#gpu-model-limits)
+for supported models and continuation rules.
+
 ## Animation file output
 
 `data/AnimationOutput.h` provides host-side `writeGeometryLibrary()` and `writeAnimationFrame()`. Link `FunDEMGamma::output` when HDF5 development headers and libraries are available. In HDF5 builds, `DEMSolver::initialize()` writes `animation/geometry.vtkhdf` once per initialization from the current geometry table. All frames share the library. Further runs on the same solver retain earlier frames. A solver created from a checkpoint starts a new recording at step zero. Each geometry block keeps its original row ID, local node coordinates, and local triangle connectivity. The solver writes `animation/frame_step_<step>.vtkhdf` with a zero-padded global step number. It reads the available host rows and downloads the GPU-backed particle and interaction tables when writing during a solve. Hybrid uses the host level-set particles and level-set–level-set interactions.

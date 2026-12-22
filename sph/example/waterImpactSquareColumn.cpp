@@ -54,8 +54,9 @@ namespace
     class WaterImpactSquareColumn final : public SPHDEMSolver
     {
     public:
-        /// Selects the run length, CPU concurrency and fluid kernel correction.
-        WaterImpactSquareColumn(std::size_t stepCount, int cpuThreadCount, KernelCorrection kernelCorrection)
+        /// Selects the run length, CPU concurrency or GPU execution, and kernel correction.
+        WaterImpactSquareColumn(std::size_t stepCount, std::optional<int> cpuThreadCount,
+                                KernelCorrection kernelCorrection)
             : stepCount_(stepCount), cpuThreadCount_(cpuThreadCount), kernelCorrection_(kernelCorrection)
         {
         }
@@ -66,7 +67,14 @@ namespace
             const Vec3 domainPadding{k_sdfGridPadding * k_spacing};
             const Vec3 domainMinimum = -domainPadding;
             const Vec3 domainMaximum = k_tankDimensions + domainPadding;
-            setExecutionCpu(cpuThreadCount_);
+            if (cpuThreadCount_)
+            {
+                setExecutionCpu(*cpuThreadCount_);
+            }
+            else
+            {
+                setExecutionGpu(0);
+            }
             setDomain(domainMinimum, domainMaximum);
             setGravity({0, 0, -9.81});
             setTimeStep(k_timeStep);
@@ -131,7 +139,7 @@ namespace
         }
 
         std::size_t stepCount_; ///< Requested number of DEM steps.
-        int cpuThreadCount_;    ///< Number of CPU worker threads.
+        std::optional<int> cpuThreadCount_; ///< Host worker count. An empty value selects GPU 0.
         KernelCorrection kernelCorrection_; ///< Selected SPH kernel correction.
     };
 
@@ -168,19 +176,30 @@ namespace
     }
 } // namespace
 
-/// Runs the square-column case with optional step, CPU thread count and kernel correction overrides.
+/// Runs the square-column case with optional step count, execution selection and kernel correction.
 int main(int argc, char* argv[])
 {
     if (argc > 4)
     {
-        std::cerr << "Usage: sphWaterImpactSquareColumn [steps] [cpuThreads] [none|linear]\n";
+        std::cerr << "Usage: sphWaterImpactSquareColumn [steps] [cpuThreads|gpu] [none|linear]\n";
         return 1;
     }
 
     try
     {
         const auto steps = argc >= 2 ? parsePositiveInteger<std::size_t>(argv[1]) : k_totalSteps;
-        const auto threads = argc >= 3 ? parsePositiveInteger<int>(argv[2]) : k_defaultCpuThreadCount;
+        std::optional<int> threads = k_defaultCpuThreadCount;
+        if (argc >= 3)
+        {
+            if (std::string_view(argv[2]) == "gpu")
+            {
+                threads.reset();
+            }
+            else
+            {
+                threads = parsePositiveInteger<int>(argv[2]);
+            }
+        }
         const auto correction = argc == 4 ? parseKernelCorrection(argv[3]) : KernelCorrection::None;
         WaterImpactSquareColumn solver(steps, threads, correction);
         solver.configure();

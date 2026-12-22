@@ -574,21 +574,4 @@ namespace fundem
             destination = std::copy(sampled.begin(), sampled.end(), destination);
         }
     }
-
-    void transformWallSample(
-        Vec3& position,
-        Vec3& normal,
-        Vec3& velocity,
-        Vec3& acceleration,
-        const WallSample& sample,
-        const WallMotion& motion) noexcept
-    {
-        const Vec3 offset = rotateUnit(motion.orientation_, sample.localPosition_);
-        const Vec3 rotationalVelocity = cross(motion.angularVelocity_, offset);
-        position = motion.position_ + offset;
-        normal = rotateUnit(motion.orientation_, sample.localNormal_);
-        velocity = motion.linearVelocity_ + rotationalVelocity;
-        acceleration = motion.linearAcceleration_ + cross(motion.angularAcceleration_, offset) +
-                       cross(motion.angularVelocity_, rotationalVelocity);
-    }
 } // namespace fundem

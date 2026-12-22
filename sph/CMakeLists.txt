@@ -1,7 +1,29 @@
+cmake_minimum_required(VERSION 3.24)
+
+# Configure this directory separately with DPC++ to build the optional FP64 SYCL archive.
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    project(FunDEMGammaSphArchive LANGUAGES CXX)
+    set(sph_archive_only ON)
+    set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+    set(CMAKE_CXX_STANDARD 17)
+    set(BUILD_SHARED_LIBS OFF)
+    find_package(CUDAToolkit REQUIRED)
+endif()
+
 set(FUNDEMGAMMA_SPHINXSYS_SOURCE "" CACHE PATH "Source directory of the pinned SPHinXsys revision")
 set(FUNDEMGAMMA_SPHINXSYS_BUILD_DIR "" CACHE PATH "Optional compatible prebuilt SPHinXsys reference build")
+option(FUNDEMGAMMA_ENABLE_SPH_GPU "Enable NVIDIA SYCL fluid and CUDA DEM coupling" OFF)
+if(FUNDEMGAMMA_ENABLE_SPH_GPU AND NOT sph_archive_only)
+    if(NOT FUNDEMGAMMA_ENABLE_CUDA)
+        message(FATAL_ERROR "FUNDEMGAMMA_ENABLE_SPH_GPU requires FUNDEMGAMMA_ENABLE_CUDA=ON.")
+    endif()
+    if(NOT FUNDEMGAMMA_SPHINXSYS_BUILD_DIR)
+        message(FATAL_ERROR "Set FUNDEMGAMMA_SPHINXSYS_BUILD_DIR to a 3D FP64 SYCL build of the pinned SPHinXsys.")
+    endif()
+endif()
+
 if(NOT FUNDEMGAMMA_SPHINXSYS_SOURCE)
-    if(FUNDEMGAMMA_SPHINXSYS_BUILD_DIR)
+    if(FUNDEMGAMMA_SPHINXSYS_BUILD_DIR OR sph_archive_only)
         message(FATAL_ERROR "Set FUNDEMGAMMA_SPHINXSYS_SOURCE to use a prebuilt SPHinXsys library.")
     endif()
     return()
@@ -38,10 +60,21 @@ set(SPHINXSYS_USE_VTK OFF)
 set(SPHINXSYS_USE_SYCL OFF)
 set(SPHINXSYS_USE_ONEDPL OFF)
 
+if(sph_archive_only OR FUNDEMGAMMA_ENABLE_SPH_GPU)
+    include(SphGpu.cmake)
+endif()
+if(sph_archive_only)
+    set(SPHINXSYS_USE_ONEDPL ON)
+    add_subdirectory("${sphinxsys_source}" upstream)
+    fundemgamma_build_sycl_archive()
+    return()
+endif()
 add_subdirectory("${sphinxsys_source}" "${CMAKE_CURRENT_BINARY_DIR}/sphinxsys" EXCLUDE_FROM_ALL)
 
 set(sphinxsys_library SPHinXsys::sphinxsys_3d)
-if(FUNDEMGAMMA_SPHINXSYS_BUILD_DIR)
+if(FUNDEMGAMMA_ENABLE_SPH_GPU)
+    fundemgamma_import_sycl_backend()
+elseif(FUNDEMGAMMA_SPHINXSYS_BUILD_DIR)
     set(prebuilt_cache "${FUNDEMGAMMA_SPHINXSYS_BUILD_DIR}/CMakeCache.txt")
     set(prebuilt_archive
         "${FUNDEMGAMMA_SPHINXSYS_BUILD_DIR}/upstream/src/${CMAKE_STATIC_LIBRARY_PREFIX}sphinxsys_3d${CMAKE_STATIC_LIBRARY_SUFFIX}")
@@ -78,12 +111,15 @@ if(FUNDEMGAMMA_SPHINXSYS_BUILD_DIR)
     set(sphinxsys_library FunDEMGamma_prebuiltSphinxsys)
 endif()
 
-add_library(FunDEMGamma_sphBackend OBJECT SPHBackend.cpp)
-target_include_directories(FunDEMGamma_sphBackend PRIVATE "${PROJECT_SOURCE_DIR}")
-target_link_libraries(FunDEMGamma_sphBackend PRIVATE FunDEMGamma::math ${sphinxsys_library})
+if(NOT FUNDEMGAMMA_ENABLE_SPH_GPU)
+    add_library(FunDEMGamma_sphBackend OBJECT SPHBackend.cpp)
+    target_include_directories(FunDEMGamma_sphBackend PRIVATE "${PROJECT_SOURCE_DIR}")
+    target_link_libraries(FunDEMGamma_sphBackend PRIVATE FunDEMGamma::math ${sphinxsys_library})
+    set(sph_backend $<TARGET_OBJECTS:FunDEMGamma_sphBackend>)
+endif()
 
 add_library(FunDEMGamma_sphCoupling STATIC
-    $<TARGET_OBJECTS:FunDEMGamma_sphBackend>
+    ${sph_backend}
     output/SPHOutput.cpp
     solver/SPHDEMSolver.cpp
     solver/SPHDEMSolverCpu.cpp
@@ -98,6 +134,12 @@ target_sources(FunDEMGamma_sphCoupling PUBLIC
 target_link_libraries(FunDEMGamma_sphCoupling
     PUBLIC FunDEMGamma::solver
     PRIVATE "$<LINK_ONLY:${sphinxsys_library}>")
+if(FUNDEMGAMMA_ENABLE_SPH_GPU)
+    add_dependencies(FunDEMGamma_sphCoupling FunDEMGamma_sphBackend)
+    target_sources(FunDEMGamma_sphCoupling PRIVATE solver/SPHDEMSolverGpu.cu)
+    target_compile_definitions(FunDEMGamma_sphCoupling PUBLIC FUNDEMGAMMA_SPH_HAS_GPU=1)
+    target_link_libraries(FunDEMGamma_sphCoupling PRIVATE CUDA::cudart CUDA::cuda_driver)
+endif()
 if(TARGET FunDEMGamma::output)
     target_sources(FunDEMGamma_sphCoupling PRIVATE output/SPHAnimationScene.cpp output/SPHFastStart.cpp)
     target_link_libraries(FunDEMGamma_sphCoupling PRIVATE FunDEMGamma::output)

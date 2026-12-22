@@ -7,8 +7,11 @@ A CUDA build adds single-GPU and Hybrid execution. FunDEMGamma supports
 periodic contact search. HDF5 enables fast-start archives and VTKHDF
 animation frames.
 
-The optional SPH–DEM solver couples a 3D SPHinXsys fluid to level-set
-bodies on the CPU.
+The optional SPH–DEM solver uses double-precision 3D SPHinXsys operators
+on the CPU or an [NVIDIA GPU](doc/DEMSPH-Ubuntu-WSL.md#enable-nvidia-gpu-execution).
+It supports pure fluid, fixed walls, prescribed motion and two-way coupling
+with multiple free level-set bodies. Both modes support finite circular
+jets, single-liquid free-surface tension and coupled restart files.
 
 ## Documentation
 

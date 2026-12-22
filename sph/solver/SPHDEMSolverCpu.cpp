@@ -9,7 +9,17 @@ namespace fundem
     {
         try
         {
-            advanceCoupling(states, time());
+            if (!backend_.isInitialized())
+            {
+                captureWallInterval(states, 0);
+                initializeCoupling(time());
+            }
+            else if (const Real duration = couplingIntervalDuration(time()); duration > 0)
+            {
+                captureWallInterval(states, duration);
+                advanceFluidTo(time(), duration);
+                previousWallMotions_.swap(currentWallMotions_);
+            }
             addWallLoadsCpu(states);
         }
         catch (...)

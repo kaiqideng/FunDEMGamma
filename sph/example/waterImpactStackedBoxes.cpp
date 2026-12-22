@@ -1,4 +1,5 @@
 /// @file waterImpactStackedBoxes.cpp
+#include "data/CudaStatus.h"
 #include "geometry/types/myLevelsetGeometry.h"
 #include "sph/example/boxWallBand.h"
 #include "sph/solver/SPHDEMSolver.h"
@@ -12,6 +13,7 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string_view>
 #include <system_error>
@@ -66,8 +68,9 @@ namespace
     class WaterImpactStackedBoxes final : public SPHDEMSolver
     {
     public:
-        /// Selects the simulated step count and CPU worker count.
-        WaterImpactStackedBoxes(std::size_t steps, int threads) : steps_(steps), threads_(threads)
+        /// Selects the simulated step count and either host workers or GPU 0.
+        WaterImpactStackedBoxes(std::size_t steps, std::optional<int> cpuThreadCount)
+            : steps_(steps), cpuThreadCount_(cpuThreadCount)
         {
         }
 
@@ -75,7 +78,14 @@ namespace
         void configure() override
         {
             const Vec3 padding{k_sdfGridPadding * k_spacing};
-            setExecutionCpu(threads_);
+            if (cpuThreadCount_)
+            {
+                setExecutionCpu(*cpuThreadCount_);
+            }
+            else
+            {
+                setExecutionGpu(0);
+            }
             setDomain(-padding, k_tankDimensions + padding);
             setGravity({0, 0, -k_gravity});
             setTimeStep(k_timeStep);
@@ -210,18 +220,50 @@ namespace
         /// Records native DEM poses and the SPH reactions held at this DEM endpoint.
         void recordBoxMotion()
         {
-            const auto& loads = result().wallLoads_;
+            const auto& loads = wallLoads();
+            std::array<Vec3, k_boxCount> positions, velocities;
+            std::array<Quaternion, k_boxCount> orientations;
+#if FUNDEMGAMMA_SPH_HAS_GPU
+            if (executionMode() == DEMExecutionMode::Gpu)
+            {
+                // The three boxes occupy consecutive rows after the tank. Only sample their pose and velocity.
+                const auto boxes = levelSetParticles().device<
+                    PointMass::PositionField, PointMass::VelocityField, RigidBody::OrientationField>();
+                const auto firstRow = boxRows_.front();
+                const auto stream = cudaStreamPerThread;
+                throwOnCudaError(cudaMemcpyAsync(
+                    positions.data(), boxes.fieldData<PointMass::PositionField>() + firstRow,
+                    k_boxCount * sizeof(Vec3), cudaMemcpyDeviceToHost, stream));
+                throwOnCudaError(cudaMemcpyAsync(
+                    velocities.data(), boxes.fieldData<PointMass::VelocityField>() + firstRow,
+                    k_boxCount * sizeof(Vec3), cudaMemcpyDeviceToHost, stream));
+                throwOnCudaError(cudaMemcpyAsync(
+                    orientations.data(), boxes.fieldData<RigidBody::OrientationField>() + firstRow,
+                    k_boxCount * sizeof(Quaternion), cudaMemcpyDeviceToHost, stream));
+                throwOnCudaError(cudaStreamSynchronize(stream));
+            }
+            else
+#endif
+            {
+                for (std::size_t index = 0; index < k_boxCount; ++index)
+                {
+                    const auto& box = levelSetParticles().host(boxRows_[index]);
+                    positions[index] = box.position();
+                    velocities[index] = box.velocity();
+                    orientations[index] = box.orientation();
+                }
+            }
             for (std::size_t index = 0; index < k_boxCount; ++index)
             {
-                const auto& box = levelSetParticles().host(boxRows_[index]);
                 const auto owner = boxWallOwners_[index];
                 const Vec3 force = owner < loads.size() ? loads[owner].force_ : Vec3::zero();
-                motion_.push_back({stepIndex(), time(), index, box.position(), box.velocity(), box.orientation(), force});
+                motion_.push_back({stepIndex(), time(), index, positions[index], velocities[index],
+                                   orientations[index], force});
             }
         }
 
         std::size_t steps_; ///< Requested number of DEM steps.
-        int threads_; ///< Number of CPU worker threads.
+        std::optional<int> cpuThreadCount_; ///< Host worker count. An empty value selects GPU 0.
         std::array<std::size_t, k_boxCount> boxRows_{}; ///< Native box rows from bottom to top.
         std::array<std::size_t, k_boxCount> boxWallOwners_{}; ///< Matching SPH wall owner rows.
         std::vector<BoxMotion> motion_; ///< Completed endpoint diagnostics.
@@ -244,19 +286,30 @@ namespace
     }
 } // namespace
 
-/// Runs Configuration II with optional DEM step count and CPU concurrency arguments.
+/// Runs Configuration II with optional DEM step count and execution mode.
 int main(int argc, char* argv[])
 {
     if (argc > 3)
     {
-        std::cerr << "Usage: sphWaterImpactStackedBoxes [steps] [cpuThreads]\n";
+        std::cerr << "Usage: sphWaterImpactStackedBoxes [steps] [cpuThreads|gpu]\n";
         return 1;
     }
 
     try
     {
         const auto steps = argc >= 2 ? parsePositiveInteger<std::size_t>(argv[1]) : k_steps;
-        const auto threads = argc == 3 ? parsePositiveInteger<int>(argv[2]) : k_cpuThreads;
+        std::optional<int> threads = k_cpuThreads;
+        if (argc == 3)
+        {
+            if (std::string_view(argv[2]) == "gpu")
+            {
+                threads.reset();
+            }
+            else
+            {
+                threads = parsePositiveInteger<int>(argv[2]);
+            }
+        }
         WaterImpactStackedBoxes solver(steps, threads);
         solver.configure();
         solver.run();

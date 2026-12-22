@@ -5,6 +5,7 @@
 #include "math/Vec3.h"
 #include "sph/SPHTypes.h"
 
+#include <cmath>
 #include <cstddef>
 #include <vector>
 
@@ -36,6 +37,43 @@ namespace fundem
         const SPHWallNormalShape* normalShape = nullptr,
         const Vec3* sphinxsysLatticeOrigin = nullptr);
 
+    /// Derive the interval mean from the poses. DEM velocities in the load callback are half a step behind.
+    /// The caller advances a strictly positive interval. The first velocity is instantaneous.
+    inline void computeWallIntervalMotion(
+        WallMotion& current, const WallMotion& previous, Real duration, Real previousDuration) noexcept
+    {
+        current.linearVelocity_ = (current.position_ - previous.position_) / duration;
+        Quaternion rotation = current.orientation_ * conjugate(previous.orientation_);
+        if (rotation.w < 0)
+        {
+            rotation = -rotation;
+        }
+        const Vec3 axis{rotation.x, rotation.y, rotation.z};
+        const Real sine = norm(axis);
+        current.angularVelocity_ = sine > 0 ? axis * (2 * std::atan2(sine, rotation.w) / (sine * duration)) : Vec3{};
+
+        // The midpoints are separated by two half intervals. Only the first previous duration is zero.
+        const Real midpointSpacing = 0.5 * (previousDuration + duration);
+        current.linearAcceleration_ = (current.linearVelocity_ - previous.linearVelocity_) / midpointSpacing;
+        current.angularAcceleration_ = (current.angularVelocity_ - previous.angularVelocity_) / midpointSpacing;
+    }
+
+    /// Sample a pose at the acoustic start, keeping the mean velocities and accelerations of the interval.
+    inline void interpolateWallPose(WallMotion& current, const WallMotion& previous, Real fraction) noexcept
+    {
+        current.position_ = lerp(previous.position_, current.position_, fraction);
+        const auto& first = previous.orientation_;
+        const auto& last = current.orientation_;
+        if (first == last)
+        {
+            return;
+        }
+        const Quaternion aligned = dot(first, last) < 0 ? -last : last;
+        const Quaternion interpolated = (1 - fraction) * first + fraction * aligned;
+        // Unit endpoints in the same hemisphere have a nonzero convex combination.
+        current.orientation_ = interpolated / std::sqrt(normSquared(interpolated));
+    }
+
     /// Maps a local wall sample to world coordinates using unit-quaternion rigid-body kinematics.
     /// @param[out] position Sample position [m].
     /// @param[out] normal Sample outward unit normal.
@@ -43,11 +81,20 @@ namespace fundem
     /// @param[out] acceleration Sample acceleration [m/s²].
     /// @param sample Body-local point and outward unit normal.
     /// @param motion Rigid-body world pose, velocities, and accelerations.
-    void transformWallSample(
+    inline void transformWallSample(
         Vec3& position,
         Vec3& normal,
         Vec3& velocity,
         Vec3& acceleration,
         const WallSample& sample,
-        const WallMotion& motion) noexcept;
+        const WallMotion& motion) noexcept
+    {
+        const Vec3 offset = rotateUnit(motion.orientation_, sample.localPosition_);
+        const Vec3 rotationalVelocity = cross(motion.angularVelocity_, offset);
+        position = motion.position_ + offset;
+        normal = rotateUnit(motion.orientation_, sample.localNormal_);
+        velocity = motion.linearVelocity_ + rotationalVelocity;
+        acceleration = motion.linearAcceleration_ + cross(motion.angularAcceleration_, offset) +
+                       cross(motion.angularVelocity_, rotationalVelocity);
+    }
 } // namespace fundem

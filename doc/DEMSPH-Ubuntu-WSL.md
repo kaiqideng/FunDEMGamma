@@ -1,8 +1,10 @@
 # FunDEMGamma SPH–DEM on Ubuntu and Windows with WSL 2
 
 `fundem::SPHDEMSolver` couples one 3D SPHinXsys fluid body in double
-precision to DEM LevelSet bodies on the CPU. It uses the existing DEM time
-step and integrates the fluid with SPHinXsys acoustic substeps.
+precision to DEM level-set bodies. It uses the existing DEM time step and
+integrates the fluid with SPHinXsys acoustic substeps. The default build
+runs the fluid on the CPU. The optional NVIDIA build supports both CPU
+and GPU execution with a single SPHinXsys library.
 
 ## Build the coupling library
 
@@ -30,6 +32,108 @@ cmake --build "$build_dir" --target FunDEMGamma_sphCoupling
 If you already have the pinned SPHinXsys source, set `sphinxsys_dir` to its
 absolute path and skip the two Git commands. The FunDEMGamma build checks the
 source content against the pinned revision.
+
+## Enable NVIDIA GPU execution
+
+Use the pinned source and host dependencies above. The additional requirements
+are an NVIDIA GPU with FP64 and host, device and shared USM support, a CUDA toolkit
+with NVCC, and a DPC++ toolchain with the CUDA backend. The following example
+uses CUDA 13.2, Intel LLVM DPC++ (2026-12-07), oneDPL 2022.12.0, Eigen 5.0.0
+and a GeForce RTX 5060. Replace the installation paths and set `arch` to the
+single numeric CUDA architecture of your GPU. Both builds must use the same
+architecture and headers.
+
+```bash
+export CUDA_HOME=/usr/local/cuda-13.2
+export DPC=/path/to/dpcpp
+export PATH="$DPC/bin:$CUDA_HOME/bin:$PATH"
+export LD_LIBRARY_PATH="$DPC/lib:$CUDA_HOME/lib64:${LD_LIBRARY_PATH:-}"
+export ONEAPI_DEVICE_SELECTOR=cuda:0
+arch=120
+archive_dir="$PWD/../.build/FunDEMGamma/sph-fp64-sycl"
+build_dir="$PWD/../.build/FunDEMGamma/sph-gpu-release"
+common=(
+    -G Ninja -DCMAKE_BUILD_TYPE=Release
+    -DCMAKE_CUDA_ARCHITECTURES="$arch"
+    -DFUNDEMGAMMA_SPHINXSYS_SOURCE="$sphinxsys_dir"
+    -DEigen3_DIR=/path/to/eigen/share/eigen3/cmake
+    -DoneDPL_DIR=/path/to/onedpl/lib/cmake/oneDPL
+)
+
+cmake -S sph -B "$archive_dir" "${common[@]}" \
+    -DCMAKE_CXX_COMPILER="$DPC/bin/clang++" \
+    -DCMAKE_CXX_FLAGS_RELEASE="-O1 -DNDEBUG"
+cmake --build "$archive_dir" --target sphinxsys_3d -j2
+
+cmake -S . -B "$build_dir" "${common[@]}" \
+    -DCMAKE_CXX_COMPILER=/usr/bin/c++ \
+    -DCMAKE_CUDA_COMPILER="$CUDA_HOME/bin/nvcc" \
+    -DFUNDEMGAMMA_ENABLE_CUDA=ON \
+    -DFUNDEMGAMMA_ENABLE_SPH_GPU=ON \
+    -DFUNDEMGAMMA_SPHINXSYS_BUILD_DIR="$archive_dir" \
+    -DFUNDEMGAMMA_BUILD_EXAMPLES=ON
+cmake --build "$build_dir" --target FunDEMGamma_sphCoupling -j2
+```
+
+Keep the archive build directory, including `CMakeCache.txt` and
+`compile_commands.json`. FunDEMGamma checks the precision, source, compiler,
+device support and target architecture before linking. The archive build
+configures the native device sources from outside SPHinXsys. Its source tree
+stays unchanged. The separate FunDEMGamma SYCL backend is compiled with
+`-O3 -fno-fast-math -ffp-contract=off`. CPU and GPU execution in this build use the same
+double-precision SPHinXsys archive.
+
+Select `setExecutionGpu(0)` in `configure()` to run on the device selected
+above. Use `setExecutionCpu(threads)` in the same build for CPU execution.
+The native queue and DEM must use the same CUDA device and context. On a
+multi-GPU system, use `CUDA_VISIBLE_DEVICES` to expose one board to both
+runtimes before starting the process.
+
+Use the same [jet settings](SPHDEM-Configuration.md#add-a-circular-jet) and
+[free-surface tension](SPHDEM-Configuration.md#fluid-properties-and-results)
+on CPU and GPU. With HDF5 enabled you can [continue a coupled run](SPHDEM-Configuration.md#continue-a-coupled-run)
+on a different backend. Keep the main archive and its companion together.
+
+### Run the fixed square-column example
+
+The example uses 80,376 fluid particles and two fixed walls. Run the first
+320 DEM steps in separate directories to preserve both sets of output.
+The second argument selects the CPU thread count or GPU 0. The last
+argument accepts `none` or `linear` for kernel correction.
+
+```bash
+cmake --build "$build_dir" --target sphWaterImpactSquareColumn -j2
+cd "$build_dir/sph/example"
+mkdir -p column-cpu column-gpu
+(cd column-cpu && ../sphWaterImpactSquareColumn 320 4 none)
+(cd column-gpu && ../sphWaterImpactSquareColumn 320 gpu none)
+```
+
+This short run writes checkpoints and a wall-load history. The animation
+interval is 2,500 steps, so only the initial frame is scheduled. Omit the
+step count and other arguments for the full 150,000-step CPU example, or
+use `150000 gpu none` for the full GPU run.
+
+### Run water impact on three stacked boxes
+
+The flume is fixed. The three free boxes share one level-set geometry.
+Each box has its own pose, contact loads and fluid reaction. This example
+uses 80,640 water particles and runs 32,000 DEM steps of 50 µs each.
+From the GPU build above, run the two cases in separate directories.
+
+```bash
+cmake --build "$build_dir" --target sphWaterImpactStackedBoxes -j2
+cd "$build_dir/sph/example"
+mkdir -p boxes-cpu boxes-gpu
+(cd boxes-cpu && ../sphWaterImpactStackedBoxes 32000 8)
+(cd boxes-gpu && ../sphWaterImpactStackedBoxes 32000 gpu)
+```
+
+Under each run's `output/diagnostics/`, `box_motion.csv` records the pose,
+velocity and latest fluid force every 100 DEM steps. Its box IDs start at 1.
+In `wall_loads.csv`, level-set row 0 is the tank and rows 1–3 are the boxes.
+Repeated sample times denote a held reaction. The animation includes both
+the fluid and rigid bodies every 400 DEM steps.
 
 ## Configure and run a coupled model
 

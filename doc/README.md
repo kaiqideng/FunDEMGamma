@@ -9,8 +9,10 @@
 | Ubuntu or Windows with WSL 2 | [CPU and CUDA builds](QuickStart-Ubuntu-WSL.md) | [Build with SPHinXsys](DEMSPH-Ubuntu-WSL.md) |
 | macOS | [CPU builds](QuickStart-macOS.md) | [Build with SPHinXsys](DEMSPH-macOS.md) |
 
-SPH–DEM uses the CPU backend. The DEM guides include instructions for
-running tutorials and viewing results.
+The SPH–DEM guides cover CPU execution on both platforms and optional
+[NVIDIA GPU execution](DEMSPH-Ubuntu-WSL.md#enable-nvidia-gpu-execution)
+on Ubuntu and WSL 2. The DEM guides include instructions for running tutorials
+and viewing results.
 
 ## Configure a model
 

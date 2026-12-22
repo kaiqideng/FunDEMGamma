@@ -3,6 +3,13 @@
 
 #include "sph/SPHSurfaceTension.h"
 #include "sph/wall/sphWallSampling.h"
+#if FUNDEMGAMMA_SPH_HAS_GPU
+#include "sph/output/SPHFastStart.h"
+
+#include <cuda.h>
+#include <cuda_runtime_api.h>
+#endif
+
 #include "sphinxsys.h"
 
 #include <tbb/task_arena.h>
@@ -20,7 +27,6 @@
 #include <thread>
 #include <type_traits>
 #include <utility>
-#include <variant>
 
 namespace fundem::detail
 {
@@ -75,10 +81,30 @@ namespace fundem
     namespace
     {
         using CpuExecutionPolicy = SPH::execution::ParallelPolicy;
-        static_assert(std::is_same_v<SPH::Real, double>, "The CPU SPHinXsys backend requires double precision.");
+        static_assert(std::is_same_v<SPH::Real, double>, "The SPHinXsys backend requires double precision.");
         using Riemann = SPH::AcousticRiemannSolverCK;
-        using SPHCellLinkedListUpdate = SPH::UpdateCellLinkedList<CpuExecutionPolicy, SPH::RealBody>;
-        using ContactUpdate = SPH::UpdateRelation<CpuExecutionPolicy, SPH::Contact<>>;
+#if FUNDEMGAMMA_SPH_HAS_GPU
+        using GpuExecutionPolicy = SPH::execution::ParallelDevicePolicy;
+
+        /// USM storage allocated and released through the native SYCL queue.
+        /// @tparam t_value One row shared with CUDA on the same device.
+        template <class t_value>
+        using DeviceArray = std::unique_ptr<t_value[], void (*)(t_value*)>;
+
+        /// Upload one fixed layout once, before any acoustic steps.
+        /// @tparam t_value Trivially copyable row stored in a device array.
+        template <class t_value>
+        void uploadDeviceArray(DeviceArray<t_value>& device, const std::vector<t_value>& host)
+        {
+            static_assert(std::is_trivially_copyable_v<t_value>);
+            device.reset(SPH::allocateDeviceOnly<t_value>(host.size()));
+            if (!device)
+            {
+                throw std::bad_alloc();
+            }
+            SPH::copyToDevice(host.data(), device.get(), host.size());
+        }
+#endif
 
         constexpr std::size_t k_sortInterval{100};
         constexpr Real k_unitTolerance{1e-8};
@@ -123,24 +149,35 @@ namespace fundem
                                      const char* name, t_value t_row::* member)
         {
             using NativeValue = decltype(toNativeCheckpointValue(std::declval<t_value>()));
-            const auto* source = particles.getVariableDataByName<NativeValue>(name);
+            auto* variable = particles.getVariableByName<NativeValue>(name);
+#if FUNDEMGAMMA_SPH_HAS_GPU
+            // The native method leaves host-only fields untouched.
+            variable->prepareForOutput(GpuExecutionPolicy{});
+#endif
+            const auto* source = variable->Data();
             for (std::size_t row = 0; row < rows.size(); ++row)
             {
                 rows[row].*member = fromNativeCheckpointValue(source[row]);
             }
         }
 
-        /// Restores one typed field without sorting or running native operators.
-        template <class t_row, class t_value>
+        /// Restore a native field and synchronize it only if its device storage already exists.
+        /// @tparam t_policy Execution policy of the destination body.
+        /// @tparam t_row Saved fluid or wall row.
+        /// @tparam t_value Type of the restored member.
+        template <class t_policy, class t_row, class t_value>
         void restoreCheckpointColumn(SPH::BaseParticles& particles, const std::vector<t_row>& rows,
+                                     t_policy policy,
                                      const char* name, t_value t_row::* member, std::size_t firstRow = 0)
         {
             using NativeValue = decltype(toNativeCheckpointValue(std::declval<t_value>()));
-            auto* destination = particles.getVariableDataByName<NativeValue>(name);
+            auto* variable = particles.getVariableByName<NativeValue>(name);
+            auto* destination = variable->Data();
             for (std::size_t row = 0; row < rows.size(); ++row)
             {
                 destination[firstRow + row] = toNativeCheckpointValue(rows[row].*member);
             }
+            variable->finalizeLoadIn(policy);
         }
 
         template <class t_visit>
@@ -201,6 +238,10 @@ namespace fundem
                 saved.offsets_.assign(sourceCount + 1, 0);
                 return;
             }
+#if FUNDEMGAMMA_SPH_HAS_GPU
+            relation.dvParticleOffset()->prepareForOutput(GpuExecutionPolicy{});
+            relation.dvNeighborIndex()->prepareForOutput(GpuExecutionPolicy{});
+#endif
             const auto* offsets = relation.dvParticleOffset()->Data();
             const auto* neighbors = relation.dvNeighborIndex()->Data();
             saved.offsets_.assign(offsets, offsets + sourceCount + 1);
@@ -208,17 +249,23 @@ namespace fundem
         }
 
         /// Restores validated compressed rows and refreshes native views if the indices reallocate.
-        template <class t_relation>
-        void restoreCheckpointRelation(t_relation& relation, const SPHFastStartRelation& saved)
+        /// @tparam t_relation Inner or contact relation.
+        /// @tparam t_policy Execution policy used to allocate the neighbor index column.
+        template <class t_relation, class t_policy>
+        void restoreCheckpointRelation(t_relation& relation, const SPHFastStartRelation& saved, t_policy policy)
         {
             auto* indices = relation.dvNeighborIndex();
             if (saved.neighbors_.size() > indices->getSize())
             {
-                indices->reallocateData(CpuExecutionPolicy{}, static_cast<SPH::UnsignedInt>(saved.neighbors_.size()));
+                // CK reallocates an existing device delegate. A fresh relation can still be lazy.
+                indices->DelegatedData(policy);
+                indices->reallocateData(policy, static_cast<SPH::UnsignedInt>(saved.neighbors_.size()));
                 relation.resetComputingKernelUpdated();
             }
             std::copy(saved.offsets_.begin(), saved.offsets_.end(), relation.dvParticleOffset()->Data());
             std::copy(saved.neighbors_.begin(), saved.neighbors_.end(), indices->Data());
+            relation.dvParticleOffset()->finalizeLoadIn(policy);
+            indices->finalizeLoadIn(policy);
         }
 
         bool isPositiveFinite(Real value) noexcept
@@ -624,10 +671,15 @@ namespace fundem
             }
         }
 
+        /// Native samples and both interaction directions of one fixed or moving wall group.
         class WallParticleGroup
         {
         public:
+            /// Select the same cell-list and neighbor execution policy as the fluid.
+            /// @tparam t_policy Native host or device execution policy.
+            template <class t_policy>
             WallParticleGroup(
+                t_policy,
                 SPH::SPHSystem& system,
                 SPH::FluidBody& fluid,
                 const SPH::BoundingBoxd& bounds,
@@ -667,7 +719,8 @@ namespace fundem
 
                 fluidToWall_ = std::make_unique<SPH::Contact<>>(fluid, body_);
                 wallToFluid_ = std::make_unique<SPH::Contact<>>(body_, fluid);
-                wallCellListUpdate_ = std::make_unique<SPHCellLinkedListUpdate>(body_);
+                using ContactUpdate = SPH::UpdateRelation<t_policy, SPH::Contact<>>;
+                wallCellListUpdate_ = std::make_unique<SPH::UpdateCellLinkedList<t_policy, SPH::RealBody>>(body_);
                 updateFluidToWall_ = std::make_unique<ContactUpdate>(*fluidToWall_);
                 updateWallToFluid_ = std::make_unique<ContactUpdate>(*wallToFluid_);
             }
@@ -751,14 +804,17 @@ namespace fundem
                 captureCheckpointRelation(group.wallToFluid_, *wallToFluid_, wallCount, current);
             }
 
-            void restoreFastStart(const SPHFastStartWallGroup& group)
+            /// Restore this group's particle columns and both directions of the saved relation.
+            /// @tparam t_policy Native wall execution policy.
+            template <class t_policy>
+            void restoreFastStart(const SPHFastStartWallGroup& group, t_policy policy)
             {
                 visitWallCheckpointColumns([&](const char* name, auto member)
                 {
-                    restoreCheckpointColumn(*particles_, group.rows_, name, member);
+                    restoreCheckpointColumn(*particles_, group.rows_, policy, name, member);
                 });
-                restoreCheckpointRelation(*fluidToWall_, group.fluidToWall_);
-                restoreCheckpointRelation(*wallToFluid_, group.wallToFluid_);
+                restoreCheckpointRelation(*fluidToWall_, group.fluidToWall_, policy);
+                restoreCheckpointRelation(*wallToFluid_, group.wallToFluid_, policy);
             }
 
         private:
@@ -773,151 +829,299 @@ namespace fundem
             const SPH::Vecd* forcePrior_{};
             std::unique_ptr<SPH::Contact<>> fluidToWall_;
             std::unique_ptr<SPH::Contact<>> wallToFluid_;
-            std::unique_ptr<SPHCellLinkedListUpdate> wallCellListUpdate_;
-            std::unique_ptr<ContactUpdate> updateFluidToWall_;
-            std::unique_ptr<ContactUpdate> updateWallToFluid_;
+            std::unique_ptr<SPH::BaseDynamics<void>> wallCellListUpdate_;
+            std::unique_ptr<SPH::BaseDynamics<void>> updateFluidToWall_;
+            std::unique_ptr<SPH::BaseDynamics<void>> updateWallToFluid_;
         };
 
-        using LinearCorrectionMatrix = SPH::InteractionDynamicsCK<
-            CpuExecutionPolicy, SPH::LinearCorrectionMatrix<SPH::Inner<SPH::WithUpdate>>>;
-
-        template <class t_correction>
-        class FluidInteractions
+#if FUNDEMGAMMA_SPH_HAS_GPU
+        /// Reduces the native CFL kernels into reusable storage. Only the final maxima cross
+        /// to the host, including the velocity bound when opening an advection window.
+        class GpuTimeSteps
         {
-            static constexpr bool k_linear = std::is_same_v<t_correction, SPH::LinearCorrectionCK>;
-            using CorrectionMatrix = std::conditional_t<k_linear, LinearCorrectionMatrix, std::monostate>;
+            using Acoustic = SPH::fluid_dynamics::AcousticTimeStepCK<SPH::WeaklyCompressibleFluid>;
+            using Advection = SPH::fluid_dynamics::AdvectionTimeStepCK;
+            using Maxima = std::array<Real, 2>;
+            static constexpr std::size_t k_groupSize = 128;
+            static constexpr std::size_t k_particlesPerGroup = 4 * k_groupSize;
 
         public:
-            explicit FluidInteractions(SPH::Inner<>& inner)
-                : correctionMatrix_(makeCorrectionMatrix(inner)), firstAcousticHalf_(inner),
-                  secondAcousticHalf_(inner), viscosity_(inner)
+            /// Reserve partial results for the full fluid capacity, including unreleased jet layers.
+            GpuTimeSteps(SPH::FluidBody& body, Real referenceVelocity)
+                : particles_(body.getBaseParticles()), acoustic_(body), advection_(body, referenceVelocity)
             {
-            }
-
-            void addWall(WallParticleGroup& wall)
-            {
-                auto& contact = wall.fluidToWall();
-                if constexpr (k_linear)
+                const std::size_t capacity = particles_.ParticlesBound();
+                const auto groups = (capacity + k_particlesPerGroup - 1) / k_particlesPerGroup;
+                partials_.reset(SPH::allocateDeviceOnly<Maxima>(groups));
+                maxima_.reset(SPH::allocateHostStaging<Maxima>(1));
+                if (!partials_ || !maxima_)
                 {
-                    correctionMatrix_.template addPostContactInteraction<>(contact);
+                    throw std::bad_alloc();
                 }
-                firstAcousticHalf_.template addPostContactInteraction<SPH::Wall, Riemann, t_correction>(contact);
-                secondAcousticHalf_.template addPostContactInteraction<SPH::Wall, Riemann, t_correction>(contact);
-                viscosity_.template addPostContactInteraction<SPH::Wall, SPH::Viscosity, t_correction>(contact);
             }
 
-            void addWallReaction(WallParticleGroup& wall)
+            /// Estimate the acoustic limit for a nonempty fluid. Velocity is unchanged by viscosity
+            /// and surface tension, so the advection maximum can share the post-force traversal.
+            Real launchEstimate(Real* advectionTimeStep = nullptr)
             {
-                auto& contact = wall.wallToFluid();
-                secondAcousticHalf_.template addGeneralPostInteraction<
-                    SPH::FSI::PressureForceFromFluid, SPH::WithUpdate, Riemann, t_correction>(contact);
-                viscosity_.template addGeneralPostInteraction<
-                    SPH::FSI::ViscousForceFromFluid, SPH::WithUpdate, SPH::Viscosity, t_correction>(contact);
-                wall.bindForceFields();
-            }
-
-            void updateViscosity()
-            {
-                if constexpr (k_linear)
+                const std::size_t count = particles_.TotalRealParticles();
+                // A small jet fits in one work group. Its lanes stride over the active rows.
+                const auto groups = count <= 4 * k_particlesPerGroup
+                    ? 1
+                    : (count + k_particlesPerGroup - 1) / k_particlesPerGroup;
+                auto* acoustic = acousticKernel_.getComputingKernel();
+                auto* advection = advectionTimeStep ? advectionKernel_.getComputingKernel() : nullptr;
+                auto* maxima = maxima_.get();
+                auto* partials = groups == 1 ? maxima : partials_.get();
+                auto& queue = SPH::execution::execution_instance.getQueue();
+                const sycl::nd_range<1> work{groups * k_groupSize, k_groupSize};
+                auto reduced = queue.parallel_for(work, [=](sycl::nd_item<1> item)
                 {
-                    correctionMatrix_.exec();
+                    Real acousticSpeed = SPH::MinReal;
+                    Real speedSquared = SPH::MinReal;
+                    for (auto row = item.get_global_linear_id(); row < count; row += groups * k_groupSize)
+                    {
+                        acousticSpeed = sycl::max(acousticSpeed, acoustic->reduce(row, 0));
+                        if (advection)
+                        {
+                            speedSquared = sycl::max(speedSquared, advection->reduce(row, 0));
+                        }
+                    }
+                    acousticSpeed = sycl::reduce_over_group(item.get_group(), acousticSpeed, sycl::maximum<Real>{});
+                    if (advection)
+                    {
+                        speedSquared = sycl::reduce_over_group(item.get_group(), speedSquared, sycl::maximum<Real>{});
+                    }
+                    if (item.get_local_linear_id() == 0)
+                    {
+                        partials[item.get_group_linear_id()] = {acousticSpeed, speedSquared};
+                    }
+                });
+                if (groups > 1)
+                {
+                    const sycl::nd_range<1> finalGroup{k_groupSize, k_groupSize};
+                    reduced = queue.parallel_for(finalGroup, reduced, [=](sycl::nd_item<1> item)
+                    {
+                        const auto lane = item.get_local_linear_id();
+                        for (std::size_t field = 0; field < (advection ? 2u : 1u); ++field)
+                        {
+                            Real maximum = SPH::MinReal;
+                            for (auto group = lane; group < groups; group += k_groupSize)
+                            {
+                                maximum = sycl::max(maximum, partials[group][field]);
+                            }
+                            maximum = sycl::reduce_over_group(item.get_group(), maximum, sycl::maximum<Real>{});
+                            if (lane == 0)
+                            {
+                                maxima[0][field] = maximum;
+                            }
+                        }
+                    });
                 }
-                viscosity_.exec();
+                reduced.wait_and_throw();
+                if (advectionTimeStep)
+                {
+                    *advectionTimeStep = Advection::FinishDynamics(advection_).Result(maxima[0][1]);
+                }
+                return Acoustic::FinishDynamics(acoustic_).Result(maxima[0][0]);
             }
-
-            /// Advance momentum before imposing the inlet velocity for the second half.
-            void advanceMomentum(Real timeStep) { firstAcousticHalf_.exec(timeStep); }
-
-            /// Advance density and the second half of the particle displacement.
-            void advanceDensity(Real timeStep) { secondAcousticHalf_.exec(timeStep); }
 
         private:
-            static CorrectionMatrix makeCorrectionMatrix(SPH::Inner<>& inner)
-            {
-                if constexpr (k_linear)
-                {
-                    return CorrectionMatrix(inner, k_linearCorrectionThreshold);
-                }
-                else
-                {
-                    return {};
-                }
-            }
-
-            // Register the fluid matrix before constructing the operators that read it.
-            CorrectionMatrix correctionMatrix_;
-            SPH::InteractionDynamicsCK<CpuExecutionPolicy, SPH::fluid_dynamics::
-                AcousticStep1stHalf<SPH::Inner<SPH::OneLevel, Riemann, t_correction>>> firstAcousticHalf_;
-            SPH::InteractionDynamicsCK<CpuExecutionPolicy, SPH::fluid_dynamics::
-                AcousticStep2ndHalf<SPH::Inner<SPH::OneLevel, Riemann, t_correction>>> secondAcousticHalf_;
-            SPH::InteractionDynamicsCK<CpuExecutionPolicy, SPH::fluid_dynamics::
-                ViscousForceCK<SPH::Inner<SPH::WithUpdate, SPH::Viscosity, t_correction>>> viscosity_;
+            SPH::BaseParticles& particles_;
+            Acoustic acoustic_;
+            Advection advection_;
+            SPH::execution::Implementation<GpuExecutionPolicy, Acoustic, Acoustic::ReduceKernel> acousticKernel_{acoustic_};
+            SPH::execution::Implementation<GpuExecutionPolicy, Advection, Advection::ReduceKernel> advectionKernel_{advection_};
+            DeviceArray<Maxima> partials_{nullptr, SPH::freeDeviceData<Maxima>}; ///< One pair per group.
+            DeviceArray<Maxima> maxima_{nullptr, SPH::freeDeviceData<Maxima>}; ///< Pinned final bounds.
         };
+#endif
 
-        struct FluidDynamics
+        class JetInlet;
+#if FUNDEMGAMMA_SPH_HAS_GPU
+        template <class t_correction>
+        class GpuAcousticStep;
+#endif
+
+        /// Native operators selected once at initialization. Both policies use the same time loop.
+        class FluidDynamics
         {
-            using UncorrectedInteractions = FluidInteractions<SPH::NoKernelCorrectionCK>;
-            using CorrectedInteractions = FluidInteractions<SPH::LinearCorrectionCK>;
-            using Interactions = std::variant<UncorrectedInteractions, CorrectedInteractions>;
-
-            FluidDynamics(SPH::FluidBody& body, const Vec3& gravity, Real referenceVelocity,
-                          KernelCorrection kernelCorrection)
-                : inner_(body), fluidCellListUpdate_(body), updateInner_(inner_), sort_(body),
-                  gravityForce_(body, SPH::Gravity(toSphinxsysVector(gravity))), advectionSetup_(body),
-                  updatePosition_(body), interactions_(makeInteractions(inner_, kernelCorrection)),
-                  compressionSummation_(inner_), regularizeDensity_(body),
-                  advectionTimeStep_(body, referenceVelocity), acousticTimeStep_(body)
+        public:
+            /// @tparam t_policy Execution policy used for all operations on this fluid.
+            template <class t_policy>
+            FluidDynamics(t_policy policy, SPH::FluidBody& body, const Vec3& gravity, Real referenceVelocity,
+                          KernelCorrection kernelCorrection, WallParticleGroup* fixed, WallParticleGroup* moving,
+                          const std::vector<JetInlet>& inlets)
+                : inner_(body)
             {
-            }
-
-            void addWall(WallParticleGroup& wall)
-            {
-                compressionSummation_.addPostContactInteraction<>(wall.fluidToWall());
-                std::visit([&](auto& operators) { operators.addWall(wall); }, interactions_);
-            }
-
-            void addWallReaction(WallParticleGroup& wall)
-            {
-                std::visit([&](auto& operators) { operators.addWallReaction(wall); }, interactions_);
-            }
-
-            void updateViscosity()
-            {
-                std::visit([](auto& operators) { operators.updateViscosity(); }, interactions_);
-            }
-
-            SPH::Inner<> inner_;
-            SPHCellLinkedListUpdate fluidCellListUpdate_;
-            SPH::UpdateRelation<CpuExecutionPolicy, SPH::Inner<>> updateInner_;
-            SPH::ParticleSortCK<CpuExecutionPolicy> sort_;
-            SPH::StateDynamics<CpuExecutionPolicy, SPH::GravityForceCK<SPH::Gravity>> gravityForce_;
-            SPH::StateDynamics<CpuExecutionPolicy, SPH::fluid_dynamics::AdvectionStepSetup> advectionSetup_;
-            SPH::StateDynamics<CpuExecutionPolicy, SPH::fluid_dynamics::UpdateParticlePosition> updatePosition_;
-
-            // The acoustic operators register velocity and compression for the later dynamics.
-            Interactions interactions_;
-            SPH::InteractionDynamicsCK<CpuExecutionPolicy, SPH::fluid_dynamics::CompressionSummation<SPH::Inner<>>>
-                compressionSummation_;
-            SPH::StateDynamics<CpuExecutionPolicy, SPH::fluid_dynamics::
-                DensityRegularization<SPH::SPHBody, SPH::WeaklyCompressibleFluid, SPH::FreeSurface>> regularizeDensity_;
-            SPH::ReduceDynamicsCK<CpuExecutionPolicy, SPH::fluid_dynamics::AdvectionTimeStepCK> advectionTimeStep_;
-            SPH::ReduceDynamicsCK<
-                CpuExecutionPolicy, SPH::fluid_dynamics::AcousticTimeStepCK<SPH::WeaklyCompressibleFluid>>
-                acousticTimeStep_;
-
-        private:
-            static Interactions makeInteractions(SPH::Inner<>& inner, KernelCorrection kernelCorrection)
-            {
+                using namespace SPH::fluid_dynamics;
+                fluidCellListUpdate_ = std::make_unique<SPH::UpdateCellLinkedList<t_policy, SPH::RealBody>>(body);
+                updateInner_ = std::make_unique<SPH::UpdateRelation<t_policy, SPH::Inner<>>>(inner_);
+                sort_ = std::make_unique<SPH::ParticleSortCK<t_policy>>(body);
+                gravityForce_ = std::make_unique<SPH::StateDynamics<t_policy, SPH::GravityForceCK<SPH::Gravity>>>(
+                    body, SPH::Gravity(toSphinxsysVector(gravity)));
+                advectionSetup_ = std::make_unique<SPH::StateDynamics<t_policy, AdvectionStepSetup>>(body);
+                updatePosition_ = std::make_unique<SPH::StateDynamics<t_policy, UpdateParticlePosition>>(body);
                 switch (kernelCorrection)
                 {
                 case KernelCorrection::None:
-                    return Interactions(std::in_place_type<UncorrectedInteractions>, inner);
+                    bindInteractions<SPH::NoKernelCorrectionCK>(policy, fixed, moving, inlets);
+                    break;
                 case KernelCorrection::Linear:
-                    return Interactions(std::in_place_type<CorrectedInteractions>, inner);
+                    bindInteractions<SPH::LinearCorrectionCK>(policy, fixed, moving, inlets);
+                    break;
+                default:
+                    throw std::invalid_argument("Unknown SPH kernel gradient correction.");
                 }
-                throw std::invalid_argument("Unknown SPH kernel gradient correction.");
+                using Regularize = DensityRegularization<SPH::SPHBody, SPH::WeaklyCompressibleFluid, SPH::FreeSurface>;
+                regularizeDensity_ = std::make_unique<SPH::StateDynamics<t_policy, Regularize>>(body);
+#if FUNDEMGAMMA_SPH_HAS_GPU
+                if constexpr (std::is_same_v<t_policy, GpuExecutionPolicy>)
+                {
+                    gpuTimeSteps_ = std::make_unique<GpuTimeSteps>(body, referenceVelocity);
+                    return;
+                }
+#endif
+                advectionTimeStep_ = std::make_unique<SPH::ReduceDynamicsCK<t_policy, AdvectionTimeStepCK>>(
+                    body, referenceVelocity);
+                acousticTimeStep_ = std::make_unique<SPH::ReduceDynamicsCK<
+                    t_policy, AcousticTimeStepCK<SPH::WeaklyCompressibleFluid>>>(body);
+            }
+
+            /// Estimate the acoustic limit and, on the first substep, the advection limit.
+            Real estimateTimeSteps(Real* advectionTimeStep = nullptr)
+            {
+#if FUNDEMGAMMA_SPH_HAS_GPU
+                if (gpuTimeSteps_)
+                {
+                    return gpuTimeSteps_->launchEstimate(advectionTimeStep);
+                }
+#endif
+                if (advectionTimeStep)
+                {
+                    *advectionTimeStep = advectionTimeStep_->exec();
+                }
+                return acousticTimeStep_->exec();
+            }
+
+            /// Recompute the gradient correction before applying the viscous force.
+            void updateViscosity()
+            {
+                if (correctionMatrix_)
+                {
+                    correctionMatrix_->exec();
+                }
+                viscosity_->exec();
+            }
+
+            SPH::Inner<> inner_;
+            std::unique_ptr<SPH::BaseDynamics<void>> fluidCellListUpdate_;
+            std::unique_ptr<SPH::BaseDynamics<void>> updateInner_;
+            std::unique_ptr<SPH::BaseDynamics<void>> sort_;
+            std::unique_ptr<SPH::BaseDynamics<void>> gravityForce_;
+            std::unique_ptr<SPH::BaseDynamics<void>> advectionSetup_;
+            std::unique_ptr<SPH::BaseDynamics<void>> updatePosition_;
+            std::unique_ptr<SPH::BaseDynamics<void>> correctionMatrix_;
+#if FUNDEMGAMMA_SPH_HAS_GPU
+            std::unique_ptr<SPH::BaseDynamics<void>> gpuAcousticStep_;
+#endif
+            std::unique_ptr<SPH::BaseDynamics<void>> firstAcousticHalf_;
+            std::unique_ptr<SPH::BaseDynamics<void>> secondAcousticHalf_;
+            std::unique_ptr<SPH::BaseDynamics<void>> viscosity_;
+            std::unique_ptr<SPH::BaseDynamics<void>> compressionSummation_;
+            std::unique_ptr<SPH::BaseDynamics<void>> regularizeDensity_;
+        private:
+#if FUNDEMGAMMA_SPH_HAS_GPU
+            std::unique_ptr<GpuTimeSteps> gpuTimeSteps_;
+#endif
+            std::unique_ptr<SPH::BaseDynamics<Real>> advectionTimeStep_;
+            std::unique_ptr<SPH::BaseDynamics<Real>> acousticTimeStep_;
+
+            /// Register the fluid and wall operators before erasing their policy-specific types.
+            /// @tparam t_correction Gradient correction shared by both acoustic halves and viscosity.
+            /// @tparam t_policy Native host or device execution policy.
+            template <class t_correction, class t_policy>
+            void bindInteractions(t_policy, WallParticleGroup* fixed, WallParticleGroup* moving,
+                                  [[maybe_unused]] const std::vector<JetInlet>& inlets)
+            {
+                using namespace SPH::fluid_dynamics;
+                using Correction = SPH::InteractionDynamicsCK<t_policy,
+                    SPH::LinearCorrectionMatrix<SPH::Inner<SPH::WithUpdate>>>;
+                using Momentum = SPH::InteractionDynamicsCK<t_policy,
+                    AcousticStep1stHalf<SPH::Inner<SPH::OneLevel, Riemann, t_correction>>>;
+                using Density = SPH::InteractionDynamicsCK<t_policy,
+                    AcousticStep2ndHalf<SPH::Inner<SPH::OneLevel, Riemann, t_correction>>>;
+                using Viscous = SPH::InteractionDynamicsCK<t_policy,
+                    ViscousForceCK<SPH::Inner<SPH::WithUpdate, SPH::Viscosity, t_correction>>>;
+                using Compression = SPH::InteractionDynamicsCK<t_policy, CompressionSummation<SPH::Inner<>>>;
+                std::unique_ptr<Correction> correction;
+                if constexpr (std::is_same_v<t_correction, SPH::LinearCorrectionCK>)
+                {
+                    correction = std::make_unique<Correction>(inner_, k_linearCorrectionThreshold);
+                }
+#if FUNDEMGAMMA_SPH_HAS_GPU
+                if constexpr (std::is_same_v<t_policy, GpuExecutionPolicy>)
+                {
+                    gpuAcousticStep_ = std::make_unique<GpuAcousticStep<t_correction>>(inner_, fixed, moving, inlets);
+                }
+                else
+#endif
+                {
+                    auto momentum = std::make_unique<Momentum>(inner_);
+                    auto density = std::make_unique<Density>(inner_);
+                    for (auto* wall : {fixed, moving})
+                    {
+                        if (wall)
+                        {
+                            auto& contact = wall->fluidToWall();
+                            momentum->template addPostContactInteraction<SPH::Wall, Riemann, t_correction>(contact);
+                            density->template addPostContactInteraction<SPH::Wall, Riemann, t_correction>(contact);
+                        }
+                    }
+                    for (auto* wall : {fixed, moving})
+                    {
+                        if (wall)
+                        {
+                            density->template addGeneralPostInteraction<
+                                SPH::FSI::PressureForceFromFluid, SPH::WithUpdate, Riemann, t_correction>(
+                                    wall->wallToFluid());
+                        }
+                    }
+                    firstAcousticHalf_ = std::move(momentum);
+                    secondAcousticHalf_ = std::move(density);
+                }
+                auto viscosity = std::make_unique<Viscous>(inner_);
+                auto compression = std::make_unique<Compression>(inner_);
+                for (auto* wall : {fixed, moving})
+                {
+                    if (!wall)
+                    {
+                        continue;
+                    }
+                    auto& contact = wall->fluidToWall();
+                    compression->template addPostContactInteraction<>(contact);
+                    if (correction)
+                    {
+                        correction->template addPostContactInteraction<>(contact);
+                    }
+                    viscosity->template addPostContactInteraction<SPH::Wall, SPH::Viscosity, t_correction>(contact);
+                }
+                for (auto* wall : {fixed, moving})
+                {
+                    if (wall)
+                    {
+                        auto& contact = wall->wallToFluid();
+                        viscosity->template addGeneralPostInteraction<
+                            SPH::FSI::ViscousForceFromFluid, SPH::WithUpdate, SPH::Viscosity, t_correction>(contact);
+                        wall->bindForceFields();
+                    }
+                }
+                correctionMatrix_ = std::move(correction);
+                viscosity_ = std::move(viscosity);
+                compressionSummation_ = std::move(compression);
             }
         };
+
         /// Discrete circular section and stable particle-ID ranges of one finite inlet.
         class JetInlet
         {
@@ -942,7 +1146,9 @@ namespace fundem
             SPH::SPHSystem& getSPHSystem() { return fluid_->getSPHSystem(); }
 
             /// Bind after the acoustic operators have registered the velocity field and reserved all rows.
-            void bindVelocityCondition(SPH::FluidBody& fluid, Real spacing)
+            /// @tparam t_policy Native policy used to delegate the inlet frame and velocity columns.
+            template <class t_policy>
+            void bindVelocityCondition(SPH::FluidBody& fluid, Real spacing, t_policy policy)
             {
                 fluid_ = &fluid;
                 // Use a signed speed along the nearest coordinate axis. Axis-aligned jets need no rotation.
@@ -965,7 +1171,13 @@ namespace fundem
                 nozzle_ = std::make_unique<SPH::SingleVariable<SPH::OrientedBox>>(
                     "JetInlet", static_cast<int>(axis), SPH::Transform(rotation, toSphinxsysVector(center)), halfSize);
                 VelocityCondition condition(*this, axialSpeed);
-                velocityKernel_.emplace(CpuExecutionPolicy{}, condition);
+                velocityKernel_.emplace(policy, condition);
+#if FUNDEMGAMMA_SPH_HAS_GPU
+                if constexpr (std::is_same_v<t_policy, GpuExecutionPolicy>)
+                {
+                    uploadDeviceArray(deviceSection_, section_);
+                }
+#endif
             }
 
             /// Impose the native velocity only on unreleased disks, using their current sorted rows.
@@ -980,6 +1192,114 @@ namespace fundem
                     }
                 }
             }
+
+#if FUNDEMGAMMA_SPH_HAS_GPU
+            /// Apply the same CK condition as on the host. Merge adjacent disks of a single inlet.
+            sycl::event launchUpdateVelocity(sycl::queue& queue, sycl::event velocitiesReady,
+                                             const SPH::UnsignedInt* sortedRows) const
+            {
+                const auto kernel = *velocityKernel_;
+                for (auto layer = releasedLayers_; layer < layerStarts_.size();)
+                {
+                    const auto firstId = layerStarts_[layer++];
+                    auto endId = firstId + section_.size();
+                    while (layer < layerStarts_.size() && layerStarts_[layer] == endId)
+                    {
+                        endId += section_.size();
+                        ++layer;
+                    }
+                    velocitiesReady = queue.parallel_for(sycl::range<1>(endId - firstId), velocitiesReady,
+                                                        [=](sycl::id<1> index)
+                    {
+                        auto condition = kernel;
+                        condition.update(sortedRows[firstId + index[0]]);
+                    });
+                }
+                return velocitiesReady;
+            }
+
+            /// Initialize only newly activated rows in the native, preallocated device columns.
+            /// Layer start IDs, release times and the total row count are shared with the CPU schedule.
+            void launchInject(sycl::queue& queue, SPH::BaseParticles& particles,
+                              const FluidProperties& properties, const Vec3& gravity,
+                              std::size_t firstRow, std::size_t firstLayer, Real time,
+                              KernelCorrection correction) const
+            {
+                const GpuExecutionPolicy policy{};
+                const auto vectorField = [&](const char* name)
+                {
+                    return particles.getVariableByName<SPH::Vecd>(name)->DelegatedData(policy);
+                };
+                const auto scalarField = [&](const char* name)
+                {
+                    return particles.getVariableByName<SPH::Real>(name)->DelegatedData(policy);
+                };
+                auto* originalIds = particles.getVariableByName<SPH::UnsignedInt>("OriginalID")->DelegatedData(policy);
+                auto* sortedRows = particles.getVariableByName<SPH::UnsignedInt>("SortedID")->DelegatedData(policy);
+                auto* positions = vectorField("Position");
+                auto* velocities = vectorField("Velocity");
+                auto* displacements = vectorField("Displacement");
+                auto* forces = vectorField("Force");
+                auto* priorForces = vectorField("ForcePrior");
+                auto* gravityForces = vectorField("GravityForceCK");
+                auto* previousGravity = vectorField("PreviousGravityForceCK");
+                auto* viscousForces = vectorField("ViscousForce");
+                auto* previousViscous = vectorField("PreviousViscousForce");
+                auto* previousSurface = properties.surfaceTension_ > 0 ? vectorField("PreviousSurfaceTensionForce") : nullptr;
+                auto* masses = scalarField("Mass");
+                auto* densities = scalarField("Density");
+                auto* pressures = scalarField("Pressure");
+                auto* volumes = scalarField("VolumetricMeasure");
+                auto* referenceVolumes = scalarField("VolumetricMeasureRef");
+                auto* compression = scalarField("Compression");
+                auto* compressionRates = scalarField("CompressionRate");
+                auto* matrices = correction == KernelCorrection::Linear
+                    ? particles.getVariableByName<SPH::Matd>("LinearCorrectionMatrix")->DelegatedData(policy)
+                    : nullptr;
+
+                const auto* section = deviceSection_.get();
+                const auto sectionSize = section_.size();
+                const auto count = (layerStarts_.size() - firstLayer) * sectionSize;
+                const Real elapsed = time - source_.startTime_;
+                const Real period = layerPeriod_;
+                const Vec3 velocity = velocity_;
+                const Real density = properties.referenceDensity_;
+                const Real spacing = properties.spacing_;
+                const Real volume = spacing * spacing * spacing;
+                const Real mass = density * volume;
+                const Vec3 weight = mass * gravity;
+                queue.parallel_for(sycl::range<1>(count), [=](sycl::id<1> index)
+                {
+                    const auto row = firstRow + index[0];
+                    // Every circular section includes the nozzle center.
+                    const auto layer = firstLayer + index[0] / sectionSize;
+                    const Real timeToOutlet = (layer + 0.5) * period - elapsed;
+                    const Vec3 point = section[index[0] % sectionSize] - timeToOutlet * velocity;
+                    originalIds[row] = sortedRows[row] = static_cast<SPH::UnsignedInt>(row);
+                    positions[row] = toSphinxsysVector(point);
+                    velocities[row] = toSphinxsysVector(velocity);
+                    displacements[row].setZero();
+                    forces[row].setZero();
+                    priorForces[row] = gravityForces[row] = previousGravity[row] = toSphinxsysVector(weight);
+                    viscousForces[row].setZero();
+                    previousViscous[row].setZero();
+                    if (previousSurface)
+                    {
+                        previousSurface[row].setZero();
+                    }
+                    masses[row] = mass;
+                    densities[row] = density;
+                    pressures[row] = 0;
+                    volumes[row] = referenceVolumes[row] = volume;
+                    compression[row] = 1;
+                    compressionRates[row] = 0;
+                    if (matrices)
+                    {
+                        matrices[row].setIdentity();
+                    }
+                }).wait_and_throw();
+            }
+#endif
 
             /// The first particle center starts half a spacing upstream of the outlet.
             Real nextEventTime() const noexcept
@@ -996,17 +1316,317 @@ namespace fundem
             }
 
         private:
+#if FUNDEMGAMMA_SPH_HAS_GPU
+            DeviceArray<Vec3> deviceSection_{nullptr, SPH::freeDeviceData<Vec3>}; ///< Fixed disk in world coordinates.
+#endif
             SPH::FluidBody* fluid_{}; ///< Borrowed while the native boundary is active.
             std::unique_ptr<SPH::SingleVariable<SPH::OrientedBox>> nozzle_; ///< Stable CK frame across sorting.
             std::optional<VelocityCondition::UpdateKernel> velocityKernel_; ///< Bound to the reserved fluid arrays.
         };
+
+#if FUNDEMGAMMA_SPH_HAS_GPU
+        /// Native CK operators for one fixed or moving wall group. Neighbor storage can
+        /// grow between windows, so every interaction follows its own relation's invalidation.
+        /// @tparam t_correction Gradient correction shared with the fluid.
+        template <class t_correction>
+        class GpuAcousticWall
+        {
+            using Contact = SPH::Contact<SPH::Wall, Riemann, t_correction>;
+            using Momentum = SPH::fluid_dynamics::AcousticStep1stHalf<Contact>;
+            using Density = SPH::fluid_dynamics::AcousticStep2ndHalf<Contact>;
+            using Reaction = SPH::FSI::PressureForceFromFluid<SPH::Contact<SPH::WithUpdate, Riemann, t_correction>>;
+
+        public:
+            /// Bind both directions of the wall relation before delegating the force columns.
+            explicit GpuAcousticWall(WallParticleGroup& wall)
+                : wall_(wall), sampleCount_(wall.particles().TotalRealParticles()),
+                  momentum_(wall.fluidToWall()), density_(wall.fluidToWall()),
+                  reaction_(wall.wallToFluid())
+            {
+                momentum_.registerComputingKernel(&momentumKernel_);
+                density_.registerComputingKernel(&densityKernel_);
+                reaction_.registerComputingKernel(&reactionKernel_);
+            }
+
+            /// Retain the native zero-neighbor update to clear previous pressure loads.
+            sycl::event launchReaction(sycl::queue& queue, const sycl::event& velocitiesReady, Real dt)
+            {
+                auto* reaction = reactionKernel_.getComputingKernel();
+                auto* update = updateKernel_.getComputingKernel();
+                return queue.parallel_for(sycl::range<1>(sampleCount_), velocitiesReady, [=](sycl::id<1> row)
+                {
+                    reaction->interact(row[0], dt);
+                    update->update(row[0], dt);
+                });
+            }
+
+            /// Read fresh offsets after a possible resize of the fluid-to-wall relation.
+            const SPH::UnsignedInt* fluidOffsets()
+            {
+                return wall_.fluidToWall().dvParticleOffset()->DelegatedData(GpuExecutionPolicy{});
+            }
+
+        private:
+            WallParticleGroup& wall_;
+            const std::size_t sampleCount_; ///< Fixed at binding. Do not read a managed counter during GPU work.
+            Momentum momentum_;
+            Density density_;
+            Reaction reaction_;
+
+        public:
+            SPH::execution::Implementation<GpuExecutionPolicy, Momentum, typename Momentum::InteractKernel>
+                momentumKernel_{momentum_};
+            SPH::execution::Implementation<GpuExecutionPolicy, Density, typename Density::InteractKernel>
+                densityKernel_{density_};
+
+        private:
+            SPH::execution::Implementation<GpuExecutionPolicy, Reaction, typename Reaction::InteractKernel>
+                reactionKernel_{reaction_};
+            SPH::execution::Implementation<GpuExecutionPolicy, Reaction, typename Reaction::UpdateKernel>
+                updateKernel_{reaction_};
+        };
+
+        /// Submit both CK acoustic halves as a single dependency chain on the native queue.
+        /// @tparam t_correction Gradient correction selected when the solver is initialized.
+        template <class t_correction>
+        class GpuAcousticStep final : public SPH::BaseDynamics<void>
+        {
+            using Inner = SPH::Inner<SPH::OneLevel, Riemann, t_correction>;
+            using Momentum = SPH::fluid_dynamics::AcousticStep1stHalf<Inner>;
+            using Density = SPH::fluid_dynamics::AcousticStep2ndHalf<Inner>;
+            using Wall = GpuAcousticWall<t_correction>;
+
+            /// Evaluate the native pressure flux in CSR order. Within an advection window
+            /// the particle positions and directed neighbor indices are fixed.
+            class MomentumKernel : public Momentum::InteractKernel
+            {
+            public:
+                using Momentum::InteractKernel::InteractKernel;
+
+                /// At the first evaluation populate one derivative per directed neighbor.
+                void interact(std::size_t row, Real* derivatives, bool refresh)
+                {
+                    using Pressure = typename t_correction::CorrectionDataType;
+                    const Real pressure = this->p_[row];
+                    SPH::Vecd force = SPH::Vecd::Zero();
+                    Real dissipation = 0;
+                    for (auto pair = this->FirstNeighbor(row); pair != this->LastNeighbor(row); ++pair)
+                    {
+                        const auto neighbor = this->neighbor_index_[pair];
+                        const Real derivative = refresh ? this->dW_ij(row, neighbor) : derivatives[pair];
+                        if (refresh && derivatives)
+                        {
+                            derivatives[pair] = derivative;
+                        }
+                        const Real gradient = derivative * this->Vol_[neighbor];
+                        const auto direction = this->e_ij(row, neighbor);
+                        const Real otherPressure = this->p_[neighbor];
+                        const auto flux = this->riemann_.AverageP(row, neighbor,
+                            static_cast<Pressure>(this->correction_(neighbor, row) * pressure),
+                            static_cast<Pressure>(this->correction_(row) * otherPressure));
+                        force -= flux * 2.0 * gradient * direction;
+                        dissipation += this->riemann_.DissipativeUJump(row, neighbor, pressure - otherPressure) * gradient;
+                    }
+                    this->force_[row] += force * this->Vol_[row];
+                    this->compression_rate_[row] = dissipation * this->compression_[row];
+                }
+            };
+
+            /// Reuse the derivative while evaluating the second half with the updated velocities.
+            class DensityKernel : public Density::InteractKernel
+            {
+            public:
+                using Density::InteractKernel::InteractKernel;
+
+                /// Preserve the native pressure dissipation, gradient correction and neighbor order.
+                void interact(std::size_t row, const Real* derivatives)
+                {
+                    const SPH::Vecd velocity = this->vel_[row];
+                    Real divergence = 0;
+                    SPH::Vecd dissipation = SPH::Vecd::Zero();
+                    for (auto pair = this->FirstNeighbor(row); pair != this->LastNeighbor(row); ++pair)
+                    {
+                        const auto neighbor = this->neighbor_index_[pair];
+                        const Real derivative = derivatives ? derivatives[pair] : this->dW_ij(row, neighbor);
+                        const Real gradient = derivative * this->Vol_[neighbor];
+                        const auto direction = this->e_ij(row, neighbor);
+                        const SPH::Vecd otherVelocity = this->vel_[neighbor];
+                        const SPH::Vecd average = this->riemann_.AverageV(row, neighbor, velocity, otherVelocity);
+                        divergence += 2.0 * (velocity - average).dot(this->correction_(row) * direction) * gradient;
+                        const Real jump = (velocity - otherVelocity).dot(direction);
+                        dissipation += this->riemann_.DissipativePJump(row, neighbor, jump) * gradient * direction;
+                    }
+                    this->compression_rate_[row] += divergence * this->compression_[row];
+                    this->force_[row] = dissipation * this->Vol_[row];
+                }
+            };
+
+        public:
+            /// Preserve the native inner, fixed-wall, moving-wall accumulation order.
+            GpuAcousticStep(SPH::Inner<>& inner, WallParticleGroup* fixed, WallParticleGroup* moving,
+                            const std::vector<JetInlet>& inlets)
+                : inner_(inner), inlets_(inlets), momentum_(inner), density_(inner)
+            {
+                momentum_.registerComputingKernel(&momentumKernel_);
+                density_.registerComputingKernel(&densityKernel_);
+                if (fixed)
+                {
+                    fixed_ = std::make_unique<Wall>(*fixed);
+                }
+                if (moving)
+                {
+                    moving_ = std::make_unique<Wall>(*moving);
+                }
+            }
+
+            /// Each fluid row owns its force and compression rate. Only pressure and velocity
+            /// cross row boundaries. Wall reactions must see the old density before the last pass.
+            void exec(Real dt) override
+            {
+                // A restored solver has no derivative cache, even in the middle of a window.
+                const std::size_t neighborCapacity = inner_.dvNeighborIndex()->getSize();
+                const bool grew = neighborCapacity > neighborCapacity_;
+                if (grew)
+                {
+                    reserveDerivatives(neighborCapacity);
+                }
+                auto* derivatives = derivatives_.get();
+                const bool refresh = !derivatives || grew || !this->checkNewlyUpdated();
+                this->setUpdated(inner_.getSPHBody());
+                auto& queue = SPH::execution::execution_instance.getQueue();
+                auto& particles = inner_.getSPHBody().getBaseParticles();
+                const auto count = particles.TotalRealParticles();
+                const sycl::range<1> rows(count);
+                auto* initialize = initializeKernel_.getComputingKernel();
+                auto* momentum = momentumKernel_.getComputingKernel();
+                auto* velocity = velocityKernel_.getComputingKernel();
+                auto* displacement = displacementKernel_.getComputingKernel();
+                auto* density = densityKernel_.getComputingKernel();
+                auto* update = updateKernel_.getComputingKernel();
+                auto* fixedMomentum = fixed_ ? fixed_->momentumKernel_.getComputingKernel() : nullptr;
+                auto* movingMomentum = moving_ ? moving_->momentumKernel_.getComputingKernel() : nullptr;
+                auto* fixedDensity = fixed_ ? fixed_->densityKernel_.getComputingKernel() : nullptr;
+                auto* movingDensity = moving_ ? moving_->densityKernel_.getComputingKernel() : nullptr;
+                const auto* fixedOffsets = fixed_ ? fixed_->fluidOffsets() : nullptr;
+                const auto* movingOffsets = moving_ ? moving_->fluidOffsets() : nullptr;
+
+                const auto* sortedRows = inlets_.empty()
+                    ? nullptr
+                    : particles.getVariableByName<SPH::UnsignedInt>("SortedID")->DelegatedData(GpuExecutionPolicy{});
+                const auto pressuresReady = queue.parallel_for(rows, [=](sycl::id<1> row)
+                {
+                    initialize->initialize(row[0], dt);
+                });
+                auto velocitiesReady = queue.parallel_for(rows, pressuresReady, [=](sycl::id<1> row)
+                {
+                    const auto i = row[0];
+                    momentum->interact(i, derivatives, refresh);
+                    if (fixedOffsets && fixedOffsets[i] != fixedOffsets[i + 1])
+                    {
+                        fixedMomentum->interact(i, dt);
+                    }
+                    if (movingOffsets && movingOffsets[i] != movingOffsets[i + 1])
+                    {
+                        movingMomentum->interact(i, dt);
+                    }
+                    velocity->update(i, dt);
+                });
+
+                for (const auto& inlet : inlets_)
+                {
+                    velocitiesReady = inlet.launchUpdateVelocity(queue, velocitiesReady, sortedRows);
+                }
+
+                const auto ratesReady = queue.parallel_for(rows, velocitiesReady, [=](sycl::id<1> row)
+                {
+                    const auto i = row[0];
+                    displacement->initialize(i, dt);
+                    density->interact(i, derivatives);
+                    if (fixedOffsets && fixedOffsets[i] != fixedOffsets[i + 1])
+                    {
+                        fixedDensity->interact(i, dt);
+                    }
+                    if (movingOffsets && movingOffsets[i] != movingOffsets[i + 1])
+                    {
+                        movingDensity->interact(i, dt);
+                    }
+                });
+
+                // Pressure reactions read the same velocities, but write only wall rows.
+                dependencies_.clear();
+                dependencies_.push_back(ratesReady);
+                for (auto* wall : {fixed_.get(), moving_.get()})
+                {
+                    if (wall)
+                    {
+                        dependencies_.push_back(wall->launchReaction(queue, velocitiesReady, dt));
+                    }
+                }
+                queue.parallel_for(rows, dependencies_, [=](sycl::id<1> row)
+                {
+                    update->update(row[0], dt);
+                }).wait_and_throw();
+            }
+
+        private:
+            /// A derivative is optional. Reserve at most a quarter of currently free device
+            /// memory and retry only when the native neighbor table grows. Both halves can
+            /// evaluate the same native derivative directly when there is no cache.
+            void reserveDerivatives(std::size_t neighborCapacity)
+            {
+                derivatives_.reset();
+                neighborCapacity_ = neighborCapacity;
+                std::size_t freeBytes = 0;
+                std::size_t totalBytes = 0;
+                if (cuMemGetInfo(&freeBytes, &totalBytes) != CUDA_SUCCESS ||
+                    neighborCapacity > freeBytes / (4 * sizeof(Real)))
+                {
+                    return;
+                }
+                try
+                {
+                    derivatives_.reset(SPH::allocateDeviceOnly<Real>(neighborCapacity));
+                }
+                catch (const sycl::exception& error)
+                {
+                    if (error.code() != sycl::errc::memory_allocation)
+                    {
+                        throw;
+                    }
+                }
+            }
+
+            SPH::Inner<>& inner_;
+            DeviceArray<Real> derivatives_{nullptr, SPH::freeDeviceData<Real>}; ///< dW per directed fluid pair.
+            std::size_t neighborCapacity_{0}; ///< Last allocation decision, including uncached runs.
+            const std::vector<JetInlet>& inlets_;
+            Momentum momentum_;
+            Density density_;
+            std::unique_ptr<Wall> fixed_;
+            std::unique_ptr<Wall> moving_;
+            std::vector<sycl::event> dependencies_; ///< Fluid rates and one event per active wall group.
+            SPH::execution::Implementation<GpuExecutionPolicy, Momentum, typename Momentum::InitializeKernel>
+                initializeKernel_{momentum_};
+            SPH::execution::Implementation<GpuExecutionPolicy, Momentum, MomentumKernel>
+                momentumKernel_{momentum_};
+            SPH::execution::Implementation<GpuExecutionPolicy, Momentum, typename Momentum::UpdateKernel>
+                velocityKernel_{momentum_};
+            SPH::execution::Implementation<GpuExecutionPolicy, Density, typename Density::InitializeKernel>
+                displacementKernel_{density_};
+            SPH::execution::Implementation<GpuExecutionPolicy, Density, DensityKernel>
+                densityKernel_{density_};
+            SPH::execution::Implementation<GpuExecutionPolicy, Density, typename Density::UpdateKernel>
+                updateKernel_{density_};
+        };
+#endif
+
 
         /// Build sections in each nozzle's own plane and recover the layer order after native sorting.
         std::vector<JetInlet> initializeJets(const std::vector<FluidJet>& jets, const FluidProperties& properties,
                                              const FluidConfig& config, const SPHBackendFastStartData* saved)
         {
             const Real spacing = properties.spacing_;
-            const Real maxRows = std::numeric_limits<SPH::UnsignedInt>::max() - 1;
+            const Real maxRows = static_cast<Real>(std::numeric_limits<SPH::UnsignedInt>::max() - 1);
             std::vector<JetInlet> inlets;
             for (const auto& jet : jets)
             {
@@ -1109,7 +1729,10 @@ namespace fundem
         tbb::task_arena cpuArena_;
         using PendingAcousticStep = SPHFastStartPendingAcousticStep;
 
-        Impl(const FluidConfig& config,
+        /// Creates policy-specific native operators once, before accepting state.
+        /// @tparam t_policy Host or device policy for both the fluid and its walls.
+        template <class t_policy>
+        Impl(t_policy policy, const FluidConfig& config,
              const FluidProperties& properties,
              const std::vector<FluidParticleInput>& fluid,
              const std::vector<WallSample>& walls,
@@ -1130,11 +1753,14 @@ namespace fundem
             {
                 inlets_ = initializeJets(jets, properties, config, saved);
                 published_.jetCount_ = inlets_.size();
-                initializeBodies(config, properties, fluid, initialWallMotions, gravity, timeOrigin, saved);
+                initializeBodies(policy, config, properties, fluid, initialWallMotions, gravity, timeOrigin, saved);
             });
         }
 
-        void initializeBodies(const FluidConfig& config,
+        /// Creates native bodies and initializes their particle fields.
+        /// @tparam t_policy Execution policy of the native operators.
+        template <class t_policy>
+        void initializeBodies(t_policy policy, const FluidConfig& config,
                               const FluidProperties& properties,
                               const std::vector<FluidParticleInput>& fluid,
                               const std::vector<WallMotion>& initialWallMotions,
@@ -1198,37 +1824,23 @@ namespace fundem
             if (!fixed.empty())
             {
                 fixedWall_ = std::make_unique<WallParticleGroup>(
-                    system_, fluid_, bounds_, wallSamples_, initialWallMotions,
+                    policy, system_, fluid_, bounds_, wallSamples_, initialWallMotions,
                     std::move(fixed), false, smoothingRatio);
             }
             if (!moving.empty())
             {
                 movingWall_ = std::make_unique<WallParticleGroup>(
-                    system_, fluid_, bounds_, wallSamples_, initialWallMotions,
+                    policy, system_, fluid_, bounds_, wallSamples_, initialWallMotions,
                     std::move(moving), true, smoothingRatio);
             }
             dynamics_ = std::make_unique<FluidDynamics>(
-                fluid_, gravity, config.referenceVelocity_, config.kernelCorrection_);
+                policy, fluid_, gravity, config.referenceVelocity_, config.kernelCorrection_,
+                fixedWall_.get(), movingWall_.get(), inlets_);
             if (properties.surfaceTension_ > 0)
             {
                 surfaceTension_ = std::make_unique<detail::SPHSurfaceTension>(
-                    fluid_, dynamics_->inner_, properties, !inlets_.empty());
+                    fluid_, dynamics_->inner_, properties, !inlets_.empty(), policy);
             }
-            for (auto* wall : {fixedWall_.get(), movingWall_.get()})
-            {
-                if (wall)
-                {
-                    dynamics_->addWall(*wall);
-                }
-            }
-            for (auto* wall : {fixedWall_.get(), movingWall_.get()})
-            {
-                if (wall)
-                {
-                    dynamics_->addWallReaction(*wall);
-                }
-            }
-
             originalId_ = fluidRows_->getVariableDataByName<SPH::UnsignedInt>("OriginalID");
             position_ = fluidRows_->getVariableDataByName<SPH::Vecd>("Position");
             velocity_ = fluidRows_->getVariableDataByName<SPH::Vecd>("Velocity");
@@ -1236,12 +1848,18 @@ namespace fundem
             compression_ = fluidRows_->getVariableDataByName<SPH::Real>("Compression");
             for (auto& inlet : inlets_)
             {
-                inlet.bindVelocityCondition(fluid_, properties.spacing_);
+                inlet.bindVelocityCondition(fluid_, properties.spacing_, policy);
             }
             candidateWallLoads_.reserve(initialWallMotions.size());
+#if FUNDEMGAMMA_SPH_HAS_GPU
+            if constexpr (std::is_same_v<t_policy, GpuExecutionPolicy>)
+            {
+                gpuQueue_ = &SPH::execution::execution_instance.getQueue();
+            }
+#endif
             if (saved)
             {
-                restoreFastStart(*saved);
+                restoreFastStart(*saved, policy);
                 return;
             }
 
@@ -1257,10 +1875,21 @@ namespace fundem
                 pressure[row] = equationOfState_->getPressure(density_[row]);
             }
 
+#if FUNDEMGAMMA_SPH_HAS_GPU
+            if constexpr (std::is_same_v<t_policy, GpuExecutionPolicy>)
+            {
+                // Some CK constructors delegate fields before we finish setting their initial values.
+                fluidRows_->getVariableByName<SPH::Vecd>("Velocity")->finalizeLoadIn(policy);
+                for (const char* field : {"Mass", "Density", "Compression", "Pressure"})
+                {
+                    fluidRows_->getVariableByName<SPH::Real>(field)->finalizeLoadIn(policy);
+                }
+            }
+#endif
             injectJetParticles(0);
             if (fluidRows_->TotalRealParticles() > 0)
             {
-                dynamics_->gravityForce_.exec();
+                dynamics_->gravityForce_->exec();
                 refreshRelations(true);
             }
             else if (fixedWall_)
@@ -1272,6 +1901,210 @@ namespace fundem
             published_.acceptedTime_ = timeOrigin;
             published_.positionCommitTime_ = timeOrigin;
         }
+
+#if FUNDEMGAMMA_SPH_HAS_GPU
+        /// Each native wall group has its own row numbering, in binding order within the group.
+        void bindDeviceWalls(const std::vector<SPHFastStartBinding>& bindings,
+                             const std::vector<WallMotion>& acceptedMotions)
+        {
+            if (bindings.empty())
+            {
+                return;
+            }
+
+            // Each group reads a contiguous chunk of samples belonging to exactly one owner.
+            constexpr std::size_t k_samplesPerChunk = 1024;
+            std::vector<std::array<std::size_t, 3>> chunks;
+            std::vector<std::size_t> chunkOffsets{0};
+            std::vector<WallLoad> loads(bindings.size());
+            std::vector<WallSample> movingSamples;
+            std::size_t fixedCount = 0;
+            std::size_t next = 0;
+            for (std::size_t owner = 0; owner < bindings.size(); ++owner)
+            {
+                const bool moving = bindings[owner].moving_;
+                loads[owner].torqueCenter_ = initialWallMotions_[owner].position_;
+                const auto firstSample = moving ? movingSamples.size() : fixedCount;
+                while (next < wallSamples_.size() && wallSamples_[next].ownerIndex_ == owner)
+                {
+                    if (moving)
+                    {
+                        movingSamples.push_back(wallSamples_[next]);
+                    }
+                    else
+                    {
+                        ++fixedCount;
+                    }
+                    ++next;
+                }
+                const auto endSample = moving ? movingSamples.size() : fixedCount;
+                for (auto begin = firstSample; begin < endSample; begin += k_samplesPerChunk)
+                {
+                    chunks.push_back({owner, begin, std::min(begin + k_samplesPerChunk, endSample)});
+                }
+                chunkOffsets.push_back(chunks.size());
+            }
+            if (next != wallSamples_.size())
+            {
+                throw std::logic_error("GPU wall samples must be grouped by their owner.");
+            }
+            uploadDeviceArray(deviceBindings_, bindings);
+            uploadDeviceArray(deviceWallChunkOffsets_, chunkOffsets);
+            wallChunkCount_ = chunks.size();
+            if (!chunks.empty())
+            {
+                uploadDeviceArray(deviceWallChunks_, chunks);
+                deviceWallChunkLoads_.reset(SPH::allocateDeviceOnly<std::array<Vec3, 2>>(wallChunkCount_));
+                if (!deviceWallChunkLoads_)
+                {
+                    throw std::bad_alloc();
+                }
+            }
+            // A restart can occur while DEM is still using the last published reaction.
+            uploadDeviceArray(deviceWallLoads_, published_.wallLoads_.empty() ? loads : published_.wallLoads_);
+            uploadDeviceArray(deviceAccumulatedLoads_, loads);
+            if (!movingSamples.empty())
+            {
+                uploadDeviceArray(deviceMovingSamples_, movingSamples);
+                uploadDeviceArray(deviceWallRadii_, wallRadii_);
+                uploadDeviceArray(devicePreviousMotions_, acceptedMotions);
+                uploadDeviceArray(deviceCurrentMotions_, acceptedMotions);
+                maximumWallSpeed_.reset(SPH::allocateHostStaging<Real>(1));
+                if (!maximumWallSpeed_)
+                {
+                    throw std::bad_alloc();
+                }
+                maximumWallSpeed_[0] = 0;
+            }
+        }
+
+        /// Borrow a native device column only for the duration of a synchronous launch.
+        static SPH::Vecd* wallField(WallParticleGroup* group, const char* name)
+        {
+            return group ? group->particles().getVariableByName<SPH::Vecd>(name)->DelegatedData(GpuExecutionPolicy{})
+                         : nullptr;
+        }
+
+        /// Refresh velocity and acceleration at every acoustic start. Keep geometry aligned with its neighbors.
+        void launchUpdateMovingSamples(Real fraction, bool updateGeometry)
+        {
+            auto* positions = wallField(movingWall_.get(), "Position");
+            auto* normals = wallField(movingWall_.get(), "NormalDirection");
+            auto* velocities = wallField(movingWall_.get(), "Velocity");
+            auto* accelerations = wallField(movingWall_.get(), "Acceleration");
+            const auto* samples = deviceMovingSamples_.get();
+            const auto* previous = devicePreviousMotions_.get();
+            const auto* current = deviceCurrentMotions_.get();
+            const auto count = movingWall_->particles().TotalRealParticles();
+            gpuQueue_->parallel_for(sycl::range<1>(count), [=](sycl::id<1> item)
+            {
+                const auto row = item[0];
+                const auto& sample = samples[row];
+                auto motion = current[sample.ownerIndex_];
+                interpolateWallPose(motion, previous[sample.ownerIndex_], fraction);
+                Vec3 position, normal, velocity, acceleration;
+                transformWallSample(position, normal, velocity, acceleration, sample, motion);
+                if (updateGeometry)
+                {
+                    positions[row] = toSphinxsysVector(position);
+                    normals[row] = toSphinxsysVector(normal);
+                }
+                velocities[row] = toSphinxsysVector(velocity);
+                accelerations[row] = toSphinxsysVector(acceleration);
+            }).wait_and_throw();
+        }
+
+        /// Reduce wall samples in parallel, then shift each torque to the start of the exchange
+        /// before accumulating the duration-weighted reaction. No floating-point atomic updates.
+        void launchAccumulateWallLoads(const PendingAcousticStep& step, Real exchangeStartTime, Real demEndpointTime)
+        {
+            const auto* fixedPositions = wallField(fixedWall_.get(), "Position");
+            const auto* fixedForces = wallField(fixedWall_.get(), "Force");
+            const auto* fixedPriorForces = wallField(fixedWall_.get(), "ForcePrior");
+            const auto* movingPositions = wallField(movingWall_.get(), "Position");
+            const auto* movingForces = wallField(movingWall_.get(), "Force");
+            const auto* movingPriorForces = wallField(movingWall_.get(), "ForcePrior");
+            const auto* previous = devicePreviousMotions_.get();
+            const auto* current = deviceCurrentMotions_.get();
+            const auto* bindings = deviceBindings_.get();
+            const auto* chunkOffsets = deviceWallChunkOffsets_.get();
+            const auto* chunks = deviceWallChunks_.get();
+            auto* partialLoads = deviceWallChunkLoads_.get();
+            auto* totals = deviceAccumulatedLoads_.get();
+            const Real endTime = step.endTime_;
+            const bool first = step.startTime_ == exchangeStartTime;
+            // The accepted exchange spans a positive number of DEM steps.
+            const Real duration = demEndpointTime - exchangeStartTime;
+            const Real fraction = (step.startTime_ - exchangeStartTime) / duration;
+            const Real weight = (endTime - step.startTime_) / duration;
+            const auto acousticCenter = [=](std::size_t owner)
+            {
+                return bindings[owner].moving_
+                    ? lerp(previous[owner].position_, current[owner].position_, fraction)
+                    : totals[owner].torqueCenter_;
+            };
+
+            sycl::event partialsReady;
+            if (wallChunkCount_ > 0)
+            {
+                constexpr std::size_t k_groupSize = 128;
+                const sycl::nd_range<1> work{wallChunkCount_ * k_groupSize, k_groupSize};
+                partialsReady = gpuQueue_->parallel_for(work, [=](sycl::nd_item<1> item)
+                {
+                    const auto chunk = item.get_group_linear_id();
+                    const auto lane = item.get_local_linear_id();
+                    const auto [owner, begin, end] = chunks[chunk];
+                    const bool moving = bindings[owner].moving_;
+                    const auto* positions = moving ? movingPositions : fixedPositions;
+                    const auto* forces = moving ? movingForces : fixedForces;
+                    const auto* priorForces = moving ? movingPriorForces : fixedPriorForces;
+                    const Vec3 center = acousticCenter(owner);
+                    Vec3 force{};
+                    Vec3 torque{};
+                    for (auto sample = begin + lane; sample < end; sample += k_groupSize)
+                    {
+                        const SPH::Vecd reaction = forces[sample] + priorForces[sample];
+                        const auto& point = positions[sample];
+                        const Vec3 sampleForce{reaction[0], reaction[1], reaction[2]};
+                        const Vec3 leverArm{point[0] - center.x, point[1] - center.y, point[2] - center.z};
+                        force += sampleForce;
+                        torque += cross(leverArm, sampleForce);
+                    }
+                    for (std::size_t axis = 0; axis < Vec3::size(); ++axis)
+                    {
+                        force[axis] = sycl::reduce_over_group(item.get_group(), force[axis], sycl::plus<Real>{});
+                        torque[axis] = sycl::reduce_over_group(item.get_group(), torque[axis], sycl::plus<Real>{});
+                    }
+                    if (lane == 0)
+                    {
+                        partialLoads[chunk] = {force, torque};
+                    }
+                });
+            }
+            gpuQueue_->parallel_for(sycl::range<1>(initialWallMotions_.size()), partialsReady, [=](sycl::id<1> item)
+            {
+                const auto owner = item[0];
+                auto& load = totals[owner];
+                if (bindings[owner].moving_)
+                {
+                    load.torqueCenter_ = previous[owner].position_;
+                }
+                const Vec3 center = acousticCenter(owner);
+                Vec3 force{};
+                Vec3 torque{};
+                for (auto chunk = chunkOffsets[owner]; chunk < chunkOffsets[owner + 1]; ++chunk)
+                {
+                    force += partialLoads[chunk][0];
+                    torque += partialLoads[chunk][1];
+                }
+                torque += cross(center - load.torqueCenter_, force);
+                load.force_ = (first ? Vec3{} : load.force_) + weight * force;
+                load.torque_ = (first ? Vec3{} : load.torque_) + weight * torque;
+                load.wallMotionTime_ = exchangeStartTime;
+                load.sampleTime_ = endTime;
+            }).wait_and_throw();
+        }
+#endif
 
         /// Next start or layer crossing, measured from the uninterrupted native clock.
         Real nextJetEvent() const
@@ -1310,35 +2143,48 @@ namespace fundem
                     throw std::length_error("The reserved SPH inlet rows are exhausted.");
                 }
 
-                // Initialize all native columns, including the history used in force-prior differencing.
-                const Real spacing = properties_.spacing_;
-                SPHFastStartFluidRow particle;
-                particle.velocity_ = inlet.velocity_;
-                particle.density_ = properties_.referenceDensity_;
-                particle.compression_ = 1;
-                particle.volume_ = particle.referenceVolume_ = spacing * spacing * spacing;
-                particle.mass_ = particle.volume_ * particle.density_;
-                particle.forcePrior_ = particle.gravityForce_ = particle.previousGravityForce_ =
-                    particle.mass_ * gravity_;
-                particle.linearCorrectionMatrix_ = Mat3::identity();
-                std::vector<SPHFastStartFluidRow> newRows;
-                newRows.reserve(newCount);
-                while (inlet.layerStarts_.size() < target)
+                const auto firstLayer = inlet.layerStarts_.size();
+                for (auto layer = firstLayer; layer < target; ++layer)
                 {
-                    const auto layer = inlet.layerStarts_.size();
-                    inlet.layerStarts_.push_back(oldCount + newRows.size());
-                    const Real timeToOutlet = (layer + 0.5) * inlet.layerPeriod_ - (time - inlet.source_.startTime_);
-                    for (const auto& point : inlet.section_)
-                    {
-                        particle.originalId_ = oldCount + newRows.size();
-                        particle.position_ = point - timeToOutlet * inlet.velocity_;
-                        newRows.push_back(particle);
-                    }
+                    inlet.layerStarts_.push_back(oldCount + (layer - firstLayer) * inlet.section_.size());
                 }
-                visitFluidCheckpointColumns([&](const char* name, auto member)
+#if FUNDEMGAMMA_SPH_HAS_GPU
+                if (gpuQueue_)
                 {
-                    restoreCheckpointColumn(*fluidRows_, newRows, name, member, oldCount);
-                }, config_.kernelCorrection_, properties_.surfaceTension_ > 0);
+                    inlet.launchInject(*gpuQueue_, *fluidRows_, properties_, gravity_, oldCount, firstLayer, time,
+                                       config_.kernelCorrection_);
+                }
+                else
+#endif
+                {
+                    // Initialize all native columns, including the history used in force-prior differencing.
+                    const Real spacing = properties_.spacing_;
+                    SPHFastStartFluidRow particle;
+                    particle.velocity_ = inlet.velocity_;
+                    particle.density_ = properties_.referenceDensity_;
+                    particle.compression_ = 1;
+                    particle.volume_ = particle.referenceVolume_ = spacing * spacing * spacing;
+                    particle.mass_ = particle.volume_ * particle.density_;
+                    particle.forcePrior_ = particle.gravityForce_ = particle.previousGravityForce_ =
+                        particle.mass_ * gravity_;
+                    particle.linearCorrectionMatrix_ = Mat3::identity();
+                    std::vector<SPHFastStartFluidRow> newRows;
+                    newRows.reserve(newCount);
+                    for (auto layer = firstLayer; layer < target; ++layer)
+                    {
+                        const Real timeToOutlet = (layer + 0.5) * inlet.layerPeriod_ - (time - inlet.source_.startTime_);
+                        for (const auto& point : inlet.section_)
+                        {
+                            particle.originalId_ = oldCount + newRows.size();
+                            particle.position_ = point - timeToOutlet * inlet.velocity_;
+                            newRows.push_back(particle);
+                        }
+                    }
+                    visitFluidCheckpointColumns([&](const char* name, auto member)
+                    {
+                        restoreCheckpointColumn(*fluidRows_, newRows, CpuExecutionPolicy{}, name, member, oldCount);
+                    }, config_.kernelCorrection_, properties_.surfaceTension_ > 0);
+                }
                 fluidRows_->svTotalRealParticles()->setValue(static_cast<SPH::UnsignedInt>(oldCount + newCount));
             }
         }
@@ -1350,6 +2196,23 @@ namespace fundem
             {
                 return;
             }
+#if FUNDEMGAMMA_SPH_HAS_GPU
+            if (gpuQueue_)
+            {
+                const auto count = fluidRows_->TotalRealParticles();
+                if (count != 0)
+                {
+                    const GpuExecutionPolicy policy{};
+                    const auto* ids = fluidRows_->getVariableByName<SPH::UnsignedInt>("OriginalID")->DelegatedData(policy);
+                    auto* rows = fluidRows_->getVariableByName<SPH::UnsignedInt>("SortedID")->DelegatedData(policy);
+                    gpuQueue_->parallel_for(sycl::range<1>(count), [=](sycl::id<1> index)
+                    {
+                        rows[ids[index[0]]] = static_cast<SPH::UnsignedInt>(index[0]);
+                    }).wait_and_throw();
+                }
+                return;
+            }
+#endif
             auto* sorted = fluidRows_->ParticleSortedIds();
             for (SPH::UnsignedInt row = 0; row < fluidRows_->TotalRealParticles(); ++row)
             {
@@ -1377,18 +2240,25 @@ namespace fundem
             return prepareStep(walls);
         }
 
-        /// Prepares native dynamics on the CPU arena with all lifecycle and wall-count preconditions established.
+        /// Prepares one acoustic step on the selected backend after validating the wall count.
         /// @param walls One motion per configured wall owner at the acoustic start.
         /// @param acousticLimit Native estimate already evaluated for the current fluid state [s].
+        /// @param wallFraction Interpolation fraction at the current acoustic start on the GPU.
         /// @return The prepared acoustic step duration [s].
-        Real prepareStep(const std::vector<WallMotion>& walls, Real acousticLimit = 0)
+        Real prepareStep(const std::vector<WallMotion>& walls, Real acousticLimit = 0,
+                         [[maybe_unused]] Real wallFraction = 0)
         {
             PendingAcousticStep step;
             step.startTime_ = published_.acceptedTime_;
-            step.ownerTorqueCenters_.reserve(walls.size());
-            for (std::size_t index = 0; index < walls.size(); ++index)
+#if FUNDEMGAMMA_SPH_HAS_GPU
+            if (!gpuQueue_)
+#endif
             {
-                step.ownerTorqueCenters_.push_back(fixedOwnerTorqueCenters_[index].value_or(walls[index].position_));
+                step.ownerTorqueCenters_.reserve(walls.size());
+                for (std::size_t index = 0; index < walls.size(); ++index)
+                {
+                    step.ownerTorqueCenters_.push_back(fixedOwnerTorqueCenters_[index].value_or(walls[index].position_));
+                }
             }
 
             try
@@ -1409,7 +2279,16 @@ namespace fundem
                     if (movingWall_)
                     {
                         // Both sides keep the geometry used by their neighbor lists for the whole window.
-                        movingWall_->updateWallKinematics<true>(wallSamples_, walls, newWindow);
+#if FUNDEMGAMMA_SPH_HAS_GPU
+                        if (gpuQueue_)
+                        {
+                            launchUpdateMovingSamples(wallFraction, newWindow);
+                        }
+                        else
+#endif
+                        {
+                            movingWall_->updateWallKinematics<true>(wallSamples_, walls, newWindow);
+                        }
                     }
                     if (newWindow)
                     {
@@ -1423,14 +2302,9 @@ namespace fundem
                             movingWall_->refreshWallCellList();
                             movingWall_->refreshRelations();
                         }
-                        dynamics_->compressionSummation_.exec();
-                        dynamics_->regularizeDensity_.exec();
-                        dynamics_->advectionSetup_.exec();
-                        advectionDt_ = dynamics_->advectionTimeStep_.exec();
-                        if (!(advectionDt_ > 0))
-                        {
-                            throw std::runtime_error("The SPHinXsys advection window must be positive.");
-                        }
+                        dynamics_->compressionSummation_->exec();
+                        dynamics_->regularizeDensity_->exec();
+                        dynamics_->advectionSetup_->exec();
                         dynamics_->updateViscosity();
                         if (surfaceTension_)
                         {
@@ -1454,13 +2328,30 @@ namespace fundem
                             }
                             surfaceTension_->computeSurfaceNormal();
                             surfaceTension_->computeSurfaceTensionForce();
+                        }
+                        // The new forces can shorten the acoustic limit but do not update velocity.
+                        step.dt_ = dynamics_->estimateTimeSteps(&advectionDt_);
+                        if (!(advectionDt_ > 0))
+                        {
+                            throw std::runtime_error("The SPHinXsys advection window must be positive.");
+                        }
+                        if (surfaceTension_)
+                        {
                             advectionDt_ = std::min(advectionDt_, surfaceTension_->timeStepLimit());
                         }
                     }
-
-                    // Viscosity can change the acceleration limit when opening a window.
-                    step.dt_ = newWindow || acousticLimit == 0 ? dynamics_->acousticTimeStep_.exec() : acousticLimit;
+                    else
+                    {
+                        step.dt_ = acousticLimit == 0 ? dynamics_->estimateTimeSteps() : acousticLimit;
+                    }
                     Real speedBound = 0;
+#if FUNDEMGAMMA_SPH_HAS_GPU
+                    if (gpuQueue_)
+                    {
+                        speedBound = maximumWallSpeed_ ? maximumWallSpeed_[0] : 0;
+                    }
+                    else
+#endif
                     if (movingWall_)
                     {
                         for (std::size_t owner = 0; owner < walls.size(); ++owner)
@@ -1524,7 +2415,7 @@ namespace fundem
                 throw std::logic_error("Prepare a SPHinXsys acoustic step before advancing it.");
             }
             if (!isFinite(DEMEndpointTime) || DEMEndpointTime < published_.DEMEndpointTime_ ||
-                !advancePreparedStepIfReady(DEMEndpointTime))
+                !advancePreparedStepIfReady(DEMEndpointTime, pending_->startTime_))
             {
                 throw std::invalid_argument("The pending SPHinXsys step does not fit the current DEM endpoint.");
             }
@@ -1533,7 +2424,7 @@ namespace fundem
         /// Advances the ready step on the native CPU arena after testing only its stored endpoint.
         /// @param DEMEndpointTime Validated DEM endpoint for the pending step [s].
         /// @return The new accepted SPH time [s], or no value if the step is left pending.
-        std::optional<Real> advancePreparedStepIfReady(Real DEMEndpointTime)
+        std::optional<Real> advancePreparedStepIfReady(Real DEMEndpointTime, [[maybe_unused]] Real exchangeStartTime)
         {
             const auto& step = *pending_;
             const Real endTime = step.endTime_;
@@ -1549,17 +2440,46 @@ namespace fundem
                     const bool hasFluid = fluidRows_->TotalRealParticles() != 0;
                     if (hasFluid)
                     {
-                        std::visit([&](auto& operators)
+#if FUNDEMGAMMA_SPH_HAS_GPU
+                        if (gpuQueue_)
                         {
-                            operators.advanceMomentum(step.dt_);
+                            try
+                            {
+                                // Only a new advection window changes the fluid neighbor geometry.
+                                if (advectionElapsed_ == 0)
+                                {
+                                    dynamics_->gpuAcousticStep_->setNotNewlyUpdated();
+                                }
+                                dynamics_->gpuAcousticStep_->exec(step.dt_);
+                            }
+                            catch (...)
+                            {
+                                // Drain sibling submissions before a failed step can release its buffers.
+                                gpuQueue_->wait();
+                                throw;
+                            }
+                        }
+                        else
+#endif
+                        {
+                            dynamics_->firstAcousticHalf_->exec(step.dt_);
                             for (auto& inlet : inlets_)
                             {
                                 inlet.updateVelocity(fluidRows_->ParticleSortedIds());
                             }
-                            operators.advanceDensity(step.dt_);
-                        }, dynamics_->interactions_);
+                            dynamics_->secondAcousticHalf_->exec(step.dt_);
+                        }
                     }
-                    collectWallLoads(candidateWallLoads_, step);
+#if FUNDEMGAMMA_SPH_HAS_GPU
+                    if (deviceWallLoads_)
+                    {
+                        launchAccumulateWallLoads(step, exchangeStartTime, DEMEndpointTime);
+                    }
+                    else
+#endif
+                    {
+                        collectWallLoads(candidateWallLoads_, step);
+                    }
                     auto& nativeTime = system_.svPhysicalTime();
                     const Real event = nextJetEvent();
                     const Real end = nativeTime.getValue() + step.dt_;
@@ -1573,7 +2493,7 @@ namespace fundem
                     {
                         if (hasFluid)
                         {
-                            dynamics_->updatePosition_.exec();
+                            dynamics_->updatePosition_->exec();
                             ++advectionStepIndex_;
                         }
                         advectionElapsed_ = 0;
@@ -1583,7 +2503,7 @@ namespace fundem
                         }
                         if (hasFluid && advectionStepIndex_ % k_sortInterval == 0)
                         {
-                            dynamics_->sort_.exec();
+                            dynamics_->sort_->exec();
                             updateJetRowIndices();
                         }
                     }
@@ -1591,7 +2511,21 @@ namespace fundem
                     {
                         advectionElapsed_ = 0;
                     }
-                    published_.wallLoads_.swap(candidateWallLoads_);
+#if FUNDEMGAMMA_SPH_HAS_GPU
+                    if (deviceWallLoads_)
+                    {
+                        if (endTime == DEMEndpointTime)
+                        {
+                            deviceWallLoads_.swap(deviceAccumulatedLoads_);
+                            devicePreviousMotions_.swap(deviceCurrentMotions_);
+                            wallSnapshotDirty_ = true;
+                        }
+                    }
+                    else
+#endif
+                    {
+                        published_.wallLoads_.swap(candidateWallLoads_);
+                    }
                     published_.DEMEndpointTime_ = DEMEndpointTime;
                     published_.acceptedTime_ = endTime;
                     if (positionCommitted)
@@ -1621,15 +2555,40 @@ namespace fundem
 
         Real acceptedTime() const noexcept { return published_.acceptedTime_; }
 
-        const std::vector<WallLoad>& wallLoads() const noexcept { return published_.wallLoads_; }
+        /// Copy only the published wall reactions when a host observer requests them.
+        const std::vector<WallLoad>& wallLoads()
+        {
+#if FUNDEMGAMMA_SPH_HAS_GPU
+            if (wallSnapshotDirty_)
+            {
+                requireHealthy();
+                published_.wallLoads_.resize(initialWallMotions_.size());
+                SPH::copyFromDevice(published_.wallLoads_.data(), deviceWallLoads_.get(), published_.wallLoads_.size());
+                wallSnapshotDirty_ = false;
+            }
+#endif
+            return published_.wallLoads_;
+        }
 
         /// Materializes particle fields only when a reader requests the accepted fluid state.
         const SPHCouplingResult& result()
         {
+            wallLoads();
             if (fluidSnapshotDirty_)
             {
                 requireHealthy();
-                published_.fluid_.resize(fluidRows_->TotalRealParticles());
+                // WSL cannot read the native managed count while CUDA integrates the DEM. The
+                // host schedule knows exactly which reserved rows are still inactive.
+                std::size_t rowCount = fluidRows_->ParticlesBound();
+                if (!inlets_.empty())
+                {
+                    --rowCount; // The native particle buffer retains one spare row.
+                    for (const auto& inlet : inlets_)
+                    {
+                        rowCount -= (inlet.layerCount_ - inlet.layerStarts_.size()) * inlet.section_.size();
+                    }
+                }
+                published_.fluid_.resize(rowCount);
                 cpuArena_.execute([&] { collectFluidState(published_.fluid_); });
                 fluidSnapshotDirty_ = false;
             }
@@ -1677,23 +2636,26 @@ namespace fundem
     private:
         friend class SPHBackend;
 
-        void restoreFastStart(const SPHBackendFastStartData& saved)
+        /// Restore the saved particle order and neighbor lists before continuing the open window.
+        /// @tparam t_policy Native particle and relation storage policy.
+        template <class t_policy>
+        void restoreFastStart(const SPHBackendFastStartData& saved, t_policy policy)
         {
             visitFluidCheckpointColumns([&](const char* name, auto member)
             {
-                restoreCheckpointColumn(*fluidRows_, saved.fluid_, name, member);
+                restoreCheckpointColumn(*fluidRows_, saved.fluid_, policy, name, member);
             }, config_.kernelCorrection_, properties_.surfaceTension_ > 0);
-            restoreCheckpointRelation(dynamics_->inner_, saved.innerRelation_);
+            restoreCheckpointRelation(dynamics_->inner_, saved.innerRelation_, policy);
             if (fixedWall_)
             {
-                fixedWall_->restoreFastStart(saved.fixedWall_);
+                fixedWall_->restoreFastStart(saved.fixedWall_, policy);
                 // Subsequent native relation refreshes reuse the fixed group's cell list.
                 fixedWall_->refreshWallCellList();
             }
             if (movingWall_)
             {
-                movingWall_->restoreFastStart(saved.movingWall_);
-                dynamics_->fluidCellListUpdate_.exec();
+                movingWall_->restoreFastStart(saved.movingWall_, policy);
+                dynamics_->fluidCellListUpdate_->exec();
             }
             updateJetRowIndices();
             published_ = saved.published_;
@@ -1721,7 +2683,7 @@ namespace fundem
 
         void refreshRelations(bool first)
         {
-            dynamics_->fluidCellListUpdate_.exec();
+            dynamics_->fluidCellListUpdate_->exec();
             if (first && fixedWall_)
             {
                 fixedWall_->refreshWallCellList();
@@ -1730,7 +2692,7 @@ namespace fundem
             {
                 movingWall_->refreshWallCellList();
             }
-            dynamics_->updateInner_.exec();
+            dynamics_->updateInner_->exec();
             for (auto* wall : {fixedWall_.get(), movingWall_.get()})
             {
                 if (wall)
@@ -1745,6 +2707,16 @@ namespace fundem
             // Compression follows the native sort, unlike transient density and half-step pressure.
             // Preserve the original input density exactly until the first acoustic step is accepted.
             const bool initial = advectionStepIndex_ == 0 && advectionElapsed_ == 0;
+#if FUNDEMGAMMA_SPH_HAS_GPU
+            if (gpuQueue_)
+            {
+                const GpuExecutionPolicy policy{};
+                fluidRows_->getVariableByName<SPH::UnsignedInt>("OriginalID")->prepareForOutput(policy);
+                fluidRows_->getVariableByName<SPH::Vecd>("Position")->prepareForOutput(policy);
+                fluidRows_->getVariableByName<SPH::Vecd>("Velocity")->prepareForOutput(policy);
+                fluidRows_->getVariableByName<SPH::Real>(initial ? "Density" : "Compression")->prepareForOutput(policy);
+            }
+#endif
             SPH::particle_for(CpuExecutionPolicy{}, SPH::IndexRange(0, rows.size()), [&](std::size_t row)
             {
                 const auto id = static_cast<std::size_t>(originalId_[row]);
@@ -1808,6 +2780,24 @@ namespace fundem
         SPH::WeaklyCompressibleFluid* equationOfState_{};
         SPHCouplingResult published_;
         std::vector<WallLoad> candidateWallLoads_;
+#if FUNDEMGAMMA_SPH_HAS_GPU
+        sycl::queue* gpuQueue_{nullptr}; ///< Borrowed only by a device-backed simulation.
+        DeviceArray<SPHFastStartBinding> deviceBindings_{nullptr, SPH::freeDeviceData<SPHFastStartBinding>};
+        std::size_t wallChunkCount_{}; ///< Number of fixed and moving wall sample chunks.
+        DeviceArray<std::size_t> deviceWallChunkOffsets_{nullptr, SPH::freeDeviceData<std::size_t>};
+        /// Owner index and half-open range in the corresponding native wall table.
+        DeviceArray<std::array<std::size_t, 3>> deviceWallChunks_{nullptr, SPH::freeDeviceData<std::array<std::size_t, 3>>};
+        /// Partial force and torque about the owner's acoustic start position.
+        DeviceArray<std::array<Vec3, 2>> deviceWallChunkLoads_{nullptr, SPH::freeDeviceData<std::array<Vec3, 2>>};
+        DeviceArray<WallSample> deviceMovingSamples_{nullptr, SPH::freeDeviceData<WallSample>};
+        DeviceArray<WallMotion> devicePreviousMotions_{nullptr, SPH::freeDeviceData<WallMotion>};
+        DeviceArray<WallMotion> deviceCurrentMotions_{nullptr, SPH::freeDeviceData<WallMotion>};
+        DeviceArray<Real> deviceWallRadii_{nullptr, SPH::freeDeviceData<Real>};
+        DeviceArray<Real> maximumWallSpeed_{nullptr, SPH::freeDeviceData<Real>}; ///< Pinned wall speed bound [m/s].
+        DeviceArray<WallLoad> deviceWallLoads_{nullptr, SPH::freeDeviceData<WallLoad>};
+        DeviceArray<WallLoad> deviceAccumulatedLoads_{nullptr, SPH::freeDeviceData<WallLoad>};
+        bool wallSnapshotDirty_{false}; ///< Published loads have not yet been requested on the host.
+#endif
         bool fluidSnapshotDirty_{true};
         std::optional<PendingAcousticStep> pending_;
         SPH::Real advectionDt_{};
@@ -1840,9 +2830,144 @@ namespace fundem
                                                 false, !jets.empty());
         const std::scoped_lock lock(nativeInitialization);
         initializeSphinxsysIO();
-        impl_ = std::make_unique<Impl>(config, properties, fluid, walls, initialWallMotions, gravity, timeOrigin,
+        impl_ = std::make_unique<Impl>(CpuExecutionPolicy{}, config, properties, fluid, walls, initialWallMotions, gravity, timeOrigin,
                                       cpuThreadCount, jets);
     }
+
+#if FUNDEMGAMMA_SPH_HAS_GPU
+    bool SPHBackend::isGpu() const noexcept
+    {
+        return impl_ && impl_->gpuQueue_ != nullptr;
+    }
+
+    void SPHBackend::validateGpuDevice()
+    {
+        const std::scoped_lock lock(nativeInitialization);
+        int deviceId = -1;
+        CUcontext context = nullptr;
+        if (cudaGetDevice(&deviceId) != cudaSuccess || cuCtxGetCurrent(&context) != CUDA_SUCCESS || !context)
+        {
+            throw std::runtime_error("Cannot identify the CUDA context selected for DEM.");
+        }
+
+        auto& queue = SPH::execution::execution_instance.getQueue();
+        const auto device = queue.get_device();
+        constexpr auto k_cudaBackend = sycl::backend::ext_oneapi_cuda;
+        if (queue.get_backend() != k_cudaBackend || !device.has(sycl::aspect::fp64) ||
+            !device.has(sycl::aspect::usm_device_allocations) || !device.has(sycl::aspect::usm_shared_allocations) ||
+            !device.has(sycl::aspect::usm_host_allocations))
+        {
+            throw std::runtime_error("SPH GPU execution requires an NVIDIA SYCL device with FP64 and host, device and shared USM.");
+        }
+        CUcontext queueContext = nullptr;
+        CUcontext activeContext = nullptr;
+        if (sycl::get_native<k_cudaBackend>(device) != deviceId ||
+            cuStreamGetCtx(sycl::get_native<k_cudaBackend>(queue), &queueContext) != CUDA_SUCCESS ||
+            queueContext != context ||
+            cuCtxGetCurrent(&activeContext) != CUDA_SUCCESS || activeContext != context)
+        {
+            throw std::runtime_error("SPH GPU execution requires SYCL and DEM to use the same CUDA device and context.");
+        }
+    }
+
+    void SPHBackend::initializeGpu(
+        const FluidConfig& config,
+        const std::vector<FluidParticleInput>& fluid,
+        const std::vector<WallSample>& walls,
+        const std::vector<WallMotion>& initialWallMotions,
+        const Vec3& gravity,
+        const std::vector<SPHFastStartBinding>& bindings,
+        const std::vector<FluidJet>& jets,
+        Real timeOrigin)
+    {
+        const auto properties = validateInputs(config, fluid, walls, initialWallMotions, gravity, timeOrigin,
+                                                false, !jets.empty());
+        const std::scoped_lock lock(nativeInitialization);
+        initializeSphinxsysIO();
+        auto backend = std::make_unique<Impl>(GpuExecutionPolicy{}, config, properties, fluid, walls,
+                                              initialWallMotions, gravity, timeOrigin, 1, jets);
+        backend->bindDeviceWalls(bindings, initialWallMotions);
+        impl_ = std::move(backend);
+    }
+
+    void SPHBackend::restoreFastStartGpu(const SPHFastStartData& data)
+    {
+        // readFastStartExtension already validated the native state before shifting the DEM time origin.
+        const auto& saved = data.backend_;
+        const auto fluid = makeCheckpointFluidInputs(saved);
+        const std::scoped_lock lock(nativeInitialization);
+        initializeSphinxsysIO();
+        auto backend = std::make_unique<Impl>(GpuExecutionPolicy{}, saved.config_, saved.properties_, fluid,
+                                              saved.wallSamples_, saved.initialWallMotions_, saved.gravity_,
+                                              saved.published_.acceptedTime_, 1, saved.jets_, &saved);
+        backend->bindDeviceWalls(data.wallBindings_, data.previousWallMotions_);
+        impl_ = std::move(backend);
+    }
+
+    const WallLoad* SPHBackend::deviceWallLoads() const
+    {
+        return impl_->deviceWallLoads_.get();
+    }
+
+    const SPHFastStartBinding* SPHBackend::deviceWallBindings() const
+    {
+        return impl_->deviceBindings_.get();
+    }
+
+    void SPHBackend::launchCaptureWallInterval(const Vec3* positions, const Quaternion* orientations, Real duration)
+    {
+        if (!impl_->devicePreviousMotions_)
+        {
+            return;
+        }
+
+        // The DEM stream has finished writing the borrowed CUDA columns. Only the global
+        // displacement bound returns to the host scheduler, once per exchange.
+        const auto* previous = impl_->devicePreviousMotions_.get();
+        auto* current = impl_->deviceCurrentMotions_.get();
+        const auto* bindings = impl_->deviceBindings_.get();
+        const auto* radii = impl_->deviceWallRadii_.get();
+        const auto* loads = impl_->deviceWallLoads_.get();
+        auto* maximum = impl_->maximumWallSpeed_.get();
+        const auto count = impl_->initialWallMotions_.size();
+        // A single group covers all owners in strides and publishes the scalar directly to pinned memory.
+        constexpr std::size_t k_groupSize = 128;
+        const sycl::nd_range<1> work{k_groupSize, k_groupSize};
+        impl_->gpuQueue_->parallel_for(work, [=](sycl::nd_item<1> item)
+        {
+            const auto lane = item.get_local_linear_id();
+            Real speedBound = 0;
+            for (auto owner = lane; owner < count; owner += k_groupSize)
+            {
+                if (!bindings[owner].moving_)
+                {
+                    continue;
+                }
+                const auto row = bindings[owner].levelSetRow_;
+                auto& motion = current[owner];
+                motion.position_ = positions[row];
+                motion.orientation_ = orientations[row];
+                const auto& load = loads[owner];
+                computeWallIntervalMotion(motion, previous[owner], duration, load.sampleTime_ - load.wallMotionTime_);
+                const Real speed = norm(motion.linearVelocity_) + norm(motion.angularVelocity_) * radii[owner];
+                speedBound = sycl::max(speedBound, speed);
+            }
+            speedBound = sycl::reduce_over_group(item.get_group(), speedBound, sycl::maximum<Real>{});
+            if (lane == 0)
+            {
+                maximum[0] = speedBound;
+            }
+        }).wait_and_throw();
+    }
+
+    void SPHBackend::downloadWallMotions(std::vector<WallMotion>& motions) const
+    {
+        if (impl_->devicePreviousMotions_)
+        {
+            SPH::copyFromDevice(motions.data(), impl_->devicePreviousMotions_.get(), motions.size());
+        }
+    }
+#endif
 
     bool SPHBackend::isInitialized() const noexcept { return static_cast<bool>(impl_); }
 
@@ -1866,7 +2991,7 @@ namespace fundem
         {
             return untilInjection;
         }
-        const Real limit = impl_->cpuArena_.execute([&] { return impl_->dynamics_->acousticTimeStep_.exec(); });
+        const Real limit = impl_->cpuArena_.execute([&] { return impl_->dynamics_->estimateTimeSteps(); });
         if (impl_->surfaceTension_)
         {
             const Real remaining = impl_->surfaceTension_->timeStepLimit() - impl_->advectionElapsed_;
@@ -1876,11 +3001,14 @@ namespace fundem
     }
 
     Real SPHBackend::advanceCouplingStep(
-        const std::vector<WallMotion>& walls, Real DEMEndpointTime, Real acousticLimit, Real demTimeStep)
+        const std::vector<WallMotion>& walls, Real DEMEndpointTime, Real acousticLimit, Real demTimeStep,
+        Real exchangeStartTime)
     {
         if (!impl_->pending_)
         {
-            impl_->prepareStep(walls, acousticLimit);
+            // advanceFluidTo only enters a positive exchange interval.
+            const Real fraction = (acceptedTime() - exchangeStartTime) / (DEMEndpointTime - exchangeStartTime);
+            impl_->prepareStep(walls, acousticLimit, fraction);
         }
         auto& step = *impl_->pending_;
         Real remaining = DEMEndpointTime - step.startTime_;
@@ -1906,7 +3034,7 @@ namespace fundem
             }
             step.endTime_ = DEMEndpointTime;
         }
-        return impl_->advancePreparedStepIfReady(DEMEndpointTime).value();
+        return impl_->advancePreparedStepIfReady(DEMEndpointTime, exchangeStartTime).value();
     }
 
     void SPHBackend::publishCouplingLoads(std::vector<WallLoad>& loads)
@@ -1983,7 +3111,7 @@ namespace fundem
         validateNativeCheckpoint(data, fluid);
         const std::scoped_lock lock(nativeInitialization);
         initializeSphinxsysIO();
-        impl_ = std::make_unique<Impl>(data.config_,
+        impl_ = std::make_unique<Impl>(CpuExecutionPolicy{}, data.config_,
                                        data.properties_,
                                        fluid,
                                        data.wallSamples_,

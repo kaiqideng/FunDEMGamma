@@ -307,6 +307,12 @@ namespace fundem
         /// Replaces the list of extra stored animation fields. An empty list selects the default fields.
         void setAnimationOutputFields(const AnimationOutputFields& extraFields);
 
+        /// Returns the execution mode selected during configuration.
+        DEMExecutionMode executionMode() const noexcept
+        {
+            return executionMode_;
+        }
+
         /// Returns the minimum world-space bounds of the search domain [m].
         const Vec3& minimumBoundary() const noexcept
         {
