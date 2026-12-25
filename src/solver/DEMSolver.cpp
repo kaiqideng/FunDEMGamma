@@ -891,8 +891,9 @@ namespace fundem
 #endif
         try
         {
-            if (executionMode_ == DEMExecutionMode::Cpu)
+            switch (executionMode_)
             {
+            case DEMExecutionMode::Cpu:
                 launchIntegrateVelocitiesCpu();
                 launchIntegratePosesCpu();
                 ++stepIndex_;
@@ -900,11 +901,10 @@ namespace fundem
                 prepareParticleInteractionsCpu();
                 updateParticleLoadsCpu(timeStep_);
                 launchIntegrateVelocitiesCpu();
-                return;
-            }
+                break;
+
+            case DEMExecutionMode::Gpu:
 #if FUNDEMGAMMA_HAS_CUDA
-            if (executionMode_ == DEMExecutionMode::Gpu)
-            {
                 launchIntegrateVelocitiesGpu(stream);
                 launchIntegratePosesGpu(stream);
                 ++stepIndex_;
@@ -912,9 +912,12 @@ namespace fundem
                 prepareParticleInteractionsGpu(stream);
                 updateParticleLoadsGpu(timeStep_, stream);
                 launchIntegrateVelocitiesGpu(stream);
-            }
-            else
-            {
+                throwOnCudaError(cudaStreamSynchronize(stream));
+#endif
+                break;
+
+            case DEMExecutionMode::Hybrid:
+#if FUNDEMGAMMA_HAS_CUDA
                 launchIntegrateVelocitiesHybrid(stream);
                 launchIntegratePosesHybrid(stream);
                 ++stepIndex_;
@@ -922,9 +925,10 @@ namespace fundem
                 prepareParticleInteractionsHybrid(stream);
                 updateParticleLoadsHybrid(timeStep_, stream);
                 launchIntegrateVelocitiesHybrid(stream);
-            }
-            throwOnCudaError(cudaStreamSynchronize(stream));
+                throwOnCudaError(cudaStreamSynchronize(stream));
 #endif
+                break;
+            }
         }
         catch (...)
         {
