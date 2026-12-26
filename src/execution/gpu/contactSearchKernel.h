@@ -11,34 +11,31 @@
 namespace fundem
 {
     class SphereRelatedVerletStorage;
-    namespace gpuSearch
-    {
-        class DEMStepGraph;
+    class CudaSolverGraph;
 
-        /// Queries CUB scratch for selecting active global nodes from a level-set surface.
-        std::size_t surfaceNodeSelectionWorkspaceBytes(std::size_t globalNodeCount, cudaStream_t stream);
-        /// Includes the available level-set scans and the one-hit node cache in the graph budget.
-        void reserveLevelSetSearchScratch(
-            DEMStepGraph& graph,
-            LevelSetInteractionStorage& interactions,
-            bool useSurfaceNodeNeighbors,
-            cudaStream_t stream);
-        /// Includes one sphere search in the shared scan and hit-cache budget.
-        /// A zero target count identifies a sphere pair search.
-        void reserveSphereSearchScratch(
-            DEMStepGraph& graph,
-            SphereRelatedInteractionStorage& interactions,
-            std::size_t levelSetTargetCount,
-            bool useVerletNeighbors,
-            cudaStream_t stream);
-    }
+    /// Queries CUB scratch for selecting active global nodes from a level-set surface.
+    std::size_t surfaceNodeSelectionWorkspaceBytes(std::size_t globalNodeCount, cudaStream_t stream);
+    /// Includes the available level-set scans and the one-hit node cache in the graph budget.
+    void reserveLevelSetSearchScratch(
+        CudaSolverGraph& cudaSolverGraph,
+        LevelSetInteractionStorage& interactions,
+        bool useSurfaceNodeNeighbors,
+        cudaStream_t stream);
+    /// Includes one sphere search in the shared scan and hit-cache budget.
+    /// A zero target count identifies a sphere pair search.
+    void reserveSphereSearchScratch(
+        CudaSolverGraph& cudaSolverGraph,
+        SphereRelatedInteractionStorage& interactions,
+        std::size_t levelSetTargetCount,
+        bool useVerletNeighbors,
+        cudaStream_t stream);
 
     // Solver passes share one displacement check and leave active counts on the device.
     /// Records displacement reductions and the device rebuild decisions for all enabled Verlet layers.
     /// Pass zero skins for ineligible particle pairs and for layers handled on the CPU.
     /// The solver refreshes shared spatial grids only for direct searches or invalid candidate tables.
     void launchCheckContactVerletNeighbors(
-        gpuSearch::DEMStepGraph& graph,
+        CudaSolverGraph& cudaSolverGraph,
         SphereRelatedVerletStorage& sphereSphereVerletNeighbors,
         SphereRelatedVerletStorage& sphereLevelSetVerletNeighbors,
         LevelSetInteractionStorage& levelSetInteractions,
@@ -49,12 +46,12 @@ namespace fundem
         Real sphereLevelSetVerletSkin,
         Real levelSetParticleVerletSkin,
         Real surfaceNodeVerletSkin,
-        bool directLevelSetQuery);
+        bool needsDirectLevelSetSpatialGridCellMapping);
 
     /// Solver entry after cache checks and any required spatial grid updates. Rebuilds only invalid tables.
     /// The force pass writes force and energy fields. No active count is returned to the solver.
     void launchSearchSphereSphereContacts(
-        gpuSearch::DEMStepGraph& graph,
+        CudaSolverGraph& cudaSolverGraph,
         SphereRelatedInteractionStorage& interactions,
         SphereRelatedVerletStorage& verletNeighbors,
         const SphereStorage& spheres,
@@ -67,7 +64,7 @@ namespace fundem
     /// Solver entry after cache checks and any required spatial grid updates. Rebuilds only invalid tables.
     /// The force pass writes force and energy fields. No active count is returned to the solver.
     void launchSearchSphereLevelSetContacts(
-        gpuSearch::DEMStepGraph& graph,
+        CudaSolverGraph& cudaSolverGraph,
         SphereRelatedInteractionStorage& interactions,
         SphereRelatedVerletStorage& verletNeighbors,
         const SphereStorage& spheres,
@@ -86,7 +83,7 @@ namespace fundem
     /// @param surfaceNodeVerletSkin Node buffer, or zero for all master nodes [m].
     /// The force pass writes force and energy fields. No active count is returned to the solver.
     void launchSearchLevelSetLevelSetContacts(
-        gpuSearch::DEMStepGraph& graph,
+        CudaSolverGraph& cudaSolverGraph,
         LevelSetInteractionStorage& interactions,
         const LevelSetParticleStorage& levelSetParticles,
         const GeometryStorage& geometries,

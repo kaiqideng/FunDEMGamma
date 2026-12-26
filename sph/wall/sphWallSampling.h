@@ -14,11 +14,17 @@ namespace fundem
     class GeometryStorage;
     struct SPHWallNormalShape;
 
+    /// Bounds all cells that can contain negative trilinear distance and checks geometry enclosure.
+    void findWallInteriorBounds(
+        Vec3& minimum, Vec3& maximum, const GeometryStorage& geometries, std::size_t geometryIndex);
+
     /// Appends samples of a closed level set from the centers of a world lattice, in x-fastest order.
     /// @param[in,out] samples Receives the new samples if the shape can be sampled.
     /// @param geometries Storage owning the level-set shape.
     /// @param initialMotion Initial rigid-body pose used to map lattice centers to the local frame.
     /// @param wallLatticeOrigin World position of the corner of lattice cell zero [m].
+    /// @param localMinimum Lower corner of the precomputed local interior bounds [m].
+    /// @param localMaximum Upper corner of the precomputed local interior bounds [m].
     /// @param geometryIndex Index of the shape in storage.
     /// @param wallSampleSpacing Lattice cell edge length [m].
     /// @param ownerIndex Owner index recorded on the samples.
@@ -30,11 +36,13 @@ namespace fundem
         const GeometryStorage& geometries,
         const WallMotion& initialMotion,
         const Vec3& wallLatticeOrigin,
+        const Vec3& localMinimum,
+        const Vec3& localMaximum,
         int geometryIndex,
         Real wallSampleSpacing,
         std::size_t ownerIndex,
         bool moving,
-        const SPHWallNormalShape* normalShape = nullptr,
+        const SPHWallNormalShape* normalShape,
         const Vec3* sphinxsysLatticeOrigin = nullptr);
 
     /// Derive the interval mean from the poses. DEM velocities in the load callback are half a step behind.

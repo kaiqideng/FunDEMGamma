@@ -5,49 +5,70 @@
 #include "execution/gpu/contactSearchKernel.h"
 #include "execution/gpu/interactionForceAssemblyKernel.h"
 #include "execution/gpu/motionIntegrationKernel.h"
-#include "execution/gpu/updateParticleGridCellMappingKernel.h"
+#include "execution/gpu/updateParticleSpatialGridCellMappingKernel.h"
 #include "execution/sharedCore/periodicBoundary.h"
 
 #include <algorithm>
 #include <climits>
 #include <exception>
-#include <utility>
 
 namespace fundem
 {
     void DEMSolver::prepareParticleInteractionsGpu(cudaStream_t stream)
     {
-        demStepGraph_->uploadEvaluationStep(stepIndex_, stream);
+        cudaSolverGraph_->uploadEvaluationStep(stepIndex_, stream);
         applyPrescribedMotionGpu(
-            spheres_.device<
-                PointMass::PositionField, RigidBody::OrientationField,
-                PointMass::VelocityField, RigidBody::AngularVelocityField>(),
-            levelSetParticles_.device<
-                PointMass::PositionField, RigidBody::OrientationField,
-                PointMass::VelocityField, RigidBody::AngularVelocityField>(),
-            demStepGraph_->evaluationStepDevice(), stream);
+            DEMParticleMotionDevice<SphereStorage>::fromStorage(spheres_),
+            DEMParticleMotionDevice<LevelSetParticleStorage>::fromStorage(levelSetParticles_),
+            cudaSolverGraph_->evaluationStepDevice(), stream);
+        captureContactHistoryGpu(stream);
         launchContactSearchGpu(stream);
         finishContactSearchGpu(stream);
     }
 
-    void DEMSolver::prepareDEMStepGraph(cudaStream_t stream)
+    void DEMSolver::prepareCudaSolverGraph(cudaStream_t stream)
     {
-        using gpuSearch::SearchTable;
         const bool searchNodeContacts = executionMode_ == DEMExecutionMode::Gpu && hasEligibleLevelSetLevelSetPairs_;
         const std::size_t sphereCount = spheres_.size();
         const std::size_t levelSetCount = levelSetParticles_.size();
         const std::size_t nodeCount = levelSetLevelSetInteractions_.globalSurfaceNodes().size();
-        // Bound distinct owner/slave combinations only for small tables. Large tables grow on demand.
-        const auto maxSpherePairs = sphereCount > 1 ? sphereCount * (sphereCount - 1) / 2 : 0;
-        const auto maxMixedPairs = sphereCount * levelSetCount;
-        const auto maxLevelSetPairs = levelSetCount > 1 ? levelSetCount * (levelSetCount - 1) : 0;
-        const auto maxNodePairs = levelSetCount > 1 ? nodeCount * (levelSetCount - 1) : 0;
+        // Fixed particles form the last spatial grid level and can only pair with mobile particles.
+        const auto fixedParticleCount = [](const SpatialGridStorage& spatialGrid) -> std::size_t
+        {
+            const int lastSpatialGridLevelIndex = spatialGrid.gridLevelCount() - 1;
+            return spatialGrid.gridLevel(lastSpatialGridLevelIndex).isFixedParticleGridLevel_
+                ? spatialGrid.particleCount(lastSpatialGridLevelIndex) : 0;
+        };
+        const auto unorderedPairCount = [](std::size_t count)
+        {
+            return count > 1 ? count * (count - 1) / 2 : 0;
+        };
+        const auto fixedSphereCount = fixedParticleCount(sphereSpatialGrid_);
+        const auto fixedLevelSetCount = fixedParticleCount(levelSetParticleSpatialGrid_);
+        const auto maxSpherePairs = unorderedPairCount(sphereCount) - unorderedPairCount(fixedSphereCount);
+        const auto maxMixedPairs = sphereCount * levelSetCount - fixedSphereCount * fixedLevelSetCount;
+        const auto maxLevelSetPairs = unorderedPairCount(levelSetCount) - unorderedPairCount(fixedLevelSetCount);
+
+        // Only mobile level-set masters query surface nodes. Global indices still include fixed bodies.
+        std::size_t mobileNodeCount = nodeCount;
+        if (searchNodeContacts && fixedLevelSetCount != 0)
+        {
+            const auto& nodeOffsets = levelSetLevelSetInteractions_.globalSurfaceNodeOffsetsByLevelSetParticle();
+            for (std::size_t particleIndex = 0; particleIndex < levelSetCount; ++particleIndex)
+            {
+                if (levelSetParticles_.host(particleIndex).inverseMass() == 0)
+                {
+                    mobileNodeCount -= nodeOffsets[particleIndex + 1] - nodeOffsets[particleIndex];
+                }
+            }
+        }
+        const auto maxNodePairs = searchNodeContacts ? mobileNodeCount * (levelSetCount - 1) : 0;
         // Small tables fit every possible pair and need no overflow check at fill time.
         constexpr std::size_t k_minimumSpareRows = 8192;
         // An interrupted graph has finished on the caller stream. Retain only its requests and pool size.
-        const auto previousPoolRows = demStepGraph_ ? demStepGraph_->neighborPoolRows() : 0;
-        const auto progress = demStepGraph_ ? demStepGraph_->progress() : gpuSearch::StepProgress{};
-        demStepGraph_.reset();
+        const auto previousPoolRows = cudaSolverGraph_ ? cudaSolverGraph_->neighborPoolRows() : 0;
+        const auto progress = cudaSolverGraph_ ? cudaSolverGraph_->progress() : StepProgress{};
+        cudaSolverGraph_.reset();
         std::size_t neighborPoolRows = 0;
         const bool capacityGuaranteed =
             (!hasEligibleSphereSpherePairs_ || maxSpherePairs <= k_minimumSpareRows) &&
@@ -92,10 +113,6 @@ namespace fundem
             {
                 neighborPoolRows += targetRows(SearchTable::MixedNeighbors, sphereCount, maxMixedPairs);
             }
-            if (executionMode_ == DEMExecutionMode::Hybrid)
-            {
-                levelSetParticleSpatialGrid_.upload(stream);
-            }
         }
         if (searchNodeContacts)
         {
@@ -113,10 +130,10 @@ namespace fundem
             {
                 auto& candidates = interactions.surfaceNodeNeighbors();
                 candidates.activeNodeCount().ensureRowsDevice(1, stream);
-                const auto activeRows = targetRows(SearchTable::ActiveNodes, levelSetCount, nodeCount);
+                const auto activeRows = targetRows(SearchTable::ActiveNodes, levelSetCount, mobileNodeCount);
                 candidates.activeGlobalSurfaceNodeIndices().ensureRowsDevice(activeRows, stream);
                 const auto activeCapacity = std::min(
-                    nodeCount, candidates.activeGlobalSurfaceNodeIndices().deviceRowCount());
+                    mobileNodeCount, candidates.activeGlobalSurfaceNodeIndices().deviceRowCount());
                 candidates.activeGlobalSurfaceNodeIndices().resizeRowsDevice(activeCapacity, stream);
                 candidates.nodeNeighborRanges().resizeRowsDevice(activeCapacity, stream);
                 // Every active node has at least one candidate and can touch more than one surface.
@@ -127,78 +144,78 @@ namespace fundem
                     candidates.contactScanBlockCount(nodeCount), stream);
             }
         }
-        demStepGraph_ = std::make_unique<gpuSearch::DEMStepGraph>(
+        cudaSolverGraph_ = std::make_unique<CudaSolverGraph>(
             capacityGuaranteed, std::max(previousPoolRows, neighborPoolRows));
 
         // Captured pointers cannot move. Plan both reusable buffers across the enabled searches first.
         if (hasEligibleSphereSpherePairs_)
         {
-            gpuSearch::reserveSphereSearchScratch(
-                *demStepGraph_, sphereSphereInteractions_, 0, sphereSphereVerletSkin_ > 0, stream);
+            reserveSphereSearchScratch(
+                *cudaSolverGraph_, sphereSphereInteractions_, 0, sphereSphereVerletSkin_ > 0, stream);
         }
         if (hasEligibleSphereLevelSetPairs_)
         {
-            gpuSearch::reserveSphereSearchScratch(
-                *demStepGraph_, sphereLevelSetInteractions_, levelSetCount, sphereLevelSetVerletSkin_ > 0, stream);
+            reserveSphereSearchScratch(
+                *cudaSolverGraph_, sphereLevelSetInteractions_, levelSetCount, sphereLevelSetVerletSkin_ > 0, stream);
         }
         if (searchNodeContacts)
         {
-            gpuSearch::reserveLevelSetSearchScratch(
-                *demStepGraph_, levelSetLevelSetInteractions_, surfaceNodeVerletSkin_ > 0, stream);
+            reserveLevelSetSearchScratch(
+                *cudaSolverGraph_, levelSetLevelSetInteractions_, surfaceNodeVerletSkin_ > 0, stream);
         }
     }
 
     void DEMSolver::launchContactSearchPassesGpu(cudaStream_t stream)
     {
-        using gpuSearch::Rebuild;
         const bool searchNodeContacts = executionMode_ == DEMExecutionMode::Gpu && hasEligibleLevelSetLevelSetPairs_;
         const Vec3 domainLength = maximumBoundary_ - minimumBoundary_;
-        auto& graph = *demStepGraph_;
-        const bool needsDirectLevelSetSpatialGrid =
+        auto& cudaSolverGraph = *cudaSolverGraph_;
+        const bool needsDirectLevelSetSpatialGridCellMapping =
             (hasEligibleSphereLevelSetPairs_ && sphereLevelSetVerletSkin_ == 0) ||
             (searchNodeContacts && levelSetParticleVerletSkin_ == 0);
         launchCheckContactVerletNeighbors(
-            graph, sphereSphereVerletNeighbors_, sphereLevelSetVerletNeighbors_, levelSetLevelSetInteractions_,
+            cudaSolverGraph, sphereSphereVerletNeighbors_, sphereLevelSetVerletNeighbors_, levelSetLevelSetInteractions_,
             spheres_, levelSetParticles_, geometries_,
             hasEligibleSphereSpherePairs_ ? sphereSphereVerletSkin_ : 0,
             hasEligibleSphereLevelSetPairs_ ? sphereLevelSetVerletSkin_ : 0,
             searchNodeContacts ? levelSetParticleVerletSkin_ : 0,
             searchNodeContacts ? surfaceNodeVerletSkin_ : 0,
-            needsDirectLevelSetSpatialGrid);
+            needsDirectLevelSetSpatialGridCellMapping);
 
-        const auto updateSphereSpatialGrid = [&](cudaStream_t mappingStream)
+        const auto launchUpdateSphereSpatialGridCellMapping = [&](cudaStream_t mappingStream)
         {
-            launchUpdateParticleGridCellMapping(
+            launchUpdateParticleSpatialGridCellMapping(
                 sphereSpatialGrid_, spheres_, domainLength, periodicAxes_, mappingStream);
         };
-        const auto updateLevelSetParticleSpatialGrid = [&](cudaStream_t mappingStream)
+        const auto launchUpdateLevelSetParticleSpatialGridCellMapping = [&](cudaStream_t mappingStream)
         {
-            launchUpdateParticleGridCellMapping(
+            launchUpdateParticleSpatialGridCellMapping(
                 levelSetParticleSpatialGrid_, levelSetParticles_, domainLength, periodicAxes_, mappingStream);
         };
         if (hasEligibleSphereSpherePairs_)
         {
-            graph.recordRebuild(updateSphereSpatialGrid, Rebuild::SphereSpatialGrid, stream);
+            cudaSolverGraph.recordRebuild(launchUpdateSphereSpatialGridCellMapping, Rebuild::SphereSpatialGridCellMapping, stream);
             launchSearchSphereSphereContacts(
-                graph, sphereSphereInteractions_, sphereSphereVerletNeighbors_, spheres_, sphereSpatialGrid_,
+                cudaSolverGraph, sphereSphereInteractions_, sphereSphereVerletNeighbors_, spheres_, sphereSpatialGrid_,
                 domainLength, periodicAxes_, sphereSphereVerletSkin_, stream);
         }
         if (hasEligibleSphereLevelSetPairs_ || searchNodeContacts)
         {
             // A direct query leaves this shared mapping unconditional, even if the other list is cached.
-            graph.recordRebuild(updateLevelSetParticleSpatialGrid, Rebuild::LevelSetSpatialGrid, stream);
+            cudaSolverGraph.recordRebuild(
+                launchUpdateLevelSetParticleSpatialGridCellMapping, Rebuild::LevelSetParticleSpatialGridCellMapping, stream);
         }
         if (hasEligibleSphereLevelSetPairs_)
         {
             launchSearchSphereLevelSetContacts(
-                graph, sphereLevelSetInteractions_, sphereLevelSetVerletNeighbors_,
+                cudaSolverGraph, sphereLevelSetInteractions_, sphereLevelSetVerletNeighbors_,
                 spheres_, levelSetParticles_, geometries_, levelSetParticleSpatialGrid_,
                 domainLength, periodicAxes_, sphereLevelSetVerletSkin_, stream);
         }
         if (searchNodeContacts)
         {
             launchSearchLevelSetLevelSetContacts(
-                graph, levelSetLevelSetInteractions_, levelSetParticles_, geometries_, levelSetParticleSpatialGrid_,
+                cudaSolverGraph, levelSetLevelSetInteractions_, levelSetParticles_, geometries_, levelSetParticleSpatialGrid_,
                 domainLength, periodicAxes_, levelSetParticleVerletSkin_, surfaceNodeVerletSkin_, stream);
 
             // Callbacks can inspect whether a cache is enabled. Its rebuild decision stays on device.
@@ -237,8 +254,7 @@ namespace fundem
         {
             return;
         }
-        captureContactHistoryGpu(stream);
-        demStepGraph_->launchSearch([&](cudaStream_t searchStream)
+        cudaSolverGraph_->launchSearch([&](cudaStream_t searchStream)
         {
             launchContactSearchPassesGpu(searchStream);
         }, stream);
@@ -246,15 +262,12 @@ namespace fundem
 
     void DEMSolver::finishContactSearchGpu(cudaStream_t stream)
     {
-        while (!demStepGraph_->finishSearch(stream))
+        while (!cudaSolverGraph_->finishSearch(stream))
         {
-            prepareDEMStepGraph(stream);
+            prepareCudaSolverGraph(stream);
             // The new graph owns a new clock. Restore it without applying motion a second time.
-            demStepGraph_->uploadEvaluationStep(stepIndex_, stream);
-            demStepGraph_->launchSearch([&](cudaStream_t searchStream)
-            {
-                launchContactSearchPassesGpu(searchStream);
-            }, stream);
+            cudaSolverGraph_->uploadEvaluationStep(stepIndex_, stream);
+            launchContactSearchGpu(stream);
         }
     }
 
@@ -283,13 +296,9 @@ namespace fundem
             launchIntegrateVelocitiesGpu(driftStream);
             launchIntegratePosesGpu(driftStream);
             applyPrescribedMotionGpu(
-                spheres_.device<
-                    PointMass::PositionField, RigidBody::OrientationField,
-                    PointMass::VelocityField, RigidBody::AngularVelocityField>(),
-                levelSetParticles_.device<
-                    PointMass::PositionField, RigidBody::OrientationField,
-                    PointMass::VelocityField, RigidBody::AngularVelocityField>(),
-                demStepGraph_->evaluationStepDevice(), driftStream);
+                DEMParticleMotionDevice<SphereStorage>::fromStorage(spheres_),
+                DEMParticleMotionDevice<LevelSetParticleStorage>::fromStorage(levelSetParticles_),
+                cudaSolverGraph_->evaluationStepDevice(), driftStream);
             captureContactHistoryGpu(driftStream);
         };
         const auto recordSearch = [&](cudaStream_t searchStream)
@@ -300,18 +309,18 @@ namespace fundem
         {
             updateParticleLoadsGpu(timeStep_, loadStream);
             launchIntegrateVelocitiesGpu(loadStream);
-            applyStepEndpointGpu(demStepGraph_->evaluationStepDevice(), loadStream);
+            applyStepEndpointGpu(cudaSolverGraph_->evaluationStepDevice(), loadStream);
         };
 
         try
         {
             bool resumeSearch = false;
-            while (!demStepGraph_->launchBatch(
+            while (!cudaSolverGraph_->launchBatch(
                 stepIndex_, time_, recordMotionAndHistory, recordSearch, recordLoadsAndVelocity,
                 targetStepIndex, timeStep_, resumeSearch, shouldYield, stream))
             {
                 // Preserve the drifted poses and the old spring history across all retries.
-                prepareDEMStepGraph(stream);
+                prepareCudaSolverGraph(stream);
                 resumeSearch = true;
             }
         }
@@ -320,7 +329,7 @@ namespace fundem
             // A failed batch can contain a half-integrated step. Never publish its device tables.
             stepFailure_ = std::current_exception();
             cudaStreamSynchronize(stream);
-            demStepGraph_.reset();
+            cudaSolverGraph_.reset();
             throw;
         }
     }
@@ -351,19 +360,11 @@ namespace fundem
         }
         throwOnCudaError(cudaGetLastError());
 
-        const DEMParticleStatesDevice<SphereStorage> sphereStates{
-            std::as_const(spheres_).device<
-                PointMass::PositionField, RigidBody::OrientationField,
-                PointMass::VelocityField, RigidBody::AngularVelocityField>(),
-            spheres_.device<PointMass::ForceField, RigidBody::TorqueField>()};
-        const DEMParticleStatesDevice<LevelSetParticleStorage> levelSetStates{
-            std::as_const(levelSetParticles_).device<
-                PointMass::PositionField, RigidBody::OrientationField,
-                PointMass::VelocityField, RigidBody::AngularVelocityField>(),
-            levelSetParticles_.device<PointMass::ForceField, RigidBody::TorqueField>()};
+        const DEMParticleStatesDevice<SphereStorage> sphereStates(spheres_);
+        const DEMParticleStatesDevice<LevelSetParticleStorage> levelSetStates(levelSetParticles_);
         applyExternalLoadsGpu(
             sphereStates, levelSetStates, sphereSphereInteractions_,
-            sphereLevelSetInteractions_, levelSetLevelSetInteractions_, demStepGraph_->evaluationStepDevice(), stream);
+            sphereLevelSetInteractions_, levelSetLevelSetInteractions_, cudaSolverGraph_->evaluationStepDevice(), stream);
         applyCouplingGpu(sphereStates, levelSetStates, stream);
     }
 

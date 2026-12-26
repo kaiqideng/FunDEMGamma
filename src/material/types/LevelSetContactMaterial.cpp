@@ -2,11 +2,10 @@
 #include "LevelSetContactMaterial.h"
 
 #include "ContactDissipation.h"
+#include "material/storage/contactMaterialPairs.h"
 #include "math/Constants.h"
 
-#include <algorithm>
-#include <cstddef>
-#include <stdexcept>
+#include <tuple>
 
 namespace fundem
 {
@@ -25,13 +24,8 @@ namespace fundem
         int firstParticleMaterialIndex,
         int secondParticleMaterialIndex)
     {
-        const auto [lowerIndex, higherIndex] = std::minmax(firstParticleMaterialIndex, secondParticleMaterialIndex);
-        if (lowerIndex < 0 || static_cast<std::size_t>(higherIndex) >= particleMaterialStorage.size())
-        {
-            throw std::out_of_range("Particle material index is outside the host particle material table.");
-        }
-        firstParticleMaterialIndex_ = lowerIndex;
-        secondParticleMaterialIndex_ = higherIndex;
+        std::tie(firstParticleMaterialIndex_, secondParticleMaterialIndex_) = detail::checkedParticleMaterialPair(
+            particleMaterialStorage.size(), firstParticleMaterialIndex, secondParticleMaterialIndex);
     }
 
     void LevelSetContactMaterial::setNormalStiffnessPerUnitArea(Real normalStiffnessPerUnitArea) noexcept

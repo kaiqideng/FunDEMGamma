@@ -1,8 +1,8 @@
 /// @file SPHFastStart.cpp
 #include "SPHFastStart.h"
 
-#include "data/AnimationOutput.h"
 #include "data/FastStart.h"
+#include "data/Hdf5IO.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -127,16 +127,6 @@ namespace fundem
             return Group{H5Gopen2(group, name, H5P_DEFAULT)};
         }
 
-        /// Number of scalar entries in one row of a supported field type.
-        template <class t_value>
-        constexpr hsize_t componentCount()
-        {
-            if constexpr (std::is_same_v<t_value, Vec3>) { return 3; }
-            if constexpr (std::is_same_v<t_value, Quaternion>) { return 4; }
-            if constexpr (std::is_same_v<t_value, Mat3>) { return 9; }
-            return 1;
-        }
-
         /// Reconstructs a scalar or tensor from one validated row of packed scalars.
         template <class t_value, class t_scalar>
         t_value unpackValue(const char* name, const t_scalar* storage)
@@ -196,13 +186,12 @@ namespace fundem
         template <class t_value, class t_assign>
         void readValues(t_assign assign, hid_t group, const char* name, std::optional<std::size_t> expectedRows)
         {
-            constexpr bool k_integer = std::is_integral_v<t_value> || std::is_enum_v<t_value>;
-            constexpr hsize_t k_components = componentCount<t_value>();
-            using Scalar = std::conditional_t<k_integer, std::int64_t, double>;
+            using Scalar = ColumnScalar<t_value>;
+            constexpr auto k_components = k_columnComponents<t_value>;
             const Dataset dataset{H5Dopen2(group, name, H5P_DEFAULT)};
             const DataSpace space{H5Dget_space(dataset.id())};
             const DataType type{H5Dget_type(dataset.id())};
-            const hid_t storedType = k_integer ? H5T_STD_I64LE : H5T_IEEE_F64LE;
+            const hid_t storedType = std::is_same_v<Scalar, std::int64_t> ? H5T_STD_I64LE : H5T_IEEE_F64LE;
             hsize_t dimensions[2]{};
             if (H5Sget_simple_extent_ndims(space.id()) != (k_components == 1 ? 1 : 2) ||
                 H5Sget_simple_extent_dims(space.id(), dimensions, nullptr) < 0 ||
@@ -215,10 +204,10 @@ namespace fundem
             }
             const auto count = static_cast<std::size_t>(dimensions[0]);
             std::vector<Scalar> values(count * k_components);
-            const hid_t memoryType = k_integer ? H5T_NATIVE_INT64 : H5T_NATIVE_DOUBLE;
             if (count != 0)
             {
-                checkWrite(H5Dread(dataset.id(), memoryType, H5S_ALL, H5S_ALL, H5P_DEFAULT, values.data()), name);
+                checkRead(
+                    H5Dread(dataset.id(), nativeType<Scalar>(), H5S_ALL, H5S_ALL, H5P_DEFAULT, values.data()), name);
             }
             assign(count, [&](std::size_t row)
             {

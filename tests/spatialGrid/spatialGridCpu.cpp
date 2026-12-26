@@ -1,6 +1,6 @@
 /// @file spatialGridCpu.cpp
 #include "execution/cpu/contactSearch.h"
-#include "execution/cpu/updateParticleGridCellMapping.h"
+#include "execution/cpu/updateParticleSpatialGridCellMapping.h"
 #include "geometry/storage/GeometryStorage.h"
 #include "particle/storage/LevelSetParticleStorage.h"
 #include "particle/storage/SphereStorage.h"
@@ -104,7 +104,7 @@ namespace
         }
         require(spatialGrid.cellCount() == 0 && spatialCells.size() == 5 && spatialCells.host(0).cellHash() == -1,
                 "sparse cells reserve one row per particle");
-        launchUpdateParticleGridCellMapping(spatialGrid, spheres);
+        launchUpdateParticleSpatialGridCellMapping(spatialGrid, spheres);
         require(spatialGrid.cellCount() == 4 && spatialGrid.cellCount(0) == 1 &&
                     spatialGrid.cells().host(0).cellHash() == 0 &&
                     spatialGrid.cells().host(0).sortedParticleRowBegin() == 0 &&
@@ -171,7 +171,7 @@ namespace
                     spatialGridLevel.inverseCellSize_ == Vec3{3.0 / 16, 0.2, 0.2} &&
                     spatialGridLevel.maximumParticleDiameter_ == 5,
                 "the largest diameter sets cell widths and expands collapsed axes");
-        launchUpdateParticleGridCellMapping(spatialGrid, spheres);
+        launchUpdateParticleSpatialGridCellMapping(spatialGrid, spheres);
         require(spatialGrid.cellCount() == 2 && spatialGrid.cells().host(1).cellHash() == 5 &&
                     spatialGrid.sortedParticles().host(0).particleIndex() == 1,
                 "the CPU mapping update sorts particles into occupied cells");
@@ -198,12 +198,12 @@ namespace
                     spatialGrid.gridLevel(0).cellCountsPerAxis_[0] == 8 &&
                     spatialGrid.gridLevel(0).cellCountsPerAxis_[1] == 5 && spatialGrid.cellCount() == 0,
                 "reconfiguration updates dimensions and clears previous occupied ranges");
-        launchUpdateParticleGridCellMapping(spatialGrid, spheres);
+        launchUpdateParticleSpatialGridCellMapping(spatialGrid, spheres);
         require(spatialGrid.cells().host(1).cellHash() == 38,
                 "the next mapping update hashes positions using the new cell widths");
 
         spheres.host(0).setPosition({});
-        launchUpdateParticleGridCellMapping(spatialGrid, spheres);
+        launchUpdateParticleSpatialGridCellMapping(spatialGrid, spheres);
         require(spatialGrid.gridLevelCount() == 1 && spatialGrid.gridLevel(0).inverseCellSize_ == Vec3{0.5, 0.5, 0.5} &&
                 spatialGrid.cellCount() == 1 && spatialGrid.cells().host(0).cellHash() == 0 &&
                 spatialGrid.cells().host(0).sortedParticleRowEnd() == 2,
@@ -227,7 +227,7 @@ namespace
         spheres.host(0).setPosition({1.9995, 1.9995, 1.9995});
         SpatialGridStorage spatialGrid;
         spatialGrid.build(spheres, {}, {2, 2, 2});
-        launchUpdateParticleGridCellMapping(spatialGrid, spheres);
+        launchUpdateParticleSpatialGridCellMapping(spatialGrid, spheres);
         const auto& fineCounts = spatialGrid.gridLevel(0).cellCountsPerAxis_;
         require(fineCounts[0] == 2000 && fineCounts[1] == 2000 && fineCounts[2] == 2000 &&
                     spatialGridCellHash(fineCounts, 1999, 1999, 1999) == 7999999999LL &&
@@ -260,7 +260,7 @@ namespace
         addSphere(fineSpheres, 0x1p-1021);
         fineSpheres.host(0).setPosition({8, 8, 8});
         spatialGrid.build(fineSpheres, {}, {8, 8, 8});
-        launchUpdateParticleGridCellMapping(spatialGrid, fineSpheres);
+        launchUpdateParticleSpatialGridCellMapping(spatialGrid, fineSpheres);
         const auto& fineLevel = spatialGrid.gridLevel(0);
         require(fineLevel.cellCountsPerAxis_[0] == 65536 && fineLevel.cellCountsPerAxis_[1] == 65536 &&
                 fineLevel.cellCountsPerAxis_[2] == 65536 && fineLevel.inverseCellSize_ == Vec3{8192, 8192, 8192} &&
@@ -315,7 +315,7 @@ namespace
         const Vec3 upper{k_spatialCellsPerAxis, k_spatialCellsPerAxis, k_spatialCellsPerAxis};
         SpatialGridStorage spatialGrid;
         spatialGrid.build(spheres, {}, upper);
-        launchUpdateParticleGridCellMapping(spatialGrid, spheres);
+        launchUpdateParticleSpatialGridCellMapping(spatialGrid, spheres);
         std::vector<int> visits(spheres.size(), 0);
         visitGridCandidates(spatialGrid, center, [&](int index)
             {
@@ -355,7 +355,7 @@ namespace
                     spatialGrid.sortedParticles().host(0).particleIndex() == 0,
                 "level-set diameter uses geometry bounding radius");
         particles.host(0).setPosition({50, 50, 50});
-        launchUpdateParticleGridCellMapping(spatialGrid, particles);
+        launchUpdateParticleSpatialGridCellMapping(spatialGrid, particles);
         require(spatialGrid.cellCount() == 1 && spatialGrid.cells().host(0).cellHash() == 124 &&
                     spatialGrid.sortedParticles().host(0).cellHash() == 124,
                 "the CPU maps the level-set particle using its geometry-based grid");
@@ -377,7 +377,7 @@ namespace
                     singleCellSpatialGridLevel.cellCountsPerAxis_[1] == 1 &&
                     singleCellSpatialGridLevel.cellCountsPerAxis_[2] == 1,
                 "zero surface diameter keeps a single cell with a search radius");
-        launchUpdateParticleGridCellMapping(spatialGrid, particles);
+        launchUpdateParticleSpatialGridCellMapping(spatialGrid, particles);
         require(spatialGrid.cellCount() == 1 && spatialGrid.cells().host(0).cellHash() == 0 &&
                     spatialGrid.sortedParticles().host(0).particleIndex() == 0,
                 "a particle with zero surface diameter maps to a single cell");

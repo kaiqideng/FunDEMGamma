@@ -1,6 +1,7 @@
 /// @file FastStart.h
 #pragma once
 
+#include "data/Hdf5IO.h"
 #include "geometry/storage/GeometryStorage.h"
 #include "interaction/storage/LevelSetInteractionStorage.h"
 #include "interaction/storage/SphereRelatedInteractionStorage.h"
@@ -10,8 +11,6 @@
 #include "material/storage/ParticleMaterialStorage.h"
 #include "particle/storage/LevelSetParticleStorage.h"
 #include "particle/storage/SphereStorage.h"
-
-#include <hdf5.h>
 
 #include <filesystem>
 #include <functional>
@@ -86,6 +85,14 @@ namespace fundem
         Real time_;
         Real timeStep_;
     };
+
+    inline constexpr const char* k_fastStartFileName = "restart.fstart";
+
+    /// Clears stale output on first initialization while retaining the input and last published checkpoint.
+    void prepareOutputDirectory(
+        const std::filesystem::path& outputDirectory,
+        const std::filesystem::path& inputArchive,
+        const std::filesystem::path& inputExtension);
 
     /// Finds the valid sibling extension of a split checkpoint, if present.
     /// @param path Main Gamma fast-start archive.

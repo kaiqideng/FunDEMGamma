@@ -53,31 +53,34 @@ namespace fundem::test
             master.position(), master.velocity(), master.angularVelocity(),
             slave.position(), slave.velocity(), slave.angularVelocity());
         Real normalLoad;
+        Real normalEnergy, slidingEnergy;
         Vec3 slidingSpring = contact.slidingSpringDeformation();
-        contact.setForce(updateContactForceAndSpring(
+        contact.setForce(updateContactForceAndEnergies(
             slidingSpring, normalLoad,
+            normalEnergy, slidingEnergy,
             contact.normal(), relativeVelocity, contact.overlap(),
             normalStiffness, slidingStiffness,
             normalDamping, slidingDamping,
-            pair.slidingFrictionCoefficient(), timeStep));
+            pair.slidingFrictionCoefficient(), usesHertzLaw, timeStep));
         contact.setNormalForceMagnitude(normalLoad);
-        contact.setNormalElasticEnergy(computeNormalContactEnergy(contact.overlap(), normalStiffness, usesHertzLaw));
-        contact.setSlidingElasticEnergy(computeSpringElasticEnergy(slidingSpring, slidingStiffness));
+        contact.setNormalElasticEnergy(normalEnergy);
+        contact.setSlidingElasticEnergy(slidingEnergy);
         contact.setSlidingSpringDeformation(slidingSpring);
 
         const Vec3 relativeAngularVelocity = master.angularVelocity() - slave.angularVelocity();
         Vec3 rollingSpring = contact.rollingSpringDeformation();
         Vec3 torsionalSpring = contact.torsionalSpringDeformation();
-        contact.setTorque(updateSphereContactTorqueAndSprings(
-            rollingSpring, torsionalSpring,
+        Real rollingEnergy, torsionalEnergy;
+        contact.setTorque(updateSphereContactTorqueAndEnergies(
+            rollingSpring, torsionalSpring, rollingEnergy, torsionalEnergy,
             contact.normal(), relativeAngularVelocity, contact.effectiveRadius(), normalLoad,
             rollingStiffness, torsionalStiffness,
             rollingDamping, torsionalDamping,
             pair.rollingFrictionCoefficient(), pair.torsionalFrictionCoefficient(), timeStep));
         contact.setRollingSpringDeformation(rollingSpring);
         contact.setTorsionalSpringDeformation(torsionalSpring);
-        contact.setRollingElasticEnergy(computeSpringElasticEnergy(rollingSpring, rollingStiffness));
-        contact.setTorsionalElasticEnergy(computeSpringElasticEnergy(torsionalSpring, torsionalStiffness));
+        contact.setRollingElasticEnergy(rollingEnergy);
+        contact.setTorsionalElasticEnergy(torsionalEnergy);
     }
 
     inline void evaluateLevelSetContact(
@@ -98,18 +101,20 @@ namespace fundem::test
         const Vec3 relativeVelocity = computeRelativeContactVelocity(contact.point(),
             master.position(), master.velocity(), master.angularVelocity(),
             slave.position(), slave.velocity(), slave.angularVelocity());
+        Real normalEnergy, tangentialEnergy;
         Vec3 tangentialSpring = contact.tangentialSpringDeformation();
         Real normalLoad;
-        contact.setForce(updateContactForceAndSpring(
+        contact.setForce(updateContactForceAndEnergies(
             tangentialSpring, normalLoad,
+            normalEnergy, tangentialEnergy,
             contact.normal(), relativeVelocity, contact.overlap(),
             normalStiffness, tangentialStiffness,
             normalDamping, tangentialDamping,
-            pair.tangentialFrictionCoefficient(), timeStep));
+            pair.tangentialFrictionCoefficient(), false, timeStep));
         contact.setNormalForceMagnitude(normalLoad);
-        contact.setNormalElasticEnergy(computeNormalContactEnergy(contact.overlap(), normalStiffness, false));
+        contact.setNormalElasticEnergy(normalEnergy);
         contact.setTangentialSpringDeformation(tangentialSpring);
-        contact.setTangentialElasticEnergy(computeSpringElasticEnergy(tangentialSpring, tangentialStiffness));
+        contact.setTangentialElasticEnergy(tangentialEnergy);
     }
 
     inline void checkValue(Real actual, Real expected, const char* label)

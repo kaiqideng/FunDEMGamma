@@ -781,8 +781,10 @@ namespace
         // The replacement shape has the same number of nodes but a different geometry offset.
         particles.host<LevelSetParticle::GeometryIndexField>(1) = alternateShapeIndex;
         neighborRanges.host(1).setCount(6);
+        const auto* previousMapping = &nodes.host(0);
         pairs.build(particles, geometries);
-        if (!isAlternateMappingPending() || !rejectsInvalidRanges(uploadRanges) || !isAlternateMappingPending() ||
+        if (&nodes.host(0) != previousMapping || nodes.deviceRowCount() != 0 ||
+            !isAlternateMappingPending() || !rejectsInvalidRanges(uploadRanges) || !isAlternateMappingPending() ||
             neighborRanges.host(1).count() != 6 ||
             readIntDevice(neighborRanges.device<NeighborRange::CountField>().data_ + 1, stream) != 1)
         {

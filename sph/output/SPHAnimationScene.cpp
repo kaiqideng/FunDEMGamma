@@ -1,7 +1,7 @@
 /// @file SPHAnimationScene.cpp
 #include "SPHAnimationScene.h"
 
-#include "data/AnimationOutput.h"
+#include "data/Hdf5IO.h"
 
 #include <algorithm>
 #include <cmath>

@@ -70,4 +70,19 @@ namespace fundem
         }
         return spatialQueryPosition;
     }
+
+    /// Returns the query center and expands the search radius only for a translated image.
+    /// @param[out] spatialQueryRadius Broad-phase master radius for the selected image [m].
+    FUNDEM_MATH_HD inline Vec3 computePeriodicSpatialQuery(
+        Real& spatialQueryRadius,
+        const Vec3& foldedMasterPosition,
+        const Vec3& domainLength,
+        const FixedArray<int, 3>& slaveImageIndex,
+        Real masterSearchRadius,
+        Real imageRoundoff) noexcept
+    {
+        const bool isPrimaryImage = slaveImageIndex == FixedArray<int, 3>{};
+        spatialQueryRadius = isPrimaryImage ? masterSearchRadius : masterSearchRadius + imageRoundoff;
+        return computePeriodicSpatialQueryPosition(foldedMasterPosition, domainLength, slaveImageIndex);
+    }
 } // namespace fundem

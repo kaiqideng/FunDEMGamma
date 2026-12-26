@@ -202,17 +202,36 @@ namespace fundem
         return true;
     }
 
-    /// Tests the inclusive buffered SDF cell bounds against one geometry's contact flags.
-    /// @param minimumSdfCellCoordinates First cell to test on each axis.
-    /// @param maximumSdfCellCoordinates Last cell to test on each axis.
+    /// Tests whether a buffered surface node reaches any potentially active cell in the slave SDF.
+    /// @param surfaceNodeWorldPosition World-space master surface node at rebuild [m].
+    /// @param slavePosition World-space center of the selected slave image [m].
+    /// @param slaveOrientation Slave local-to-world orientation.
+    /// @param sdfGridOrigin First slave SDF grid node in the local frame [m].
     /// @param sdfGridNodeCountsPerAxis Node counts used as strides for lower-corner indexing.
+    /// @param sdfGridSpacing Distance between adjacent SDF grid nodes [m].
+    /// @param inverseSdfGridSpacing Reciprocal of grid spacing [1/m].
+    /// @param surfaceNodeVerletSkin Node neighbor buffer [m].
     /// @param sdfCellContactFlags Flags starting at this geometry's first signed-distance sample.
     FUNDEM_MATH_HD inline bool hasPotentialContactInSdfCells(
-        const FixedArray<int, 3>& minimumSdfCellCoordinates,
-        const FixedArray<int, 3>& maximumSdfCellCoordinates,
+        const Vec3& surfaceNodeWorldPosition,
+        const Vec3& slavePosition,
+        const Quaternion& slaveOrientation,
+        const Vec3& sdfGridOrigin,
         const FixedArray<int, 3>& sdfGridNodeCountsPerAxis,
+        Real sdfGridSpacing,
+        Real inverseSdfGridSpacing,
+        Real surfaceNodeVerletSkin,
         const unsigned char* sdfCellContactFlags) noexcept
     {
+        FixedArray<int, 3> minimumSdfCellCoordinates{}, maximumSdfCellCoordinates{};
+        if (!computeBufferedSdfCellBounds(
+                minimumSdfCellCoordinates, maximumSdfCellCoordinates,
+                surfaceNodeWorldPosition, slavePosition, slaveOrientation,
+                sdfGridOrigin, sdfGridNodeCountsPerAxis, sdfGridSpacing, inverseSdfGridSpacing, surfaceNodeVerletSkin))
+        {
+            return false;
+        }
+
         const int sdfRowStride = sdfGridNodeCountsPerAxis[0];
         const int sdfPlaneStride = sdfRowStride * sdfGridNodeCountsPerAxis[1];
         for (int sdfCellZ = minimumSdfCellCoordinates[2]; sdfCellZ <= maximumSdfCellCoordinates[2]; ++sdfCellZ)

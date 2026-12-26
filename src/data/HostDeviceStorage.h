@@ -181,6 +181,13 @@ namespace fundem
         public:
             std::size_t size_{};  ///< Number of objects accessible through this view.
 
+            /// Borrows the uploaded columns selected by this view's field list and access mode.
+            static DeviceFieldView fromStorage(
+                std::conditional_t<t_readOnly, const HostDeviceStorage, HostDeviceStorage>& storage)
+            {
+                return storage.template device<t_selectedFields...>();
+            }
+
             /// Borrows this view at objectIndex. The view must outlive the row.
             __device__ FieldRow<DeviceFieldView> row(std::size_t objectIndex) const &
             {
@@ -218,36 +225,8 @@ namespace fundem
 
         using DeviceView = FieldView<t_fields...>;
 
-        /// Borrowed read-only access to all uploaded device columns.
-        class ConstRecordView : private DeviceView
-        {
-        public:
-            using DeviceView::size_;
-
-            /// Borrows the uploaded field pointers for read-only access.
-            explicit ConstRecordView(const DeviceView& fields) noexcept : DeviceView(fields)
-            {
-            }
-
-            /// Borrows this view at objectIndex. The view must outlive the row.
-            __device__ FieldRow<ConstRecordView> row(std::size_t objectIndex) const &
-            {
-                return {*this, objectIndex};
-            }
-            /// Prevents a row from borrowing a temporary read-only view.
-            __device__ FieldRow<ConstRecordView> row(std::size_t) const && = delete;
-
-            /// Reads the field at objectIndex, which must be less than size.
-            /// @tparam t_field Field tag registered in the complete device layout.
-            template <class t_field>
-            __device__ const Value<t_field>& get(std::size_t objectIndex) const
-            {
-                return DeviceView::template get<t_field>(objectIndex);
-            }
-        };
-
-        /// Single-value views expose a const data pointer. Record views retain read-only field access.
-        using ConstDeviceView = std::conditional_t<k_singleValue, ConstFieldView<t_fields...>, ConstRecordView>;
+        /// Read-only view of all fields, including plain values and array-valued members.
+        using ConstDeviceView = ConstFieldView<t_fields...>;
 
         // CUDA stream operations
         /// Replaces the device row layout with all current host rows and fields.
@@ -290,6 +269,16 @@ namespace fundem
         void downloadPrefix(std::size_t rowCount, cudaStream_t stream)
         {
             downloadFields<t_fields...>(rowCount, stream);
+        }
+
+        /// Reads selected columns for the active rows, preserving other values in existing host rows.
+        /// @tparam t_selectedFields Unique registered field tags needed on the host.
+        /// @param rowCount Number of active rows. Unselected fields in new rows use their defaults.
+        /// @param stream Stream ordering the reads. The host prefix is ready on return.
+        template <class... t_selectedFields>
+        void downloadPrefix(std::size_t rowCount, cudaStream_t stream)
+        {
+            downloadFields<t_selectedFields...>(rowCount, stream);
         }
 
         /// Ensures at least minimumRows writable device rows, preserving previous device values.
@@ -590,14 +579,7 @@ namespace fundem
         /// Returns a read-only view after the current row layout has been uploaded.
         ConstDeviceView readOnlyDevice() const
         {
-            if constexpr (k_singleValue)
-            {
-                return fieldViewDevice<true, t_fields...>();
-            }
-            else
-            {
-                return ConstDeviceView(fieldViewDevice<false, t_fields...>());
-            }
+            return fieldViewDevice<true, t_fields...>();
         }
 #endif
 

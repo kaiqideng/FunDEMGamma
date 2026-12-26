@@ -260,52 +260,6 @@ namespace fundem
             return minimumSquaredDistance < std::numeric_limits<Real>::infinity();
         }
 
-        /// Bounds all cells that can contain negative trilinear distance and checks enclosure.
-        void findWallInteriorBounds(Vec3& minimum,
-                                    Vec3& maximum,
-                                    const LevelSetGeometry& geometry,
-                                    const Real* signedDistances)
-        {
-            const auto& sdfGridNodeCountsPerAxis = geometry.gridNodeCountsPerAxis();
-            int firstInteriorNode[3]{
-                sdfGridNodeCountsPerAxis[0], sdfGridNodeCountsPerAxis[1], sdfGridNodeCountsPerAxis[2]};
-            int lastInteriorNode[3]{-1, -1, -1};
-            for (int z = 0; z < sdfGridNodeCountsPerAxis[2]; ++z)
-            {
-                for (int y = 0; y < sdfGridNodeCountsPerAxis[1]; ++y)
-                {
-                    for (int x = 0; x < sdfGridNodeCountsPerAxis[0]; ++x)
-                    {
-                        if (wallSignedDistanceAtNode(geometry, signedDistances, x, y, z) >= 0)
-                        {
-                            continue;
-                        }
-                        const int sdfGridNodeCoordinates[3]{x, y, z};
-                        for (int axis = 0; axis < 3; ++axis)
-                        {
-                            if (sdfGridNodeCoordinates[axis] == 0 ||
-                                sdfGridNodeCoordinates[axis] == sdfGridNodeCountsPerAxis[axis] - 1)
-                            {
-                                throw std::invalid_argument("SPH wall level set intersects the edge of its field.");
-                            }
-                            firstInteriorNode[axis] = std::min(firstInteriorNode[axis], sdfGridNodeCoordinates[axis]);
-                            lastInteriorNode[axis] = std::max(lastInteriorNode[axis], sdfGridNodeCoordinates[axis]);
-                        }
-                    }
-                }
-            }
-            if (lastInteriorNode[0] < 0)
-            {
-                throw std::invalid_argument("SPH wall shape has no resolvable solid interior.");
-            }
-
-            // A SDF cell can have negative trilinear distance only if it touches a negative node.
-            minimum = wallSdfGridNodePosition(
-                geometry, firstInteriorNode[0] - 1, firstInteriorNode[1] - 1, firstInteriorNode[2] - 1);
-            maximum = wallSdfGridNodePosition(
-                geometry, lastInteriorNode[0] + 1, lastInteriorNode[1] + 1, lastInteriorNode[2] + 1);
-        }
-
         /// Finds an outward normal by projecting to the surface or using a nearby unambiguous face.
         /// @param position Interior sample in shape coordinates [m].
         /// @param geometry Metadata for the wall shape.
@@ -392,11 +346,58 @@ namespace fundem
 
     } // namespace
 
+    void findWallInteriorBounds(
+        Vec3& minimum, Vec3& maximum, const GeometryStorage& geometries, std::size_t geometryIndex)
+    {
+        const auto& geometry = geometries.geometry(geometryIndex);
+        const auto* signedDistances = geometries.signedDistanceData(geometryIndex);
+        const auto& sdfGridNodeCountsPerAxis = geometry.gridNodeCountsPerAxis();
+        int firstInteriorNode[3]{
+            sdfGridNodeCountsPerAxis[0], sdfGridNodeCountsPerAxis[1], sdfGridNodeCountsPerAxis[2]};
+        int lastInteriorNode[3]{-1, -1, -1};
+        for (int z = 0; z < sdfGridNodeCountsPerAxis[2]; ++z)
+        {
+            for (int y = 0; y < sdfGridNodeCountsPerAxis[1]; ++y)
+            {
+                for (int x = 0; x < sdfGridNodeCountsPerAxis[0]; ++x)
+                {
+                    if (wallSignedDistanceAtNode(geometry, signedDistances, x, y, z) >= 0)
+                    {
+                        continue;
+                    }
+                    const int sdfGridNodeCoordinates[3]{x, y, z};
+                    for (int axis = 0; axis < 3; ++axis)
+                    {
+                        if (sdfGridNodeCoordinates[axis] == 0 ||
+                            sdfGridNodeCoordinates[axis] == sdfGridNodeCountsPerAxis[axis] - 1)
+                        {
+                            throw std::invalid_argument("SPH wall level set intersects the edge of its field.");
+                        }
+                        firstInteriorNode[axis] = std::min(firstInteriorNode[axis], sdfGridNodeCoordinates[axis]);
+                        lastInteriorNode[axis] = std::max(lastInteriorNode[axis], sdfGridNodeCoordinates[axis]);
+                    }
+                }
+            }
+        }
+        if (lastInteriorNode[0] < 0)
+        {
+            throw std::invalid_argument("SPH wall shape has no resolvable solid interior.");
+        }
+
+        // A SDF cell can have negative trilinear distance only if it touches a negative node.
+        minimum = wallSdfGridNodePosition(
+            geometry, firstInteriorNode[0] - 1, firstInteriorNode[1] - 1, firstInteriorNode[2] - 1);
+        maximum = wallSdfGridNodePosition(
+            geometry, lastInteriorNode[0] + 1, lastInteriorNode[1] + 1, lastInteriorNode[2] + 1);
+    }
+
     void sampleLevelSetWall(
         std::vector<WallSample>& samples,
         const GeometryStorage& geometries,
         const WallMotion& initialMotion,
         const Vec3& wallLatticeOrigin,
+        const Vec3& localMinimum,
+        const Vec3& localMaximum,
         int geometryIndex,
         Real wallSampleSpacing,
         std::size_t ownerIndex,
@@ -428,14 +429,6 @@ namespace fundem
         const auto surfaceTriangleCount = geometries.surfaceTriangleCount(shapeIndex);
         const auto* surfaceTriangles = surfaceTriangleCount == 0 ? nullptr : &geometries.surfaceTriangle(shapeIndex, 0);
         const auto* surfaceNodes = surfaceTriangleCount == 0 ? nullptr : &geometries.surfaceNode(shapeIndex, 0);
-        const auto localBox = normalShape ? std::nullopt : findSPHWallBox(geometries, shapeIndex);
-        if (localBox)
-        {
-            normalShape = &*localBox;
-        }
-        Vec3 localMinimum;
-        Vec3 localMaximum;
-        findWallInteriorBounds(localMinimum, localMaximum, geometry, signedDistances);
         Vec3 latticeMinimum;
         Vec3 latticeMaximum;
         findWorldLatticeBounds(latticeMinimum, latticeMaximum, localMinimum, localMaximum, ownerOffset, orientation);

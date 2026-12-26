@@ -18,38 +18,17 @@ namespace fundem
     /// Finds each host sphere pair once using the spatial cell mapping for the current host positions.
     /// @param[in,out] interactions Host ranges built for the current spheres and previous contact histories.
     /// @return Number of active contacts.
-    int launchSearchSphereSphereContacts(
-        SphereRelatedInteractionStorage& interactions,
-        const SphereStorage& spheres,
-        const SpatialGridStorage& sphereSpatialGrid);
-
-    /// Finds host sphere pairs using their closest periodic images.
+    /// Uses the closest image along each enabled periodic axis.
     int launchSearchSphereSphereContacts(
         SphereRelatedInteractionStorage& interactions,
         const SphereStorage& spheres,
         const SpatialGridStorage& sphereSpatialGrid,
-        const Vec3& domainLength,
-        const FixedArray<bool, 3>& periodicAxes);
+        const Vec3& domainLength = {},
+        const FixedArray<bool, 3>& periodicAxes = {});
 
-    /// Invalidates the sphere candidate table when two distinct centers have exhausted its skin.
-    void launchCheckSphereSphereVerletNeighbors(
-        SphereRelatedVerletStorage& verletNeighbors,
-        const SphereStorage& spheres,
-        Real particleVerletSkin);
-
-    /// Searches after the solver's cache check. Direct searches and rebuilds require a current spatial grid.
-    int launchSearchSphereSphereContacts(
-        SphereRelatedInteractionStorage& interactions,
-        SphereRelatedVerletStorage& verletNeighbors,
-        const SphereStorage& spheres,
-        const SpatialGridStorage& sphereSpatialGrid,
-        const Vec3& domainLength,
-        const FixedArray<bool, 3>& periodicAxes,
-        Real particleVerletSkin);
-
-    /// Detects host sphere contacts from buffered candidates and current sphere positions.
+    /// Updates the spatial mapping and buffered candidates when two distinct centers exhaust the skin.
     /// Reset storage for the sphere count and invalidate it before changing the skin or spatial grid topology.
-    /// With zero skin, the input mapping must already describe the current sphere positions.
+    /// With zero skin, remaps the spheres on every call and searches directly.
     /// @param[in,out] interactions Current contact rows and previous contact histories.
     /// @param[in,out] verletNeighbors Buffered pair indices, ranges and reference positions.
     /// @param[in,out] sphereSpatialGrid Sphere spatial grid remapped at each buffered rebuild.
@@ -70,22 +49,15 @@ namespace fundem
     /// Samples each sphere center against candidate host level sets, with the sphere as master.
     /// @param[in,out] interactions Separate host sphere-to-level-set batch with one range per sphere.
     /// @return Number of active contacts.
-    int launchSearchSphereLevelSetContacts(
-        SphereRelatedInteractionStorage& interactions,
-        const SphereStorage& spheres,
-        const LevelSetParticleStorage& levelSetParticles,
-        const GeometryStorage& geometries,
-        const SpatialGridStorage& levelSetParticleSpatialGrid);
-
-    /// Samples host sphere centers against their closest periodic level-set images.
+    /// Uses the closest image along each enabled periodic axis.
     int launchSearchSphereLevelSetContacts(
         SphereRelatedInteractionStorage& interactions,
         const SphereStorage& spheres,
         const LevelSetParticleStorage& levelSetParticles,
         const GeometryStorage& geometries,
         const SpatialGridStorage& levelSetParticleSpatialGrid,
-        const Vec3& domainLength,
-        const FixedArray<bool, 3>& periodicAxes);
+        const Vec3& domainLength = {},
+        const FixedArray<bool, 3>& periodicAxes = {});
 
     /// Invalidates the mixed candidate table when the combined center motion consumes a positive skin.
     /// Call after updating the two populations' positions and before deciding whether to remap the shared spatial grid.
@@ -115,20 +87,14 @@ namespace fundem
     /// Finds host particle candidates and samples each master's nodes against the candidate distance fields.
     /// @param[in,out] interactions Host batch built for the current particle-to-geometry bindings.
     /// @return Number of active nodal contacts.
-    int launchSearchLevelSetLevelSetContacts(
-        LevelSetInteractionStorage& interactions,
-        const LevelSetParticleStorage& levelSetParticles,
-        const GeometryStorage& geometries,
-        const SpatialGridStorage& levelSetParticleSpatialGrid);
-
-    /// Samples each host level-set pair with one periodic image shared by all its nodes.
+    /// Uses the closest image along each enabled periodic axis.
     int launchSearchLevelSetLevelSetContacts(
         LevelSetInteractionStorage& interactions,
         const LevelSetParticleStorage& levelSetParticles,
         const GeometryStorage& geometries,
         const SpatialGridStorage& levelSetParticleSpatialGrid,
-        const Vec3& domainLength,
-        const FixedArray<bool, 3>& periodicAxes);
+        const Vec3& domainLength = {},
+        const FixedArray<bool, 3>& periodicAxes = {});
 
     /// Invalidates consumed particle and surface-node buffers before the solver updates the spatial grid.
     /// Use for a positive particle skin after prescribed motion and before the prepared search.

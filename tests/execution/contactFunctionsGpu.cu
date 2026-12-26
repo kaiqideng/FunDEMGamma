@@ -67,28 +67,26 @@ namespace
             slave.get<PointMass::VelocityField>(), slave.get<RigidBody::AngularVelocityField>());
         Real& normalLoad = contact.get<Contact::NormalForceMagnitudeField>();
         Vec3& slidingSpring = contact.get<Record::SlidingSpringDeformationField>();
-        contact.get<Contact::ForceField>() = updateContactForceAndSpring(
+        contact.get<Contact::ForceField>() = updateContactForceAndEnergies(
             slidingSpring, normalLoad,
+            contact.get<Contact::NormalElasticEnergyField>(), contact.get<Record::SlidingElasticEnergyField>(),
             normal, relativeVelocity, overlap,
             normalStiffness, slidingStiffness,
             normalDamping, slidingDamping,
-            pair.get<Pair::SlidingFrictionCoefficientField>(), timeStep);
-        contact.get<Contact::NormalElasticEnergyField>() = computeNormalContactEnergy(overlap, normalStiffness, usesHertzLaw);
-        contact.get<Record::SlidingElasticEnergyField>() = computeSpringElasticEnergy(slidingSpring, slidingStiffness);
+            pair.get<Pair::SlidingFrictionCoefficientField>(), usesHertzLaw, timeStep);
 
         const Vec3 relativeAngularVelocity =
             master.get<RigidBody::AngularVelocityField>() - slave.get<RigidBody::AngularVelocityField>();
         Vec3& rollingSpring = contact.get<Record::RollingSpringDeformationField>();
         Vec3& torsionalSpring = contact.get<Record::TorsionalSpringDeformationField>();
-        contact.get<Record::TorqueField>() = updateSphereContactTorqueAndSprings(
+        contact.get<Record::TorqueField>() = updateSphereContactTorqueAndEnergies(
             rollingSpring, torsionalSpring,
+            contact.get<Record::RollingElasticEnergyField>(), contact.get<Record::TorsionalElasticEnergyField>(),
             normal, relativeAngularVelocity, effectiveRadius, normalLoad,
             rollingStiffness, torsionalStiffness,
             rollingDamping, torsionalDamping,
             pair.get<Pair::RollingFrictionCoefficientField>(),
             pair.get<Pair::TorsionalFrictionCoefficientField>(), timeStep);
-        contact.get<Record::RollingElasticEnergyField>() = computeSpringElasticEnergy(rollingSpring, rollingStiffness);
-        contact.get<Record::TorsionalElasticEnergyField>() = computeSpringElasticEnergy(torsionalSpring, torsionalStiffness);
     }
 
     __global__ void updateNodeRowKernel(
@@ -120,14 +118,13 @@ namespace
         Real& normalLoad = contact.get<Contact::NormalForceMagnitudeField>();
         const Real overlap = contact.get<Contact::OverlapField>();
         Vec3& tangentialSpring = contact.get<Record::TangentialSpringDeformationField>();
-        contact.get<Contact::ForceField>() = updateContactForceAndSpring(
+        contact.get<Contact::ForceField>() = updateContactForceAndEnergies(
             tangentialSpring, normalLoad,
+            contact.get<Contact::NormalElasticEnergyField>(), contact.get<Record::TangentialElasticEnergyField>(),
             normal, relativeVelocity, overlap,
             normalStiffness, tangentialStiffness,
             normalDamping, tangentialDamping,
-            pair.get<Pair::TangentialFrictionCoefficientField>(), timeStep);
-        contact.get<Contact::NormalElasticEnergyField>() = computeNormalContactEnergy(overlap, normalStiffness, false);
-        contact.get<Record::TangentialElasticEnergyField>() = computeSpringElasticEnergy(tangentialSpring, tangentialStiffness);
+            pair.get<Pair::TangentialFrictionCoefficientField>(), false, timeStep);
     }
 
     void checkLaunch()

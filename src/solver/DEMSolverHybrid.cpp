@@ -5,24 +5,19 @@
 #include "execution/cpu/contactSearch.h"
 #include "execution/cpu/interactionForceAssembly.h"
 #include "execution/cpu/motionIntegration.h"
-#include "execution/cpu/updateParticleGridCellMapping.h"
+#include "execution/cpu/updateParticleSpatialGridCellMapping.h"
 #include "execution/gpu/interactionForceAssemblyKernel.h"
 #include "execution/gpu/motionIntegrationKernel.h"
 
-#include <utility>
 
 namespace fundem
 {
     void DEMSolver::prepareParticleInteractionsHybrid(cudaStream_t stream)
     {
-        demStepGraph_->uploadEvaluationStep(stepIndex_, stream);
-        DEMParticleMotionHost<LevelSetParticle> levelSetParticleMotion;
-        levelSetParticleMotion.particles_ = &levelSetParticles_;
-        levelSetParticleMotion.size_ = levelSetParticles_.size();
+        cudaSolverGraph_->uploadEvaluationStep(stepIndex_, stream);
+        const DEMParticleMotionHost<LevelSetParticle> levelSetParticleMotion(levelSetParticles_);
         applyPrescribedMotionHybrid(
-            spheres_.device<
-                PointMass::PositionField, RigidBody::OrientationField,
-                PointMass::VelocityField, RigidBody::AngularVelocityField>(),
+            DEMParticleMotionDevice<SphereStorage>::fromStorage(spheres_),
             levelSetParticleMotion, stepIndex_, stream);
 
         // Mixed neighbor checks require this step's prescribed level-set positions on the device.
@@ -31,6 +26,7 @@ namespace fundem
             levelSetParticles_.upload<PointMass::PositionField, RigidBody::OrientationField,
                                       PointMass::VelocityField, RigidBody::AngularVelocityField>(stream);
         }
+        captureContactHistoryGpu(stream);
         launchContactSearchGpu(stream);
 
         // The captured GPU mapping uses device rows and its own occupied counts. Host remapping
@@ -47,7 +43,7 @@ namespace fundem
             if (!levelSetLevelSetInteractions_.hasValidParticleNeighborCache())
             {
                 const Vec3 domainLength = maximumBoundary_ - minimumBoundary_;
-                launchUpdateParticleGridCellMapping(
+                launchUpdateLevelSetParticleSpatialGridCellMappingHost(
                     levelSetParticleSpatialGrid_, levelSetParticles_, domainLength, periodicAxes_);
             }
         }
@@ -100,14 +96,8 @@ namespace fundem
                 minimumBoundary_, domainLength, periodicAxes_, historyTimeStep);
         }
 
-        DEMParticleStatesHost<LevelSetParticle> hostLevelSetStates;
-        hostLevelSetStates.particles_ = &levelSetParticles_;
-        hostLevelSetStates.size_ = levelSetParticles_.size();
-        const DEMParticleStatesDevice<SphereStorage> deviceSphereStates{
-            std::as_const(spheres_).device<
-                PointMass::PositionField, RigidBody::OrientationField,
-                PointMass::VelocityField, RigidBody::AngularVelocityField>(),
-            spheres_.device<PointMass::ForceField, RigidBody::TorqueField>()};
+        const DEMParticleStatesHost<LevelSetParticle> hostLevelSetStates(levelSetParticles_);
+        const DEMParticleStatesDevice<SphereStorage> deviceSphereStates(spheres_);
         applyExternalLoadsHybrid(
             deviceSphereStates, hostLevelSetStates, sphereSphereInteractions_,
             sphereLevelSetInteractions_, levelSetLevelSetInteractions_.viewHost(), stepIndex_, stream);

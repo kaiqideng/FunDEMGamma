@@ -180,12 +180,19 @@ function(fundemgamma_import_sycl_backend)
     endforeach()
     list(REMOVE_DUPLICATES cuda_includes)
     list(TRANSFORM cuda_includes PREPEND "-I")
+    # Keep the backend a single DPC++ translation unit. Track its private headers on both generators.
+    set(backend_headers
+        backend/checkpoint.h
+        backend/GpuAcousticStep.h
+        backend/JetInlet.h
+        backend/nativeParticles.h
+        backend/WallParticleGroup.h)
     add_custom_command(OUTPUT "${host}"
         COMMAND "${dpc}" ${compile_flags} ${sycl_compile_flags} ${headers}
             "-I${PROJECT_SOURCE_DIR}" "-I${FUNDEMGAMMA_SOURCE_DIR}" ${cuda_includes}
             -DFUNDEMGAMMA_HAS_CUDA=1 -DFUNDEMGAMMA_SPH_HAS_GPU=1
             -MD -MF "${base}.d" -c "${src}" -o "${host}"
-        DEPENDS "${src}" "${database}" "${dpc}" ${header_response} DEPFILE "${base}.d" VERBATIM)
+        DEPENDS "${src}" ${backend_headers} "${database}" "${dpc}" ${header_response} DEPFILE "${base}.d" VERBATIM)
 
     # The static linker must keep the SYCL image registration constructors.
     if(WIN32)

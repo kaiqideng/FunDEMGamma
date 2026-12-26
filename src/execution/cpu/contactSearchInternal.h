@@ -24,7 +24,8 @@ namespace fundem
     {
         /// Chooses the number of contiguous search blocks, with up to four blocks per OpenMP worker.
         /// Empty input produces zero blocks. A nonempty serial search uses one block.
-        int computeSearchBlockCount(int searchOwnerCount);
+        /// Surface sampling uses node count to avoid serializing a few detailed shapes.
+        int computeSearchBlockCount(int searchOwnerCount, std::size_t surfaceNodeCount = 0);
 
         /// Runs the search callback on disjoint half-open owner ranges and waits for all blocks.
         /// Rethrows a block exception on the calling thread after the parallel region finishes.
@@ -288,10 +289,10 @@ namespace fundem
                          slaveImageX <= maximumSlaveImageIndex[0]; ++slaveImageX)
                     {
                         const FixedArray<int, 3> querySlaveImageIndex{slaveImageX, slaveImageY, slaveImageZ};
-                        const Vec3 spatialQueryPosition = computePeriodicSpatialQueryPosition(
-                            foldedMasterPosition, domainLength, querySlaveImageIndex);
-                        const Real spatialQueryRadius = slaveImageX == 0 && slaveImageY == 0 && slaveImageZ == 0
-                            ? masterSearchRadius : masterSearchRadius + imageRoundoff;
+                        Real spatialQueryRadius;
+                        const Vec3 spatialQueryPosition = computePeriodicSpatialQuery(
+                            spatialQueryRadius, foldedMasterPosition, domainLength, querySlaveImageIndex,
+                            masterSearchRadius, imageRoundoff);
                         visitGridCandidates(
                             spatialGrid, spatialQueryPosition,
                             [&](int slaveParticleIndex)

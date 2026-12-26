@@ -67,6 +67,9 @@ namespace fundem
     private:
         friend class SPHDEMSolver;
 
+        /// Construct the CPU backend after the public reader or the coupled solver validated all checkpoint rows.
+        void restoreValidatedFastStartCpu(const SPHBackendFastStartData& data, int cpuThreadCount);
+
 #if FUNDEMGAMMA_SPH_HAS_GPU
         /// Reports whether the retained native state belongs to the device backend.
         bool isGpu() const noexcept;

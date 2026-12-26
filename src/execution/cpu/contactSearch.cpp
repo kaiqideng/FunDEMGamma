@@ -20,14 +20,17 @@ namespace fundem
 
     namespace detail
     {
-        int computeSearchBlockCount(int searchOwnerCount)
+        int computeSearchBlockCount(int searchOwnerCount, [[maybe_unused]] std::size_t surfaceNodeCount)
         {
 #ifdef _OPENMP
-            // Several contiguous blocks per worker let dense regions be distributed dynamically.
-            const auto maximumWorkerCount = static_cast<std::size_t>(omp_get_max_threads());
-            if (maximumWorkerCount > 1)
+            // Avoid team startup and merging for tiny searches. A few detailed level sets
+            // can still provide enough surface samples to spread work across all workers.
+            constexpr std::size_t k_serialSearchRowLimit = 32;
+            const auto workerCount = static_cast<std::size_t>(omp_get_max_threads());
+            const auto ownerCount = static_cast<std::size_t>(searchOwnerCount);
+            if (workerCount > 1 && std::max(ownerCount, surfaceNodeCount) > k_serialSearchRowLimit)
             {
-                return static_cast<int>(std::min<std::size_t>(searchOwnerCount, 4 * maximumWorkerCount));
+                return static_cast<int>(std::min(ownerCount, 4 * workerCount));
             }
 #endif
             return searchOwnerCount > 0 ? 1 : 0;

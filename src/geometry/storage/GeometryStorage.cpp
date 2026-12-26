@@ -11,6 +11,7 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <string>
 #include <type_traits>
 #include <vector>
 
@@ -19,11 +20,16 @@ namespace fundem
 #if FUNDEMGAMMA_HAS_CUDA
     void GeometryStorage::upload(cudaStream_t stream)
     {
+        uploadForContactSearch(stream);
+        surfaceTriangles_.upload(stream);
+    }
+
+    void GeometryStorage::uploadForContactSearch(cudaStream_t stream)
+    {
         geometries_.upload(stream);
         signedDistances_.upload(stream);
         sdfCellContactFlags_.upload(stream);
         surfaceNodes_.upload(stream);
-        surfaceTriangles_.upload(stream);
     }
 #endif
 
@@ -420,6 +426,56 @@ namespace fundem
         {
             throw std::invalid_argument("The maximum sphere contact envelope radius must be finite and nonnegative.");
         }
+        // Validate all shapes before replacing any envelope. Pure level-set models need no sphere clearance.
+        for (std::size_t geometryIndex = 0; maximumSphereRadius > 0 && geometryIndex < size(); ++geometryIndex)
+        {
+            const auto& sdfGridNodeCountsPerAxis = geometries_.host(geometryIndex).gridNodeCountsPerAxis();
+            const auto* signedDistances = signedDistanceData(geometryIndex);
+            const int sdfRowStride = sdfGridNodeCountsPerAxis[0];
+            const int sdfPlaneStride = sdfRowStride * sdfGridNodeCountsPerAxis[1];
+            const int lastSdfNodeX = sdfGridNodeCountsPerAxis[0] - 1;
+            const int lastSdfNodeY = sdfGridNodeCountsPerAxis[1] - 1;
+            const int lastSdfNodeZ = sdfGridNodeCountsPerAxis[2] - 1;
+            Real minimumPositiveBoundaryDistance = std::numeric_limits<Real>::infinity();
+            const auto includeSdfBoundarySample = [&](int sdfNodeIndex)
+            {
+                const Real boundarySignedDistance = signedDistances[sdfNodeIndex];
+                if (boundarySignedDistance > 0)
+                {
+                    minimumPositiveBoundaryDistance = std::min(minimumPositiveBoundaryDistance, boundarySignedDistance);
+                }
+            };
+
+            for (int z = 0; z <= lastSdfNodeZ; ++z)
+            {
+                for (int y = 0; y <= lastSdfNodeY; ++y)
+                {
+                    const int firstSdfNodeIndex = z * sdfPlaneStride + y * sdfRowStride;
+                    if (z == 0 || z == lastSdfNodeZ || y == 0 || y == lastSdfNodeY)
+                    {
+                        for (int x = 0; x <= lastSdfNodeX; ++x)
+                        {
+                            includeSdfBoundarySample(firstSdfNodeIndex + x);
+                        }
+                    }
+                    else
+                    {
+                        includeSdfBoundarySample(firstSdfNodeIndex);
+                        includeSdfBoundarySample(firstSdfNodeIndex + lastSdfNodeX);
+                    }
+                }
+            }
+
+            if (maximumSphereRadius >= minimumPositiveBoundaryDistance)
+            {
+                throw std::invalid_argument(
+                    "Maximum sphere radius must be less than every positive grid boundary signed distance for "
+                    "level-set geometry " + std::to_string(geometryIndex) + " (radius " +
+                    std::to_string(maximumSphereRadius) + " m, minimum positive boundary distance " +
+                    std::to_string(minimumPositiveBoundaryDistance) + " m).");
+            }
+        }
+
         for (std::size_t geometryIndex = 0; geometryIndex < geometries_.size(); ++geometryIndex)
         {
             auto& geometry = geometries_.host(geometryIndex);
@@ -474,9 +530,18 @@ namespace fundem
 #if FUNDEMGAMMA_HAS_CUDA
     GeometryStorage::DeviceView GeometryStorage::device() const
     {
-        return {geometries_.readOnlyDevice(), signedDistances_.device(),
-                surfaceNodes_.readOnlyDevice(), surfaceTriangles_.readOnlyDevice(),
-                sdfCellContactFlags_.device().data_};
+        auto view = contactSearchDevice();
+        if (surfaceTriangles_.deviceRowCount() != 0)
+        {
+            view.surfaceTriangles_ = surfaceTriangles_.readOnlyDevice();
+        }
+        return view;
+    }
+
+    GeometryStorage::DeviceView GeometryStorage::contactSearchDevice() const
+    {
+        return {geometries_.readOnlyDevice(), signedDistances_.device(), surfaceNodes_.readOnlyDevice(),
+                {}, sdfCellContactFlags_.device().data_};
     }
 #endif
 } // namespace fundem

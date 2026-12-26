@@ -35,12 +35,21 @@ find_path(FUNDEMGAMMA_HDF5_INCLUDE_DIR NAMES hdf5.h PATH_SUFFIXES hdf5/serial)
 find_library(FUNDEMGAMMA_HDF5_LIBRARY NAMES hdf5 hdf5_serial)
 
 if(FUNDEMGAMMA_HDF5_INCLUDE_DIR AND FUNDEMGAMMA_HDF5_LIBRARY)
-    add_library(FunDEMGamma_output INTERFACE)
+    add_library(FunDEMGamma_output STATIC AnimationOutput.cpp FastStart.cpp ParaViewOutput.cpp)
     add_library(FunDEMGamma::output ALIAS FunDEMGamma_output)
-    target_include_directories(FunDEMGamma_output SYSTEM INTERFACE "${FUNDEMGAMMA_HDF5_INCLUDE_DIR}")
+    target_sources(
+        FunDEMGamma_output
+        PUBLIC
+            FILE_SET public_headers
+            TYPE HEADERS
+            BASE_DIRS "${FUNDEMGAMMA_SOURCE_DIR}"
+            FILES FastStart.h Hdf5IO.h
+    )
+    target_compile_definitions(FunDEMGamma_output PUBLIC FUNDEMGAMMA_HAS_HDF5=1)
+    target_include_directories(FunDEMGamma_output SYSTEM PUBLIC "${FUNDEMGAMMA_HDF5_INCLUDE_DIR}")
     target_link_libraries(
         FunDEMGamma_output
-        INTERFACE
+        PUBLIC
             FunDEMGamma::geometry
             FunDEMGamma::interaction
             FunDEMGamma::material

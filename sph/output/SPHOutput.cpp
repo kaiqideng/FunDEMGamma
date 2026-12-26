@@ -1,7 +1,9 @@
 #include "sph/output/SPHOutput.h"
 
-#if defined(FUNDEMGAMMA_SPH_HAS_HDF5)
-#include "data/AnimationOutput.h"
+#include "sph/output/SPHFastStart.h"
+
+#if defined(FUNDEMGAMMA_HAS_HDF5)
+#include "data/Hdf5IO.h"
 #endif
 
 #include <algorithm>
@@ -101,7 +103,7 @@ namespace fundem
         std::size_t stepIndex,
         Real DEMTime)
     {
-#if defined(FUNDEMGAMMA_SPH_HAS_HDF5)
+#if defined(FUNDEMGAMMA_HAS_HDF5)
         if (std::filesystem::exists(path))
         {
             return;
@@ -177,16 +179,17 @@ namespace fundem
     void writeSPHWallLoads(
         const std::filesystem::path& path,
         const std::vector<WallLoad>& loads,
-        const std::vector<std::size_t>& levelSetRows,
+        const std::vector<SPHFastStartBinding>& wallBindings,
         std::size_t stepIndex,
         Real DEMTime)
     {
-        if (loads.size() != levelSetRows.size())
+        const bool newRun = stepIndex == 0;
+        // The initial frame may precede the first exchange and contain only the CSV header.
+        if (loads.size() != wallBindings.size() && !(newRun && loads.empty()))
         {
             throw std::invalid_argument("Each SPH wall load must have one corresponding DEM Level Set row.");
         }
 
-        const bool newRun = stepIndex == 0;
         const bool fileExists = !newRun && std::filesystem::exists(path);
         const auto fileSize = fileExists ? std::filesystem::file_size(path) : 0;
         const auto lastStep = lastWallLoadStep(path, fileSize);
@@ -212,7 +215,7 @@ namespace fundem
             const auto& torqueCenter = load.torqueCenter_;
             const auto& force = load.force_;
             const auto& torque = load.torque_;
-            rows << stepIndex << ',' << DEMTime << ',' << levelSetRows[owner] << ','
+            rows << stepIndex << ',' << DEMTime << ',' << wallBindings[owner].levelSetRow_ << ','
                  << load.sampleTime_ << ',' << load.wallMotionTime_ << ','
                  << torqueCenter.x << ',' << torqueCenter.y << ',' << torqueCenter.z << ','
                  << force.x << ',' << force.y << ',' << force.z << ','
@@ -224,7 +227,7 @@ namespace fundem
             return;
         }
 
-        if (!path.parent_path().empty())
+        if (!fileExists && !path.parent_path().empty())
         {
             std::filesystem::create_directories(path.parent_path());
         }

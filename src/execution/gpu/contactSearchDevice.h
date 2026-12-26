@@ -2,7 +2,7 @@
 #pragma once
 
 #include "contactSearchKernel.h"
-#include "DEMStepGraph.h"
+#include "CudaSolverGraph.h"
 #include "data/CudaStatus.h"
 #include "execution/sharedCore/contactDetection.h"
 #include "execution/sharedCore/periodicBoundary.h"
@@ -16,14 +16,14 @@
 #include <cstdint>
 #include <functional>
 
-namespace fundem::gpuSearch
+namespace fundem
 {
-    inline constexpr int k_threadsPerBlock = 128;
+    inline constexpr int k_contactSearchThreadsPerBlock = 128;
 
     /// Returns the number of CUDA blocks required for a nonempty row count.
-    inline int computeBlockCount(int rowCount)
+    inline int computeContactSearchBlockCount(int rowCount)
     {
-        return 1 + (rowCount - 1) / k_threadsPerBlock;
+        return 1 + (rowCount - 1) / k_contactSearchThreadsPerBlock;
     }
 
     /// Finds the first occupied spatial cell at or above a hash, or the exclusive end of the supplied range.
@@ -109,17 +109,18 @@ namespace fundem::gpuSearch
             // X scanlines have increasing hashes, so an earlier row cannot match again.
             int spatialCellRow = spatialGridLevel.cellRowBegin_;
             for (int spatialCellZ = minimumSpatialCellCoordinates[2];
-                 spatialCellZ <= maximumSpatialCellCoordinates[2]; ++spatialCellZ)
+                 spatialCellZ <= maximumSpatialCellCoordinates[2] && spatialCellRow < spatialCellRowEnd;
+                 ++spatialCellZ)
             {
                 for (int spatialCellY = minimumSpatialCellCoordinates[1];
-                     spatialCellY <= maximumSpatialCellCoordinates[1]; ++spatialCellY)
+                     spatialCellY <= maximumSpatialCellCoordinates[1] && spatialCellRow < spatialCellRowEnd;
+                     ++spatialCellY)
                 {
                     const std::int64_t firstSpatialCellHash = spatialGridCellHash(
                         spatialCellCountsPerAxis, minimumSpatialCellCoordinates[0], spatialCellY, spatialCellZ);
                     const std::int64_t lastSpatialCellHash =
                         firstSpatialCellHash + (maximumSpatialCellCoordinates[0] - minimumSpatialCellCoordinates[0]);
-                    if (spatialCellRow < spatialCellRowEnd &&
-                        spatialGrid.cells_.get<GridCell::CellHashField>(spatialCellRow) < firstSpatialCellHash)
+                    if (spatialGrid.cells_.get<GridCell::CellHashField>(spatialCellRow) < firstSpatialCellHash)
                     {
                         spatialCellRow = findFirstSpatialCellRowAtOrAboveHash(
                             spatialGrid.cells_, spatialCellRow + 1, spatialCellRowEnd, firstSpatialCellHash);
@@ -178,17 +179,18 @@ namespace fundem::gpuSearch
         const Real imageRoundoff = computePeriodicQueryImageBounds(
             minimumSlaveImageIndex, maximumSlaveImageIndex,
             foldedMasterPosition, minimumBoundary, domainLength, periodicAxes, maximumPairSearchRadius);
-        for (int z = minimumSlaveImageIndex[2]; z <= maximumSlaveImageIndex[2]; ++z)
+        for (int slaveImageZ = minimumSlaveImageIndex[2]; slaveImageZ <= maximumSlaveImageIndex[2]; ++slaveImageZ)
         {
-            for (int y = minimumSlaveImageIndex[1]; y <= maximumSlaveImageIndex[1]; ++y)
+            for (int slaveImageY = minimumSlaveImageIndex[1]; slaveImageY <= maximumSlaveImageIndex[1]; ++slaveImageY)
             {
-                for (int x = minimumSlaveImageIndex[0]; x <= maximumSlaveImageIndex[0]; ++x)
+                for (int slaveImageX = minimumSlaveImageIndex[0];
+                     slaveImageX <= maximumSlaveImageIndex[0]; ++slaveImageX)
                 {
-                    const cuda::std::array<int, 3> querySlaveImageIndex{x, y, z};
-                    const Vec3 spatialQueryPosition = computePeriodicSpatialQueryPosition(
-                        foldedMasterPosition, domainLength, querySlaveImageIndex);
-                    const Real spatialQueryRadius =
-                        x == 0 && y == 0 && z == 0 ? masterSearchRadius : masterSearchRadius + imageRoundoff;
+                    const FixedArray<int, 3> querySlaveImageIndex{slaveImageX, slaveImageY, slaveImageZ};
+                    Real spatialQueryRadius;
+                    const Vec3 spatialQueryPosition = computePeriodicSpatialQuery(
+                        spatialQueryRadius, foldedMasterPosition, domainLength, querySlaveImageIndex,
+                        masterSearchRadius, imageRoundoff);
                     visitSpatialGridCandidates(
                         spatialGrid, spatialQueryPosition,
                         [&](int slaveParticleIndex)
@@ -342,23 +344,28 @@ namespace fundem::gpuSearch
         return ownerCount <= k_maximumCacheBytes / bytesPerOwner ? ownerCount * bytesPerOwner : 0;
     }
 
-    /// A second mixed SDF hit pays off for dense mixtures with multiple targets.
-    inline int mixedHitSlots(std::size_t sphereCount, std::size_t levelSetCount, std::size_t historyCapacity)
-    {
-        return levelSetCount > 1 && historyCapacity * 4 >= sphereCount ? 2 : 1;
-    }
-
     /// Avoid storing a hit for every surface node when the contact history is sparse.
     inline std::size_t levelSetHitBytes(std::size_t ownerCount, std::size_t historyCapacity, int slotsPerOwner)
     {
         constexpr std::size_t k_maximumOwnersPerContact = 32;
-        return ownerCount > k_maximumOwnersPerContact * historyCapacity
+        return slotsPerOwner == 0 || ownerCount > k_maximumOwnersPerContact * historyCapacity
             ? 0 : contactHitBytes(ownerCount, slotsPerOwner * k_levelSetHitBytes);
+    }
+
+    /// Prefer two SDF hits for dense mixtures, then one hit if the shared cache budget permits.
+    inline int mixedHitSlots(std::size_t sphereCount, std::size_t levelSetCount, std::size_t historyCapacity)
+    {
+        if (levelSetCount > 1 && historyCapacity * 4 >= sphereCount &&
+            levelSetHitBytes(sphereCount, historyCapacity, 2) != 0)
+        {
+            return 2;
+        }
+        return levelSetHitBytes(sphereCount, historyCapacity, 1) != 0 ? 1 : 0;
     }
 
     /// Borrows the shared normal, overlap and slave-index cache for this pass.
     inline Real* levelSetContactHitCache(
-        DEMStepGraph& graph,
+        CudaSolverGraph& graph,
         std::size_t ownerCount,
         std::size_t historyCapacity,
         int slotsPerOwner)
@@ -421,7 +428,7 @@ namespace fundem::gpuSearch
     int launchStandaloneSphereSearch(
         SphereRelatedInteractionStorage& interactions,
         SphereRelatedVerletStorage& verletNeighbors,
-        const std::function<void(DEMStepGraph&, cudaStream_t)>& recordSearch,
+        const std::function<void(CudaSolverGraph&, cudaStream_t)>& recordSearch,
         SearchTable contactTable,
         cudaStream_t stream);
 
@@ -429,7 +436,7 @@ namespace fundem::gpuSearch
     /// @tparam t_launchContactPass Launches a sphere contact pass with the supplied device views.
     template <class t_launchContactPass>
     void launchCountAndFillSphereContacts(
-        DEMStepGraph& graph,
+        CudaSolverGraph& graph,
         SphereRelatedInteractionStorage& interactions,
         const t_launchContactPass& launchContactPass,
         SearchTable table,
@@ -452,4 +459,4 @@ namespace fundem::gpuSearch
             launchContactPass(contactRanges, interactions.contacts().device(), historyRanges, histories);
         }
     }
-} // namespace fundem::gpuSearch
+} // namespace fundem

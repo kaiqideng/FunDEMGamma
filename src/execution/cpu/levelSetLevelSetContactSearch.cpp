@@ -217,7 +217,8 @@ namespace fundem
         interactions.invalidateParticleNeighborCache();
         const auto globalSurfaceNodeCount = interactions.globalSurfaceNodes().size();
         const int levelSetParticleCount = static_cast<int>(levelSetParticles.size());
-        const int searchBlockCount = detail::computeSearchBlockCount(levelSetParticleCount);
+        const int searchBlockCount = detail::computeSearchBlockCount(
+            levelSetParticleCount, globalSurfaceNodeCount);
         auto& contactsByBlock = interactions.contactSearchBlocksHost();
         auto& particleNeighborsByBlock = interactions.particleNeighborSearchBlocksHost();
         detail::resetSearchBlocks(contactsByBlock, searchBlockCount);
@@ -300,16 +301,6 @@ namespace fundem
         interactions.particleNeighborRanges().replaceRowsHost(std::move(particleNeighborRanges));
         interactions.nodeContactRanges().swapRowsHost(nodeContactRanges);
         return totalContactCount;
-    }
-
-    int launchSearchLevelSetLevelSetContacts(
-        LevelSetInteractionStorage& interactions,
-        const LevelSetParticleStorage& levelSetParticles,
-        const GeometryStorage& geometries,
-        const SpatialGridStorage& levelSetParticleSpatialGrid)
-    {
-        return launchSearchLevelSetLevelSetContacts(
-            interactions, levelSetParticles, geometries, levelSetParticleSpatialGrid, {}, {});
     }
 
     namespace
@@ -544,18 +535,10 @@ namespace fundem
                     slaveGeometry.verletEnvelopeBounds(), candidate.slaveVerletEnvelopeAxis_,
                     slaveGeometry.verletEnvelopeBoundingRadius(), surfaceNodeVerletSkin);
             }
-            const auto& sdfGridNodeCountsPerAxis = slaveGeometry.gridNodeCountsPerAxis();
-            FixedArray<int, 3> minimumSdfCellCoordinates{}, maximumSdfCellCoordinates{};
-            if (!computeBufferedSdfCellBounds(
-                    minimumSdfCellCoordinates, maximumSdfCellCoordinates,
-                    surfaceNodeWorldPosition, candidate.slavePosition_, *candidate.slaveOrientation_,
-                    slaveGeometry.gridOrigin(), sdfGridNodeCountsPerAxis,
-                    slaveGeometry.gridSpacing(), slaveGeometry.inverseGridSpacing(), surfaceNodeVerletSkin))
-            {
-                return false;
-            }
             return hasPotentialContactInSdfCells(
-                minimumSdfCellCoordinates, maximumSdfCellCoordinates, sdfGridNodeCountsPerAxis,
+                surfaceNodeWorldPosition, candidate.slavePosition_, *candidate.slaveOrientation_,
+                slaveGeometry.gridOrigin(), slaveGeometry.gridNodeCountsPerAxis(),
+                slaveGeometry.gridSpacing(), slaveGeometry.inverseGridSpacing(), surfaceNodeVerletSkin,
                 candidate.sdfCellContactFlags_);
         }
 
@@ -571,7 +554,8 @@ namespace fundem
         {
             interactions.invalidateSurfaceNodeNeighborCache();
             const int particleCount = static_cast<int>(levelSetParticles.size());
-            const int searchBlockCount = detail::computeSearchBlockCount(particleCount);
+            const int searchBlockCount = detail::computeSearchBlockCount(
+                particleCount, interactions.globalSurfaceNodes().size());
             std::vector<std::vector<int>> activeNodesByBlock(searchBlockCount);
             std::vector<std::vector<NeighborRange>> nodeNeighborRangesByBlock(searchBlockCount);
             std::vector<std::vector<int>> neighborRowsByBlock(searchBlockCount);
@@ -741,11 +725,11 @@ namespace fundem
             bool useSurfaceNodeNeighbors)
         {
             const int particleCount = static_cast<int>(levelSetParticles.size());
-            const int searchBlockCount = detail::computeSearchBlockCount(particleCount);
+            const auto globalSurfaceNodeCount = interactions.globalSurfaceNodes().size();
+            const int searchBlockCount = detail::computeSearchBlockCount(particleCount, globalSurfaceNodeCount);
             auto& contactsByBlock = interactions.contactSearchBlocksHost();
             detail::resetSearchBlocks(contactsByBlock, searchBlockCount);
             auto& nodeContactRanges = interactions.contactRangeScratchHost();
-            const auto globalSurfaceNodeCount = interactions.globalSurfaceNodes().size();
             const auto& globalSurfaceNodeOffsets = interactions.globalSurfaceNodeOffsetsByLevelSetParticle();
             const auto& surfaceNodeNeighborCache = interactions.surfaceNodeNeighbors();
             const auto& activeGlobalSurfaceNodeIndices = surfaceNodeNeighborCache.activeGlobalSurfaceNodeIndices();

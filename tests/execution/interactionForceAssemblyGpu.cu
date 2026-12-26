@@ -3,7 +3,7 @@
 #include "InteractionForceAssemblyCases.h"
 #include "execution/gpu/contactSearchKernel.h"
 #include "execution/gpu/interactionForceAssemblyKernel.h"
-#include "execution/gpu/updateParticleGridCellMappingKernel.h"
+#include "execution/gpu/updateParticleSpatialGridCellMappingKernel.h"
 
 #include <stdexcept>
 
@@ -40,7 +40,7 @@ namespace
         SpatialGridStorage sphereSpatialGrid;
         sphereSpatialGrid.build(spheres, {-1, -1, -1}, {3, 1, 1});
         sphereSpatialGrid.upload(stream);
-        launchUpdateParticleGridCellMapping(sphereSpatialGrid, spheres, stream);
+        launchUpdateParticleSpatialGridCellMapping(sphereSpatialGrid, spheres, stream);
         const int activeContactCount = launchSearchSphereSphereContacts(batch, spheres, sphereSpatialGrid, stream);
         if (activeContactCount != 0 || batch.contacts().device().size_ != 8)
         {

@@ -311,8 +311,10 @@ namespace fundem
 
         std::vector<SortedGridParticle> sortedGridParticles;
         sortedGridParticles.reserve(particleCount);
+#if FUNDEMGAMMA_HAS_CUDA
         std::vector<int> particleIndicesInSpatialGridLevelOrder;
         particleIndicesInSpatialGridLevelOrder.reserve(particleCount);
+#endif
         for (int spatialGridLevelIndex = 0; spatialGridLevelIndex < spatialGridLevelCount; ++spatialGridLevelIndex)
         {
             auto& spatialGridLevel = spatialGridLevels[spatialGridLevelIndex];
@@ -321,7 +323,9 @@ namespace fundem
             for (const int particleIndex : particleIndicesBySpatialGridLevel[spatialGridLevelIndex])
             {
                 sortedGridParticles.emplace_back().setParticleIndex(particleIndex);
+#if FUNDEMGAMMA_HAS_CUDA
                 particleIndicesInSpatialGridLevelOrder.push_back(particleIndex);
+#endif
             }
             spatialGridLevel.sortedParticleRowEnd_ = static_cast<int>(sortedGridParticles.size());
             spatialGridLevel.cellRowBegin_ = spatialGridLevel.sortedParticleRowBegin_;
@@ -330,7 +334,9 @@ namespace fundem
         std::vector<GridCell> spatialCellRows(particleCount);
         cells_.replaceRowsHost(std::move(spatialCellRows));
         sortedParticles_.replaceRowsHost(std::move(sortedGridParticles));
+#if FUNDEMGAMMA_HAS_CUDA
         particleIndicesInSpatialGridLevelOrder_.replaceRowsHost(std::move(particleIndicesInSpatialGridLevelOrder));
+#endif
         minimumBoundary_ = minimumBoundary;
         maximumBoundary_ = expandedMaximumBoundary;
         std::copy_n(spatialGridLevels, k_maximumGridLevelCount, gridLevels_);

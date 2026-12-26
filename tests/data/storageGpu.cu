@@ -109,6 +109,13 @@ namespace
         particleMaterials.upload<ParticleMaterial::DensityField>(stream);
         require(particleMaterials.size() == 1 && particleMaterials.device().size_ == 3,
                 "upload only the existing host prefix");
+        particleMaterials.host(0).setDensity(8);
+        particleMaterials.downloadPrefix<ParticleMaterial::YoungModulusField, ParticleMaterial::PoissonRatioField>(
+            2, stream);
+        require(particleMaterials.size() == 2 && particleMaterials.device().size_ == 3 &&
+                    particleMaterials.host(0).density() == 8 && particleMaterials.host(0).youngModulus() == 2 &&
+                    particleMaterials.host(1).density() == 0,
+                "selected prefix download preserves unselected host values and the device tail");
         particleMaterials.download<ParticleMaterial::YoungModulusField>(stream);
         require(particleMaterials.size() == 3 && particleMaterials.host(0).youngModulus() == 2 &&
                 particleMaterials.host(2).youngModulus() == 0 && particleMaterials.host(2).density() == 0,
@@ -182,6 +189,15 @@ namespace
     void launchCheckUploadedRows(ParticleMaterialStorage& particleMaterials, cudaStream_t stream)
     {
         const auto fields = particleMaterials.device();
+        const auto readOnlyFields = particleMaterials.readOnlyDevice();
+        using Density = ParticleMaterial::DensityField;
+        const auto densities = ParticleMaterialStorage::FieldView<Density>::fromStorage(particleMaterials);
+        const auto readOnlyDensities = ParticleMaterialStorage::ConstFieldView<Density>::fromStorage(particleMaterials);
+        static_assert(std::is_same_v<decltype(readOnlyFields.fieldData<Density>()), const Real*>);
+        static_assert(std::is_same_v<decltype(readOnlyDensities.data_), const Real*>);
+        static_assert(std::is_same_v<decltype(densities.data_), Real*>);
+        require(readOnlyFields.fieldData<Density>() == densities.data_ &&
+                fields.fieldData<Density>() == readOnlyDensities.data_, "named views borrow the same device column");
         require(fields.size_ == particleMaterials.size(), "device logical row count");
         const unsigned blockCount = static_cast<unsigned>((fields.size_ + 63) / 64);
         markRowsKernel<<<blockCount, 64, 0, stream>>>(fields);

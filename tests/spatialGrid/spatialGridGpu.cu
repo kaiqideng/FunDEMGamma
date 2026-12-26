@@ -1,8 +1,8 @@
 /// @file spatialGridGpu.cu
 #include "../CudaTestStream.h"
 #include "execution/cpu/contactSearch.h"
-#include "execution/cpu/updateParticleGridCellMapping.h"
-#include "execution/gpu/updateParticleGridCellMappingKernel.h"
+#include "execution/cpu/updateParticleSpatialGridCellMapping.h"
+#include "execution/gpu/updateParticleSpatialGridCellMappingKernel.h"
 #include "particle/storage/SphereStorage.h"
 #include "spatialGrid/storage/GridCellStorage.h"
 #include "spatialGrid/storage/SortedGridParticleStorage.h"
@@ -179,7 +179,7 @@ namespace
         spheres.upload(stream);
         SpatialGridStorage spatialGrid;
         spatialGrid.build(spheres, {}, {2, 2, 2});
-        launchUpdateParticleGridCellMapping(spatialGrid, spheres);
+        launchUpdateParticleSpatialGridCellMapping(spatialGrid, spheres);
         spatialGrid.upload(stream);
         require(spatialGrid.readOnlyDevice().cells_.size_ == spheres.size(),
                 "sparse GPU storage reserves one cell row per particle");
@@ -187,7 +187,7 @@ namespace
         cudaGraph_t mappingGraph{};
         cudaGraphExec_t mappingExecution{};
         checkCuda(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal));
-        launchUpdateParticleGridCellMapping(spatialGrid, spheres, stream);
+        launchUpdateParticleSpatialGridCellMapping(spatialGrid, spheres, stream);
         checkCuda(cudaStreamEndCapture(stream, &mappingGraph));
         std::size_t nodeCount = 0;
         checkCuda(cudaGraphGetNodes(mappingGraph, nullptr, &nodeCount));
@@ -277,12 +277,12 @@ namespace
         require(countLargeCandidates() == 0,
                 "the GPU update leaves the previous host mapping at the nonzero level offset");
 
-        launchUpdateParticleGridCellMapping(spatialGrid, spheres);
+        launchUpdateParticleSpatialGridCellMapping(spatialGrid, spheres);
         require(spatialGrid.cellCount(2) == 2 && countLargeCandidates() == 1 &&
                 spatialGrid.cells().host(movedSpatialCellRow).cellHash() == movedSpatialCellHash,
                 "the host mapping finds the same far particle in the final cell");
         spheres.host(5).setPosition({});
-        launchUpdateParticleGridCellMapping(spatialGrid, spheres);
+        launchUpdateParticleSpatialGridCellMapping(spatialGrid, spheres);
         const auto& vacatedSpatialCellRow = spatialGrid.cells().host(movedSpatialCellRow);
         require(spatialGrid.cellCount(2) == 1 && countLargeCandidates() == 0 &&
                     vacatedSpatialCellRow.cellHash() == -1 && vacatedSpatialCellRow.sortedParticleRowBegin() == -1 &&
@@ -294,7 +294,7 @@ namespace
         spatialGrid.upload(stream);
         spheres.host(4).setPosition(farPosition);
         spheres.upload<PointMass::PositionField>(stream);
-        launchUpdateParticleGridCellMapping(spatialGrid, spheres, stream);
+        launchUpdateParticleSpatialGridCellMapping(spatialGrid, spheres, stream);
         const int firstLargeParticleRow = spatialGrid.readOnlyDevice().gridLevels_[2].sortedParticleRowBegin_;
         const auto splitParticleIndices = readSpatialGridColumnDevice<SortedGridParticle::ParticleIndexField>(
             spatialGrid.sortedParticles(), stream);
@@ -303,7 +303,7 @@ namespace
 
         spheres.host(4).setPosition({});
         spheres.upload<PointMass::PositionField>(stream);
-        launchUpdateParticleGridCellMapping(spatialGrid, spheres, stream);
+        launchUpdateParticleSpatialGridCellMapping(spatialGrid, spheres, stream);
         const auto mergedSpatialGridView = spatialGrid.readOnlyDevice();
         const auto mergedParticleIndices = readSpatialGridColumnDevice<SortedGridParticle::ParticleIndexField>(
             spatialGrid.sortedParticles(), stream);
@@ -325,9 +325,9 @@ namespace
         spheres.upload(stream);
         SpatialGridStorage spatialGrid;
         spatialGrid.build(spheres, {}, {4, 4, 4});
-        launchUpdateParticleGridCellMapping(spatialGrid, spheres);
+        launchUpdateParticleSpatialGridCellMapping(spatialGrid, spheres);
         spatialGrid.upload(stream);
-        launchUpdateParticleGridCellMapping(spatialGrid, spheres, stream);
+        launchUpdateParticleSpatialGridCellMapping(spatialGrid, spheres, stream);
         constexpr std::int64_t k_lastHash = (1LL << 48) - 1;
         const auto initialSpatialGridView = spatialGrid.readOnlyDevice();
         const auto spatialCellHashes =
@@ -353,7 +353,7 @@ namespace
         };
         spheres.host(0).setPosition({});
         spheres.upload<PointMass::PositionField>(stream);
-        launchUpdateParticleGridCellMapping(spatialGrid, spheres, stream);
+        launchUpdateParticleSpatialGridCellMapping(spatialGrid, spheres, stream);
         const auto movedSpatialGridView = spatialGrid.readOnlyDevice();
         const auto movedSpatialCellHashes =
             readSpatialGridColumnDevice<GridCell::CellHashField>(spatialGrid.cells(), stream);
@@ -374,7 +374,7 @@ namespace
         require(countCandidates({4, 4, 4}) == 1,
                 "the device update preserves host traversal of the previous far cell");
 
-        launchUpdateParticleGridCellMapping(spatialGrid, spheres);
+        launchUpdateParticleSpatialGridCellMapping(spatialGrid, spheres);
         require(countCandidates({}) == 2 && countCandidates({4, 4, 4}) == 0 &&
                     spatialGrid.cells().host(1).cellHash() == -1,
                 "the host mapping finds both particles in the first cell and none in the vacated cell");
@@ -391,7 +391,7 @@ namespace
         }
         SpatialGridStorage spatialGrid;
         spatialGrid.build(spheres, {}, {12, 1, 1});
-        launchUpdateParticleGridCellMapping(spatialGrid, spheres);
+        launchUpdateParticleSpatialGridCellMapping(spatialGrid, spheres);
         spatialGrid.upload(stream);
         checkUploadedSpatialGridKernel<<<1, 1, 0, stream>>>(spatialGrid.readOnlyDevice(), deviceResult);
         checkCuda(cudaGetLastError());
@@ -411,7 +411,7 @@ namespace
             spheres.host<PointMass::PositionField>(index) = {0.1, 0, 0};
         }
         spheres.upload(stream);
-        launchUpdateParticleGridCellMapping(spatialGrid, spheres, stream);
+        launchUpdateParticleSpatialGridCellMapping(spatialGrid, spheres, stream);
         require(candidateMask(10.1) == 1 && candidateMask(0.1) == 4,
                 "the device update preserves host traversal of the first and last occupied cells");
         const auto movedSpatialGridView = spatialGrid.readOnlyDevice();
@@ -436,7 +436,7 @@ namespace
         checkCuda(cudaGetLastError());
         require(hasCheckPassedDevice(deviceResult, stream), "upload restores the previous host rows and occupied cell bounds");
 
-        launchUpdateParticleGridCellMapping(spatialGrid, spheres);
+        launchUpdateParticleSpatialGridCellMapping(spatialGrid, spheres);
         checkPreparationRequired(spatialGrid);
         require(candidateMask(10.1) == 0 && candidateMask(0.1) == 7,
                 "the updated host mapping finds all particles in the first occupied cell");
@@ -470,7 +470,7 @@ namespace
             require(view.cells_.size_ == spheres.size() && view.sortedParticles_.size_ == spheres.size() &&
                     readOccupiedSpatialCellCounts(view, stream)[0] == 0,
                     "reconfigured device tables start with no occupied cells");
-            launchUpdateParticleGridCellMapping(spatialGrid, spheres, stream);
+            launchUpdateParticleSpatialGridCellMapping(spatialGrid, spheres, stream);
             const auto mappedSpatialGridView = spatialGrid.readOnlyDevice();
             require(readOccupiedSpatialCellCounts(mappedSpatialGridView, stream)[0] == particleCount,
                     "each reconfigured grid has one occupied cell per particle");
@@ -519,7 +519,7 @@ int main()
     int* deviceResult = nullptr;
     checkCuda(cudaMallocAsync(&deviceResult, sizeof(int), stream));
     require(spatialGrid.cellCount() == 0, "sparse cell slots start unoccupied");
-    launchUpdateParticleGridCellMapping(spatialGrid, spheres, stream);
+    launchUpdateParticleSpatialGridCellMapping(spatialGrid, spheres, stream);
     checkSparseViewKernel<<<1, 1, 0, stream>>>(spatialGrid.readOnlyDevice(), deviceResult);
     checkCuda(cudaGetLastError());
     require(hasCheckPassedDevice(deviceResult, stream), "read-only view exposes sparse metadata and GPU-updated cell and particle rows");
@@ -541,7 +541,7 @@ int main()
                 restoredParticleSpatialCellHashes == std::vector<std::int64_t>{-1, -1},
             "upload restores the unoccupied host cell rows and unassigned particle hashes");
 
-    launchUpdateParticleGridCellMapping(spatialGrid, spheres, stream);
+    launchUpdateParticleSpatialGridCellMapping(spatialGrid, spheres, stream);
     checkSparseViewKernel<<<1, 1, 0, stream>>>(spatialGrid.readOnlyDevice(), deviceResult);
     checkCuda(cudaGetLastError());
     require(hasCheckPassedDevice(deviceResult, stream), "the GPU mapping is reproducible after another upload");
@@ -558,7 +558,7 @@ int main()
     spatialGrid.build(emptySpheres, {}, {2, 2, 2});
     checkPreparationRequired(spatialGrid);
     spatialGrid.upload(stream);
-    launchUpdateParticleGridCellMapping(spatialGrid, emptySpheres, stream);
+    launchUpdateParticleSpatialGridCellMapping(spatialGrid, emptySpheres, stream);
     checkEmptySpatialGridKernel<<<1, 1, 0, stream>>>(spatialGrid.readOnlyDevice(), deviceResult);
     checkCuda(cudaGetLastError());
     require(hasCheckPassedDevice(deviceResult, stream), "empty grid after reconfiguration");

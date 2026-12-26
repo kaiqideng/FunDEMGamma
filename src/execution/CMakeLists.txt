@@ -7,7 +7,7 @@ add_library(
     cpu/sphereSphereContactSearch.cpp
     cpu/interactionForceAssembly.cpp
     cpu/motionIntegration.cpp
-    cpu/updateParticleGridCellMapping.cpp
+    cpu/updateParticleSpatialGridCellMapping.cpp
 )
 add_library(FunDEMGamma::execution ALIAS FunDEMGamma_execution)
 
@@ -21,7 +21,7 @@ target_sources(
             cpu/contactSearch.h
             cpu/interactionForceAssembly.h
             cpu/motionIntegration.h
-            cpu/updateParticleGridCellMapping.h
+            cpu/updateParticleSpatialGridCellMapping.h
             sharedCore/bondFunction.h
             sharedCore/contactDetection.h
             sharedCore/contactFunction.h

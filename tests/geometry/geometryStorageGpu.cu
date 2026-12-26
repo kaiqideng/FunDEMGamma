@@ -184,6 +184,13 @@ int main()
     requireCuda(cudaMallocAsync(&deviceResults, 2 * sizeof(int), stream), "allocate results");
     addTestGeometry(storage, 0);
     expectUploadRequired(storage);
+    storage.uploadForContactSearch(stream);
+    const auto search = storage.contactSearchDevice();
+    require(search.geometries_.size_ == 1 && search.signedDistances_.size_ == 8 &&
+            search.surfaceNodes_.size_ == 3 && search.sdfCellContactFlags_ != nullptr &&
+            search.surfaceTriangles_.size_ == 0 && storage.device().surfaceTriangles_.size_ == 0,
+            "search upload leaves connectivity on the host");
+    require(storage.surfaceTriangle(0, 0).nodeIndices()[0] == 2, "host triangle remains available for output");
     storage.upload(stream);
     launchCheckUploadedShapes(storage, 1, deviceResults, stream);
 
@@ -201,6 +208,9 @@ int main()
 
     addTestGeometry(storage, 1);
     expectUploadRequired(storage);
+    storage.uploadForContactSearch(stream);
+    require(storage.device().surfaceTriangles_.size_ == 0 && storage.contactSearchDevice().geometries_.size_ == 2,
+            "search upload after an append never returns stale connectivity");
     storage.upload(stream);
     launchCheckUploadedShapes(storage, 2, deviceResults, stream);
     requireCuda(cudaFreeAsync(deviceResults, stream), "release results");

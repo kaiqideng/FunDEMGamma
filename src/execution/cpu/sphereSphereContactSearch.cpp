@@ -1,7 +1,7 @@
 /// @file sphereSphereContactSearch.cpp
 #include "contactSearchInternal.h"
 
-#include "execution/cpu/updateParticleGridCellMapping.h"
+#include "execution/cpu/updateParticleSpatialGridCellMapping.h"
 
 #include <cmath>
 
@@ -142,15 +142,6 @@ namespace fundem
     int launchSearchSphereSphereContacts(
         SphereRelatedInteractionStorage& interactions,
         const SphereStorage& spheres,
-        const SpatialGridStorage& sphereSpatialGrid)
-    {
-        return launchSearchSphereSphereContacts(
-            interactions, spheres, sphereSpatialGrid, {}, {});
-    }
-
-    int launchSearchSphereSphereContacts(
-        SphereRelatedInteractionStorage& interactions,
-        const SphereStorage& spheres,
         const SpatialGridStorage& sphereSpatialGrid,
         const Vec3& domainLength,
         const FixedArray<bool, 3>& periodicAxes)
@@ -173,34 +164,26 @@ namespace fundem
             spheres.size());
     }
 
-    void launchCheckSphereSphereVerletNeighbors(
-        SphereRelatedVerletStorage& verletNeighbors,
-        const SphereStorage& spheres,
-        Real particleVerletSkin)
-    {
-        if (verletNeighbors.hasValidNeighbors() &&
-            launchComputeSphereSphereRelativeDisplacementBound(verletNeighbors, spheres) >= particleVerletSkin)
-        {
-            verletNeighbors.invalidateNeighbors();
-        }
-    }
-
     int launchSearchSphereSphereContacts(
         SphereRelatedInteractionStorage& interactions,
         SphereRelatedVerletStorage& verletNeighbors,
+        SpatialGridStorage& sphereSpatialGrid,
         const SphereStorage& spheres,
-        const SpatialGridStorage& sphereSpatialGrid,
         const Vec3& domainLength,
         const FixedArray<bool, 3>& periodicAxes,
         Real particleVerletSkin)
     {
         if (particleVerletSkin == 0)
         {
+            launchUpdateParticleSpatialGridCellMapping(sphereSpatialGrid, spheres, domainLength, periodicAxes);
             return launchSearchSphereSphereContacts(
                 interactions, spheres, sphereSpatialGrid, domainLength, periodicAxes);
         }
-        if (!verletNeighbors.hasValidNeighbors())
+        if (!verletNeighbors.hasValidNeighbors() ||
+            launchComputeSphereSphereRelativeDisplacementBound(verletNeighbors, spheres) >= particleVerletSkin)
         {
+            verletNeighbors.invalidateNeighbors();
+            launchUpdateParticleSpatialGridCellMapping(sphereSpatialGrid, spheres, domainLength, periodicAxes);
             launchBuildSphereSphereVerletNeighbors(
                 verletNeighbors, spheres, sphereSpatialGrid, domainLength, periodicAxes, particleVerletSkin);
         }
@@ -214,26 +197,5 @@ namespace fundem
                     blockContacts, interactions, masterSphere, slaveSphere, slavePosition,
                     masterParticleIndex, slaveParticleIndex);
             });
-    }
-
-    int launchSearchSphereSphereContacts(
-        SphereRelatedInteractionStorage& interactions,
-        SphereRelatedVerletStorage& verletNeighbors,
-        SpatialGridStorage& sphereSpatialGrid,
-        const SphereStorage& spheres,
-        const Vec3& domainLength,
-        const FixedArray<bool, 3>& periodicAxes,
-        Real particleVerletSkin)
-    {
-        if (particleVerletSkin > 0)
-        {
-            launchCheckSphereSphereVerletNeighbors(verletNeighbors, spheres, particleVerletSkin);
-            if (!verletNeighbors.hasValidNeighbors())
-            {
-                launchUpdateParticleGridCellMapping(sphereSpatialGrid, spheres, domainLength, periodicAxes);
-            }
-        }
-        return launchSearchSphereSphereContacts(
-            interactions, verletNeighbors, spheres, sphereSpatialGrid, domainLength, periodicAxes, particleVerletSkin);
     }
 } // namespace fundem

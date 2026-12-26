@@ -19,7 +19,8 @@ namespace
 {
     using namespace fundem;
 
-    constexpr int k_sphereCount = 512;
+    // The compressed groups exceed both initial GPU reservations (contacts and Verlet candidates).
+    constexpr int k_sphereCount = 768;
     constexpr int k_groupSize = 32;
     constexpr int k_denseContactCount = k_sphereCount * (k_groupSize - 1) / 2;
     constexpr Real k_timeStep = 0.03125;
@@ -29,7 +30,10 @@ namespace
     constexpr int k_contactCounts[] = {0, 1, k_denseContactCount, k_denseContactCount, 0, k_denseContactCount, 0};
     // A lateral shift excludes 17 of the leading face's 49 rows. The last diagonal shift retains one corner.
     constexpr int k_nodeCounts[] = {0, 49 * 49, 32 * 49, 49 * 49, 0, 49 * 49, 1};
-    constexpr int k_mixedCounts[] = {0, 0, k_groupSize, k_groupSize, 0, k_groupSize, 0};
+    // The last sphere in every group is fixed, so it can contact the mobile box but not either fixed wall.
+    constexpr int k_mobileSpheresPerGroup = k_groupSize - 1;
+    constexpr int k_mixedCounts[] = {
+        0, 0, k_mobileSpheresPerGroup, k_mobileSpheresPerGroup, 0, k_mobileSpheresPerGroup, 0};
     constexpr int k_slipSteps[] = {0, 1, 2, 3, 0, 1, 0};
     constexpr std::size_t k_evaluations = std::size(k_contactCounts);
 
@@ -42,7 +46,7 @@ namespace
         {
         }
 
-        /// Initializes separate spheres. At full density each of 16 independent groups forms all 496 pairs.
+        /// Initializes separate spheres. At full density each of 24 independent groups forms all 496 pairs.
         void configure() override
         {
             if (hybrid_)
@@ -80,6 +84,10 @@ namespace
             {
                 Sphere sphere;
                 sphere.setRadiusAndParticleMaterialIndex(particleMaterials(), 0.5, 0);
+                if (index % k_groupSize == k_mobileSpheresPerGroup)
+                {
+                    sphere.setInfiniteMass();
+                }
                 sphere.setPosition({2.0 * index + 1, 1, 1});
                 add(sphere);
             }
@@ -237,6 +245,19 @@ namespace
             throwOnCudaError(cudaStreamSynchronize(stream));
             assert(evaluationStep == loadCalls_ && evaluationStep < k_evaluations);
             ++loadCalls_;
+            if (evaluationStep == 0)
+            {
+                // Guard against a relaxed startup reservation silently bypassing the recapture path.
+                assert(interactions.contacts().deviceRowCount() < k_denseContactCount);
+                constexpr int k_fixedSphereCount = k_sphereCount / k_groupSize;
+                constexpr int k_maximumMixedPairs = k_sphereCount * 3 - k_fixedSphereCount * 2;
+                assert(mixed.contacts().deviceRowCount() == k_maximumMixedPairs);
+                if (!hybrid_)
+                {
+                    // The single mobile box can own one pair per fixed wall.
+                    assert(nodes.particleNeighbors().deviceRowCount() == 2);
+                }
+            }
             // Validate every gap as well as the last offset as retained node capacity outgrows occupancy.
             for (std::size_t node = 0; node < nodeCounts.size(); ++node)
             {

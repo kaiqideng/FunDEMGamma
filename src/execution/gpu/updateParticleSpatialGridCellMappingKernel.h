@@ -1,4 +1,4 @@
-/// @file updateParticleGridCellMappingKernel.h
+/// @file updateParticleSpatialGridCellMappingKernel.h
 #pragma once
 
 #include "particle/storage/LevelSetParticleStorage.h"
@@ -16,7 +16,7 @@ namespace fundem
     /// The caller's stream orders access to the live device counts and the cell and particle tables.
     /// @param[in,out] sphereSpatialGrid Spatial grid for the current particle positions.
     /// @param stream Stream receiving the mapping work without a host readback.
-    void launchUpdateParticleGridCellMapping(
+    void launchUpdateParticleSpatialGridCellMapping(
         SpatialGridStorage& sphereSpatialGrid,
         const SphereStorage& spheres,
         cudaStream_t stream);
@@ -24,14 +24,14 @@ namespace fundem
     /// Updates spatial cell assignments of uploaded level-set particles in each spatial grid level.
     /// @param[in,out] levelSetParticleSpatialGrid Spatial grid for the current particle positions.
     /// @param stream Stream receiving the mapping work without a host readback.
-    void launchUpdateParticleGridCellMapping(
+    void launchUpdateParticleSpatialGridCellMapping(
         SpatialGridStorage& levelSetParticleSpatialGrid,
         const LevelSetParticleStorage& levelSetParticles,
         cudaStream_t stream);
 
     /// Maps device sphere positions after wrapping the enabled axes into the domain.
     /// Particle positions are unchanged. Other axes use the ordinary boundary-cell mapping.
-    void launchUpdateParticleGridCellMapping(
+    void launchUpdateParticleSpatialGridCellMapping(
         SpatialGridStorage& sphereSpatialGrid,
         const SphereStorage& spheres,
         const Vec3& domainLength,
@@ -40,7 +40,7 @@ namespace fundem
 
     /// Maps device level-set particle positions after wrapping the enabled axes into the domain.
     /// Particle positions are unchanged. Other axes use the ordinary boundary-cell mapping.
-    void launchUpdateParticleGridCellMapping(
+    void launchUpdateParticleSpatialGridCellMapping(
         SpatialGridStorage& levelSetParticleSpatialGrid,
         const LevelSetParticleStorage& levelSetParticles,
         const Vec3& domainLength,

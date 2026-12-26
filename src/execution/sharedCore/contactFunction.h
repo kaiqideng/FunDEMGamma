@@ -309,85 +309,8 @@ namespace fundem
         return dot(0.5 * deformation, stiffness * deformation);
     }
 
-    /// Returns the normal and tangential contact force on the master [N] and advances the tangential spring.
-    /// The normal points from slave to master. Friction uses the absolute value of the signed normal load.
-    /// @param[in,out] tangentialSpring Tangential spring displacement carried between contact steps [m].
-    /// @param[out] normalForceMagnitude Absolute normal contact force [N].
-    FUNDEM_MATH_HD inline Vec3 updateContactForceAndSpring(
-        Vec3& tangentialSpring,
-        Real& normalForceMagnitude,
-        const Vec3& normal,
-        const Vec3& relativeVelocity,
-        Real overlap,
-        Real normalStiffness,
-        Real tangentialStiffness,
-        Real normalDamping,
-        Real tangentialDamping,
-        Real frictionCoefficient,
-        Real timeStep) noexcept
-    {
-        if (overlap <= 0 || (normalStiffness == 0 && normalDamping == 0))
-        {
-            tangentialSpring = Vec3::zero();
-            normalForceMagnitude = 0;
-            return Vec3::zero();
-        }
-
-        const Real normalVelocity = dot(relativeVelocity, normal);
-        const Real normalForce = normalStiffness * overlap - normalDamping * normalVelocity;
-        normalForceMagnitude = detail::abs(normalForce);
-
-        const Vec3 tangentialVelocity = relativeVelocity - normalVelocity * normal;
-        tangentialSpring = detail::projectTangentSpring(tangentialSpring, normal);
-        const Vec3 tangentialForce = detail::updateFrictionSpring(
-            tangentialSpring, tangentialVelocity,
-            tangentialStiffness, tangentialDamping,
-            frictionCoefficient * normalForceMagnitude, timeStep);
-        return normalForce * normal + tangentialForce;
-    }
-
-    /// Returns the direct rolling and torsional torque on the master [N·m] and advances both spring histories.
-    /// @param[in,out] rollingSpring Rolling spring displacement scaled by the effective radius [m].
-    /// @param[in,out] torsionalSpring Displacement along the current normal, scaled by the effective diameter [m].
-    FUNDEM_MATH_HD inline Vec3 updateSphereContactTorqueAndSprings(
-        Vec3& rollingSpring,
-        Vec3& torsionalSpring,
-        const Vec3& normal,
-        const Vec3& relativeAngularVelocity,
-        Real effectiveRadius,
-        Real normalForceMagnitude,
-        Real rollingStiffness,
-        Real torsionalStiffness,
-        Real rollingDamping,
-        Real torsionalDamping,
-        Real rollingFriction,
-        Real torsionalFriction,
-        Real timeStep) noexcept
-    {
-        if (normalForceMagnitude == 0)
-        {
-            rollingSpring = torsionalSpring = Vec3::zero();
-            return Vec3::zero();
-        }
-
-        const Vec3 rollingVelocity = -effectiveRadius * cross(normal, relativeAngularVelocity);
-        rollingSpring = detail::projectTangentSpring(rollingSpring, normal);
-        const Vec3 rollingForce = detail::updateFrictionSpring(
-            rollingSpring, rollingVelocity,
-            rollingStiffness, rollingDamping,
-            rollingFriction * normalForceMagnitude, timeStep);
-
-        const Real effectiveDiameter = 2 * effectiveRadius;
-        const Vec3 torsionalVelocity = effectiveDiameter * dot(relativeAngularVelocity, normal) * normal;
-        torsionalSpring = dot(torsionalSpring, normal) * normal;
-        const Vec3 torsionalForce = detail::updateFrictionSpring(
-            torsionalSpring, torsionalVelocity,
-            torsionalStiffness, torsionalDamping,
-            torsionalFriction * normalForceMagnitude, timeStep);
-        return effectiveRadius * cross(normal, rollingForce) + effectiveDiameter * torsionalForce;
-    }
-
     /// Advances the tangential spring once and returns the contact force and its recoverable energies.
+    /// The normal points from slave to master. Friction uses the magnitude of the signed normal load.
     /// @param[in,out] tangentialSpring Tangential spring displacement carried between contact steps [m].
     /// @param[out] normalForceMagnitude Absolute normal contact force [N].
     /// @param[out] normalElasticEnergy Energy in the normal spring [J].
@@ -408,15 +331,27 @@ namespace fundem
         bool usesHertzLaw,
         Real timeStep) noexcept
     {
-        const Vec3 force = updateContactForceAndSpring(
-            tangentialSpring, normalForceMagnitude,
-            normal, relativeVelocity, overlap,
-            normalStiffness, tangentialStiffness,
-            normalDamping, tangentialDamping,
-            frictionCoefficient, timeStep);
+        if (overlap <= 0 || (normalStiffness == 0 && normalDamping == 0))
+        {
+            tangentialSpring = Vec3::zero();
+            normalForceMagnitude = 0;
+            normalElasticEnergy = tangentialElasticEnergy = 0;
+            return Vec3::zero();
+        }
+
+        const Real normalVelocity = dot(relativeVelocity, normal);
+        const Real normalForce = normalStiffness * overlap - normalDamping * normalVelocity;
+        normalForceMagnitude = detail::abs(normalForce);
+
+        const Vec3 tangentialVelocity = relativeVelocity - normalVelocity * normal;
+        tangentialSpring = detail::projectTangentSpring(tangentialSpring, normal);
+        const Vec3 tangentialForce = detail::updateFrictionSpring(
+            tangentialSpring, tangentialVelocity,
+            tangentialStiffness, tangentialDamping,
+            frictionCoefficient * normalForceMagnitude, timeStep);
         normalElasticEnergy = computeNormalContactEnergy(overlap, normalStiffness, usesHertzLaw);
         tangentialElasticEnergy = computeSpringElasticEnergy(tangentialSpring, tangentialStiffness);
-        return force;
+        return normalForce * normal + tangentialForce;
     }
 
     /// Advances the rotational springs once and returns the direct torque and the two recoverable energies.
@@ -441,14 +376,29 @@ namespace fundem
         Real torsionalFriction,
         Real timeStep) noexcept
     {
-        const Vec3 torque = updateSphereContactTorqueAndSprings(
-            rollingSpring, torsionalSpring,
-            normal, relativeAngularVelocity, effectiveRadius, normalForceMagnitude,
-            rollingStiffness, torsionalStiffness,
-            rollingDamping, torsionalDamping,
-            rollingFriction, torsionalFriction, timeStep);
+        if (normalForceMagnitude == 0)
+        {
+            rollingSpring = torsionalSpring = Vec3::zero();
+            rollingElasticEnergy = torsionalElasticEnergy = 0;
+            return Vec3::zero();
+        }
+
+        const Vec3 rollingVelocity = -effectiveRadius * cross(normal, relativeAngularVelocity);
+        rollingSpring = detail::projectTangentSpring(rollingSpring, normal);
+        const Vec3 rollingForce = detail::updateFrictionSpring(
+            rollingSpring, rollingVelocity,
+            rollingStiffness, rollingDamping,
+            rollingFriction * normalForceMagnitude, timeStep);
+
+        const Real effectiveDiameter = 2 * effectiveRadius;
+        const Vec3 torsionalVelocity = effectiveDiameter * dot(relativeAngularVelocity, normal) * normal;
+        torsionalSpring = dot(torsionalSpring, normal) * normal;
+        const Vec3 torsionalForce = detail::updateFrictionSpring(
+            torsionalSpring, torsionalVelocity,
+            torsionalStiffness, torsionalDamping,
+            torsionalFriction * normalForceMagnitude, timeStep);
         rollingElasticEnergy = computeSpringElasticEnergy(rollingSpring, rollingStiffness);
         torsionalElasticEnergy = computeSpringElasticEnergy(torsionalSpring, torsionalStiffness);
-        return torque;
+        return effectiveRadius * cross(normal, rollingForce) + effectiveDiameter * torsionalForce;
     }
 } // namespace fundem

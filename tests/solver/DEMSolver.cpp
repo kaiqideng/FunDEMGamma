@@ -9,7 +9,7 @@
 #include "geometry/types/myLevelsetGeometry.h"
 
 #if defined(FUNDEMGAMMA_TEST_HAS_HDF5)
-#include <hdf5.h>
+#include "data/Hdf5IO.h"
 #endif
 
 #include <algorithm>
@@ -254,7 +254,7 @@ namespace
         std::vector<std::size_t> levelSetCoupledSteps_;
         std::vector<std::size_t> sphereCoupledSteps_;
         bool probeCouplingLoads_{false};
-        fs::path initialFrameBlocker_;
+        fs::path frameBlocker_;
         std::size_t failingStep_{std::numeric_limits<std::size_t>::max()};
         PrescribedMotion prescribedMotion_{PrescribedMotion::None};
         int initialSphereContacts_{-1};
@@ -519,12 +519,12 @@ namespace
         void recordLoadEvaluation(std::size_t step)
         {
             evaluatedSteps_.push_back(step);
-            if (step == 0 && !initialFrameBlocker_.empty())
+            if (step == 0 && !frameBlocker_.empty())
             {
-                fs::create_directories(initialFrameBlocker_.parent_path());
-                std::ofstream(initialFrameBlocker_) << "Intentional frame collision.";
-                require(fs::is_regular_file(initialFrameBlocker_), "Could not block the initial animation frame.");
-                initialFrameBlocker_.clear();
+                fs::create_directories(frameBlocker_.parent_path());
+                std::ofstream(frameBlocker_) << "Intentional frame collision.";
+                require(fs::is_regular_file(frameBlocker_), "Could not block the selected animation frame.");
+                frameBlocker_.clear();
             }
             if (step == failingStep_)
             {
@@ -763,9 +763,9 @@ namespace
     }
 
     /// The DEMSolver must validate a bond against its own fracture material.
-    void checkBondMaterial(const fs::path& root)
+    void checkBondMaterial(const fs::path& root, DEMExecutionMode mode)
     {
-        DEMSolverProbe solver(root);
+        DEMSolverProbe solver(root, mode);
         solver.configure();
         solver.addSphere(0.25);
 
@@ -793,6 +793,49 @@ namespace
         require(rejected, "A zero-area bond was accepted against the DEMSolver fracture material.");
         bond.setBondMaterialIndexAndCrossSectionArea(fracture, static_cast<int>(row), 0.1);
         require(solver.add(bond) == 0, "Rejection inserted a bond or a valid replacement was rejected.");
+
+#if defined(FUNDEMGAMMA_TEST_HAS_HDF5)
+        // Equal row numbers are valid for a mixed pair. Elastic bonds may have zero area.
+        solver.addMovingLevelSet();
+        Bond mixed;
+        mixed.setParticlePair(solver.spheres(), solver.levelSetParticles(), {}, -Vec3::unitY(), 0, 0);
+        mixed.setBondMaterialIndexAndCrossSectionArea(elastic, static_cast<int>(solver.add(elastic)), 0);
+        solver.add(mixed);
+        solver.setAnimationOutputIntervalSteps(1);
+        solver.addSteps(2);
+        solver.run();
+        const auto archive = root / "restart.fstart";
+        DEMSolverProbe restored(root / "restored", mode);
+        restored.configureExecution();
+        const auto invalidArchive = root / "invalid.fstart";
+        const auto rejectInvalidBond = [&](const char* column, hid_t type, const void* value)
+        {
+            fs::copy_file(archive, invalidArchive, fs::copy_options::overwrite_existing);
+            {
+                const outputDetail::File file{H5Fopen(invalidArchive.string().c_str(), H5F_ACC_RDWR, H5P_DEFAULT)};
+                const outputDetail::Dataset field{H5Dopen2(file.id(), column, H5P_DEFAULT)};
+                require(H5Dwrite(field.id(), type, H5S_ALL, H5S_ALL, H5P_DEFAULT, value) >= 0,
+                        "Could not replace the test bond field.");
+            }
+            try
+            {
+                restored.loadFastStart(invalidArchive);
+            }
+            catch (const std::invalid_argument&)
+            {
+                require(restored.spheres().size() == 0, "A rejected archive partially installed its model.");
+                return;
+            }
+            require(false, "The solver accepted an invalid bond from a fast-start file.");
+        };
+        const std::int64_t masterIndex = 0;
+        rejectInvalidBond("/state/sphere_sphere_bonds/slave_particle_index", H5T_NATIVE_INT64, &masterIndex);
+        const double zeroArea = 0;
+        rejectInvalidBond("/state/sphere_sphere_bonds/cross_section_area", H5T_NATIVE_DOUBLE, &zeroArea);
+        restored.loadFastStart(archive);
+        require(restored.spheres().size() == 2 && restored.levelSetParticles().size() == 1,
+                "A valid mixed bond could not be restored after rejected archives.");
+#endif
     }
 
     /// A partial calculation propagates its original failure and rolls back the clock.
@@ -807,13 +850,12 @@ namespace
         solver.failingStep_ = 2;
         solver.addSteps(1);
         solver.initialize();
-        for (auto operation : {&DEMSolverProbe::step, &DEMSolverProbe::step, &DEMSolverProbe::finalize,
-                               &DEMSolverProbe::writeAnimationFrame, &DEMSolverProbe::run})
+        const auto expectCalculationError = [&](const auto& operation)
         {
             bool failed = false;
             try
             {
-                (solver.*operation)();
+                operation();
             }
             catch (const std::runtime_error& error)
             {
@@ -822,7 +864,12 @@ namespace
                 failed = true;
             }
             require(failed && solver.state() == DEMSolverState::Stepping, "A partial step was resumed or published.");
-        }
+        };
+        expectCalculationError([&] { solver.step(); });
+        expectCalculationError([&] { solver.step(); });
+        expectCalculationError([&] { solver.finalize(); });
+        expectCalculationError([&] { solver.writeAnimationFrame(); });
+        expectCalculationError([&] { solver.run(); });
         require(solver.evaluatedSteps_ == std::vector<std::size_t>{0, 1, 1, 2},
                 "The failed step was evaluated again or its initial loads were skipped.");
         require(solver.stepIndex() == 1 && solver.time() == k_timeStep, "A failed calculation changed step and time.");
@@ -1239,6 +1286,75 @@ namespace
         }
     }
 
+    /// Compares automatic intermediate frames with the same step after full finalization.
+    void checkAnimationColumns(const fs::path& root, DEMExecutionMode mode)
+    {
+        const auto runCase = [&](const fs::path& directory, std::size_t steps, bool addFields)
+        {
+            DEMSolverProbe solver(directory, mode);
+            solver.configureContactArchive();
+            BondMaterial material;
+            material.setYoungModulus(20000);
+            material.setPoissonRatio(0.25);
+            Bond bond;
+            bond.setReferenceLength(0.25);
+            bond.setParticlePair(solver.spheres(), {}, -Vec3::unitX(), 0, 1);
+            bond.setBondMaterialIndexAndCrossSectionArea(material, static_cast<int>(solver.add(material)), 0.1);
+            bond.setStiffness(100, 10, 1, 1);
+            solver.add(bond);
+            if (addFields)
+            {
+                AnimationOutputFields fields;
+                fields.spheres_.add<PointMass::ForceField>("force");
+                fields.levelSetParticles_.add<RigidBody::AngularVelocityField>("spin");
+                fields.sphereRelatedContacts_.add<SphereRelatedContact::SlidingSpringDeformationField>("sliding");
+                fields.levelSetContacts_.add<LevelSetContact::TangentialSpringDeformationField>("tangential");
+                fields.bonds_.add<Bond::ForceField>("force");
+                solver.setAnimationOutputFields(fields);
+            }
+            solver.setAnimationOutputIntervalSteps(1);
+            solver.addSteps(steps);
+            solver.run();
+            return directory / "animation/frame_step_000000000001.vtkhdf";
+        };
+        const auto reference = runCase(root / "finalized", 1, true);
+        const auto defaults = runCase(root / "defaults", 2, false);
+        const auto extended = runCase(root / "extended", 2, true);
+        const auto compare = [&](const fs::path& frame, const std::string& column)
+        {
+            const auto expected = readValues(reference, column.c_str());
+            require(!expected.empty() && readValues(frame, column.c_str()) == expected,
+                    ("Stale or missing automatic frame field: " + column).c_str());
+        };
+
+        for (const auto& frame : {defaults, extended})
+        {
+            for (const auto* column : {"spheres/Points", "spheres/PointData/velocity", "spheres/PointData/radius",
+                                       "level_sets/Points", "level_sets/PointData/velocity",
+                                       "level_sets/PointData/orientation", "level_sets/PointData/geometry_id"})
+            {
+                compare(frame, std::string("/VTKHDF/") + column);
+            }
+            for (const auto* batch : {"sphere_sphere_contact", "sphere_level_set_contact", "level_set_level_set_contact"})
+            {
+                for (const auto* column : {"id1", "id2", "contact_point", "normal", "normal_force"})
+                {
+                    compare(frame, std::string("/ONDEM/Interactions/") + batch + "/" + column);
+                }
+            }
+            for (const auto* column : {"id1", "id2", "bond_point", "normal", "damage_factor"})
+            {
+                compare(frame, std::string("/ONDEM/Interactions/sphere_sphere_bond/") + column);
+            }
+        }
+        compare(extended, "/fundem_gamma/particle_fields/spheres/force");
+        compare(extended, "/fundem_gamma/particle_fields/level_sets/spin");
+        compare(extended, "/ONDEM/Interactions/sphere_sphere_contact/sliding");
+        compare(extended, "/ONDEM/Interactions/sphere_level_set_contact/sliding");
+        compare(extended, "/ONDEM/Interactions/level_set_level_set_contact/tangential");
+        compare(extended, "/ONDEM/Interactions/sphere_sphere_bond/force");
+    }
+
     /// Checks animation cadence, initial loads and the archive written at the end of each successful run.
     void checkScheduledOutputs(const fs::path& root, DEMExecutionMode mode)
     {
@@ -1304,6 +1420,43 @@ namespace
             {
             }
             require(!finalizedAgain, "Direct finalization must require Stepping.");
+        }
+
+        {
+            const auto interrupted = root / "interrupted_animation";
+            const auto animation = interrupted / "animation";
+            const auto blocker = animation / "frame_step_000000000002.vtkhdf.tmp";
+            DEMSolverProbe solver(interrupted, mode);
+            solver.configure();
+            solver.setAnimationOutputIntervalSteps(1);
+            solver.frameBlocker_ = blocker;
+            solver.addSteps(3);
+            bool interruptedAtFrame = false;
+            try
+            {
+                solver.run();
+            }
+            catch (const std::runtime_error&)
+            {
+                interruptedAtFrame = true;
+            }
+            require(interruptedAtFrame && solver.stepIndex() == 2 && solver.state() == DEMSolverState::Configurating,
+                    "An interrupted animation did not finish its completed step.");
+            const auto preview = readAnimationScene(animation);
+            require(fs::is_regular_file(animation / "frame_step_000000000001.vtkhdf") &&
+                    preview.find("frame_step_000000000000.vtkhdf") != std::string::npos &&
+                    preview.find("frame_step_000000000001.vtkhdf") == std::string::npos,
+                    "An automatic intermediate frame rewrote the initial ParaView preview.");
+            require(fs::remove(blocker), "Could not unblock the manual animation frame.");
+            solver.writeAnimationFrame();
+            const auto refreshed = readAnimationScene(animation);
+            require(refreshed.find("frame_step_000000000001.vtkhdf") != std::string::npos &&
+                    refreshed.find("frame_step_000000000002.vtkhdf") != std::string::npos,
+                    "Manual output did not publish all available frames in the ParaView scene.");
+            require(fs::remove(animation / "animation.pvsm"), "Could not remove the test scene.");
+            solver.writeAnimationFrame();
+            require(readAnimationScene(animation) == refreshed,
+                    "An explicit refresh of an existing frame did not restore the scene.");
         }
 
         {
@@ -1419,6 +1572,7 @@ namespace
         const auto sceneXml = readAnimationScene(animation);
         require(sceneXml.find("geometry.vtkhdf") != std::string::npos &&
                 sceneXml.find("frame_step_000000000000.vtkhdf") != std::string::npos &&
+                sceneXml.find("frame_step_000000000003.vtkhdf") != std::string::npos &&
                 sceneXml.find("frame_step_000000000006.vtkhdf") != std::string::npos &&
                 sceneXml.find("frame_step_000000000005.vtkhdf") == std::string::npos,
                 "The ParaView scene must reference only the saved frames, including frames from continuations.");
@@ -1434,7 +1588,7 @@ namespace
             DEMSolverProbe solver(initialOutput, mode);
             solver.configure();
             solver.setAnimationOutputIntervalSteps(1);
-            solver.initialFrameBlocker_ = blocker;
+            solver.frameBlocker_ = blocker;
             solver.addSteps(1);
 
             bool failed = false;
@@ -1553,7 +1707,7 @@ int main(int argc, char** argv)
         checkLevelSetOverlapForces(temporary.path_ / "level_set_overlap", DEMExecutionMode::Cpu);
         checkNewModelForces(temporary.path_ / "new_model", DEMExecutionMode::Cpu);
         checkCouplingLoads(temporary.path_ / "coupling_loads", DEMExecutionMode::Cpu);
-        checkBondMaterial(temporary.path_ / "bond_material");
+        checkBondMaterial(temporary.path_ / "bond_material", DEMExecutionMode::Cpu);
         checkPrescribedMotion(temporary.path_ / "prescribed_motion", DEMExecutionMode::Cpu);
         checkTorqueFreeRotation(temporary.path_ / "torque_free", DEMExecutionMode::Cpu);
         checkCalculationFailure(temporary.path_ / "calculation_failure", DEMExecutionMode::Cpu);
@@ -1577,11 +1731,16 @@ int main(int argc, char** argv)
     H5Eset_auto2(H5E_DEFAULT, nullptr, nullptr);
     checkEmptyRun(temporary.path_ / "empty", mode);
     checkScheduledOutputs(temporary.path_ / "scheduled", mode);
+    checkAnimationColumns(temporary.path_ / "animation_columns", mode);
     checkNewModelForces(temporary.path_ / "new_model", mode);
     checkPrescribedMotion(temporary.path_ / "prescribed_motion", mode);
     checkPrescribedMotionOutput(temporary.path_ / "prescribed_motion");
     checkTorqueFreeRotation(temporary.path_ / "torque_free", mode);
     checkTorsionHistory(temporary.path_ / "torsion_history", mode);
+    if (mode != DEMExecutionMode::Cpu)
+    {
+        checkBondMaterial(temporary.path_ / "bond_material", mode);
+    }
     checkFastStart(temporary.path_ / "fast_start", mode);
     checkActiveContactFastStart(temporary.path_ / "active_contact_fast_start", mode);
     checkOutputFailure(temporary.path_ / "output_failure", mode);

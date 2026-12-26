@@ -1,4 +1,4 @@
-/// @file DEMStepGraph.h
+/// @file CudaSolverGraph.h
 #pragma once
 
 #include "interaction/storage/NeighborRangeStorage.h"
@@ -9,13 +9,13 @@
 #include <cstddef>
 #include <functional>
 
-namespace fundem::gpuSearch
+namespace fundem
 {
     /// Device dispatch order. Both spatial grids precede the candidate lists that read them.
     enum class Rebuild
     {
-        SphereSpatialGrid,
-        LevelSetSpatialGrid,
+        SphereSpatialGridCellMapping,
+        LevelSetParticleSpatialGridCellMapping,
         SpherePairs,
         MixedPairs,
         LevelSetPairs,
@@ -72,9 +72,9 @@ namespace fundem::gpuSearch
     /// Records work on a stream dedicated to one device-launchable graph.
     using StreamRecorder = std::function<void(cudaStream_t)>;
 
-    /// Owns the device graphs and scratch memory for one search or a loop of complete DEM steps.
-    /// Recorded kernel pointers remain valid until an exhausted reservation has to grow.
-    class DEMStepGraph
+    /// Manages CUDA Graph capture, replay and scratch memory for solver operations.
+    /// Standalone searches record contact generation. Full steps also record motion and load assembly.
+    class CudaSolverGraph
     {
     public:
         // CUDA stream operations
@@ -125,13 +125,13 @@ namespace fundem::gpuSearch
 
         // Operations without a stream
         /// Reserves a common index pool for solver Verlet lists. Standalone queries keep their storage.
-        explicit DEMStepGraph(bool capacityGuaranteed, std::size_t neighborPoolRows = 0);
+        explicit CudaSolverGraph(bool capacityGuaranteed, std::size_t neighborPoolRows = 0);
         /// Releases the executable before freeing its captured addresses.
-        ~DEMStepGraph();
+        ~CudaSolverGraph();
         /// A graph exclusively owns its executable and allocations.
-        DEMStepGraph(const DEMStepGraph&) = delete;
+        CudaSolverGraph(const CudaSolverGraph&) = delete;
         /// Prevents sharing captured addresses through copy assignment.
-        DEMStepGraph& operator=(const DEMStepGraph&) = delete;
+        CudaSolverGraph& operator=(const CudaSolverGraph&) = delete;
 
         /// Records the displacement check that selects which cached layers to refresh.
         void recordVerletCheck(const StreamRecorder& record);
@@ -164,7 +164,9 @@ namespace fundem::gpuSearch
         /// Combines scratch requirements of sequential phases without allocating during sizing.
         void reserveScratch(std::size_t workspaceBytes, std::size_t hitBytes);
         /// Borrows scratch space shared by sequential reductions, selections and prefix scans.
-        void* scanWorkspace(std::size_t bytes);
+        /// @param[in,out] workspaceBytes Minimum bytes for a reduction, or zero for a pre-sized CUB operation.
+        /// Receives a local copy of the available bytes so CUB cannot modify the graph's reservation.
+        void* scanWorkspace(std::size_t& workspaceBytes);
 
         /// Borrows hit data across count, scan and fill. Returns nullptr when caching is unavailable.
         void* contactCache(std::size_t bytes);
@@ -207,4 +209,4 @@ namespace fundem::gpuSearch
         void* contactCache_{nullptr}; ///< Optional hit data reused by consecutive contact searches.
         std::size_t contactCacheBytes_{0}; ///< Current hit cache capacity in bytes.
     };
-} // namespace fundem::gpuSearch
+} // namespace fundem

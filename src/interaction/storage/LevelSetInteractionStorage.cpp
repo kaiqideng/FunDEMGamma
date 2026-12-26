@@ -10,7 +10,6 @@
 #include <cstddef>
 #include <limits>
 #include <stdexcept>
-#include <utility>
 #include <vector>
 
 namespace fundem
@@ -276,27 +275,31 @@ namespace fundem
             throw std::invalid_argument("Surface-node count is smaller than the contact or history range row count.");
         }
 
-        std::vector<GlobalSurfaceNode> globalSurfaceNodeRows;
-        globalSurfaceNodeRows.reserve(globalSurfaceNodeCount);
+        // Reserve every table before mutating the current mapping or its dependent ranges.
+        particleNeighborRanges_.reserveHost(particleCount);
+        nodeContactRanges_.reserveHost(globalSurfaceNodeCount);
+        contactHistoryRanges_.reserveHost(globalSurfaceNodeCount);
+        globalSurfaceNodes_.reserveHost(globalSurfaceNodeCount);
+        invalidateParticleNeighborCache();
+        globalSurfaceNodes_.resizeHost(globalSurfaceNodeCount);
+#if FUNDEMGAMMA_HAS_CUDA
+        // A different shape can own the same number of surface nodes.
+        globalSurfaceNodes_.invalidateRowsDevice();
+#endif
         for (std::size_t particleIndex = 0; particleIndex < particleCount; ++particleIndex)
         {
             const auto geometryIndex = static_cast<std::size_t>(levelSetParticles.host(particleIndex).geometryIndex());
             const int firstGeometrySurfaceNodeIndex = geometries.geometry(geometryIndex).surfaceNodeOffset();
-            const int particleSurfaceNodeCount = globalSurfaceNodeOffsetsByLevelSetParticle[particleIndex + 1] -
-                globalSurfaceNodeOffsetsByLevelSetParticle[particleIndex];
-            for (int localSurfaceNodeIndex = 0; localSurfaceNodeIndex < particleSurfaceNodeCount;
-                 ++localSurfaceNodeIndex)
+            const int globalNodeBegin = globalSurfaceNodeOffsetsByLevelSetParticle[particleIndex];
+            const int globalNodeEnd = globalSurfaceNodeOffsetsByLevelSetParticle[particleIndex + 1];
+            for (int globalNodeIndex = globalNodeBegin; globalNodeIndex < globalNodeEnd; ++globalNodeIndex)
             {
-                const int geometrySurfaceNodeIndex = firstGeometrySurfaceNodeIndex + localSurfaceNodeIndex;
-                globalSurfaceNodeRows.emplace_back().setIndices(geometrySurfaceNodeIndex,
-                                                                static_cast<int>(particleIndex));
+                const int localNodeIndex = globalNodeIndex - globalNodeBegin;
+                globalSurfaceNodes_.host(globalNodeIndex).setIndices(
+                    firstGeometrySurfaceNodeIndex + localNodeIndex, static_cast<int>(particleIndex));
             }
         }
 
-        particleNeighborRanges_.reserveHost(particleCount);
-        nodeContactRanges_.reserveHost(globalSurfaceNodeCount);
-        contactHistoryRanges_.reserveHost(globalSurfaceNodeCount);
-        invalidateParticleNeighborCache();
         particleNeighborRanges_.resizeHost(particleCount);
         const std::size_t previousContactRangeCount = nodeContactRanges_.size();
         nodeContactRanges_.resizeHost(globalSurfaceNodeCount);
@@ -311,7 +314,6 @@ namespace fundem
             }
         }
         contactHistoryRanges_.resizeHost(globalSurfaceNodeCount);
-        globalSurfaceNodes_.replaceRowsHost(std::move(globalSurfaceNodeRows));
         globalSurfaceNodeOffsetsByLevelSetParticle_.swap(globalSurfaceNodeOffsetsByLevelSetParticle);
     }
 

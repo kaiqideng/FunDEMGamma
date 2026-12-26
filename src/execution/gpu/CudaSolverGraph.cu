@@ -1,5 +1,5 @@
-/// @file DEMStepGraph.cu
-#include "DEMStepGraph.h"
+/// @file CudaSolverGraph.cu
+#include "CudaSolverGraph.h"
 
 #include "data/CudaStatus.h"
 
@@ -12,7 +12,7 @@
 #include <stdexcept>
 #include <thread>
 
-namespace fundem::gpuSearch
+namespace fundem
 {
     namespace
     {
@@ -183,7 +183,7 @@ namespace fundem::gpuSearch
         }
     } // namespace
 
-    void DEMStepGraph::uploadEvaluationStep(std::size_t evaluationStep, cudaStream_t stream)
+    void CudaSolverGraph::uploadEvaluationStep(std::size_t evaluationStep, cudaStream_t stream)
     {
         if (!schedule_.contactSearch_)
         {
@@ -197,7 +197,7 @@ namespace fundem::gpuSearch
             progressDevice_, progressHost_, sizeof(StepProgress), cudaMemcpyHostToDevice, stream));
     }
 
-    void DEMStepGraph::launchSearch(const StreamRecorder& recordSearch, cudaStream_t stream)
+    void CudaSolverGraph::launchSearch(const StreamRecorder& recordSearch, cudaStream_t stream)
     {
         if (!schedule_.contactSearch_)
         {
@@ -215,7 +215,7 @@ namespace fundem::gpuSearch
         downloadProgress(stream);
     }
 
-    bool DEMStepGraph::finishSearch(cudaStream_t stream)
+    bool CudaSolverGraph::finishSearch(cudaStream_t stream)
     {
         if (capacityGuaranteed_ && !schedule_.verletCheck_)
         {
@@ -225,7 +225,7 @@ namespace fundem::gpuSearch
         return hasCapacity();
     }
 
-    bool DEMStepGraph::launchBatch(
+    bool CudaSolverGraph::launchBatch(
         std::size_t& completedStepIndex,
         Real& completedTime,
         const StreamRecorder& recordMotionAndHistory,
@@ -329,7 +329,7 @@ namespace fundem::gpuSearch
         return true;
     }
 
-    void DEMStepGraph::launchScan(
+    void CudaSolverGraph::launchScan(
         NeighborRangeStorage& ranges,
         SearchTable table,
         std::size_t rowCapacity,
@@ -341,9 +341,9 @@ namespace fundem::gpuSearch
             return;
         }
 
-        std::size_t workspaceBytes{0};
-        NeighborRange::launchComputePrefixSumOnDevice(ranges, nullptr, workspaceBytes, stream);
-        NeighborRange::launchComputePrefixSumOnDevice(ranges, scanWorkspace(workspaceBytes), workspaceBytes, stream);
+        std::size_t workspaceBytes{};
+        void* workspace = scanWorkspace(workspaceBytes);
+        NeighborRange::launchComputePrefixSumOnDevice(ranges, workspace, workspaceBytes, stream);
 
         const bool pooled = schedule_.neighborPool_ &&
             (table == SearchTable::SphereNeighbors || table == SearchTable::MixedNeighbors);
@@ -356,7 +356,7 @@ namespace fundem::gpuSearch
         }
     }
 
-    void DEMStepGraph::recordRebuild(const StreamRecorder& record, Rebuild layer, cudaStream_t stream)
+    void CudaSolverGraph::recordRebuild(const StreamRecorder& record, Rebuild layer, cudaStream_t stream)
     {
         if (!schedule_.verletCheck_)
         {
@@ -366,14 +366,14 @@ namespace fundem::gpuSearch
         schedule_.rebuilds_[static_cast<int>(layer)] = capture(record);
     }
 
-    void DEMStepGraph::reserveScan(NeighborRangeStorage& ranges, cudaStream_t stream)
+    void CudaSolverGraph::reserveScan(NeighborRangeStorage& ranges, cudaStream_t stream)
     {
         std::size_t workspaceBytes{};
         NeighborRange::launchComputePrefixSumOnDevice(ranges, nullptr, workspaceBytes, stream);
         reserveScratch(workspaceBytes, 0);
     }
 
-    DEMStepGraph::DEMStepGraph(bool capacityGuaranteed, std::size_t neighborPoolRows)
+    CudaSolverGraph::CudaSolverGraph(bool capacityGuaranteed, std::size_t neighborPoolRows)
         : capacityGuaranteed_(capacityGuaranteed)
     {
         throwOnCudaError(cudaStreamCreateWithFlags(&allocationStream_, cudaStreamNonBlocking));
@@ -398,12 +398,12 @@ namespace fundem::gpuSearch
         }
     }
 
-    DEMStepGraph::~DEMStepGraph()
+    CudaSolverGraph::~CudaSolverGraph()
     {
         release();
     }
 
-    void DEMStepGraph::recordVerletCheck(const StreamRecorder& record)
+    void CudaSolverGraph::recordVerletCheck(const StreamRecorder& record)
     {
         schedule_.verletCheck_ = capture([&](cudaStream_t checkStream)
         {
@@ -413,37 +413,37 @@ namespace fundem::gpuSearch
         });
     }
 
-    const std::size_t* DEMStepGraph::evaluationStepDevice() const noexcept
+    const std::size_t* CudaSolverGraph::evaluationStepDevice() const noexcept
     {
         return &progressDevice_->evaluationStepIndex_;
     }
 
-    int DEMStepGraph::contactCount() const noexcept
+    int CudaSolverGraph::contactCount() const noexcept
     {
         return progressHost_->contactCount_;
     }
 
-    const StepProgress& DEMStepGraph::progress() const noexcept
+    const StepProgress& CudaSolverGraph::progress() const noexcept
     {
         return *progressHost_;
     }
 
-    std::size_t DEMStepGraph::neighborPoolRows() const noexcept
+    std::size_t CudaSolverGraph::neighborPoolRows() const noexcept
     {
         return schedule_.neighborPoolRows_;
     }
 
-    int DEMStepGraph::requiredRows(SearchTable table) const noexcept
+    int CudaSolverGraph::requiredRows(SearchTable table) const noexcept
     {
         return progressHost_->requiredRows_[static_cast<int>(table)];
     }
 
-    int* DEMStepGraph::request(SearchTable table) const noexcept
+    int* CudaSolverGraph::request(SearchTable table) const noexcept
     {
         return progressDevice_->requiredRows_ + static_cast<int>(table);
     }
 
-    int* const* DEMStepGraph::slaveParticleIndices(SearchTable table, int* persistentIndices) noexcept
+    int* const* CudaSolverGraph::slaveParticleIndices(SearchTable table, int* persistentIndices) noexcept
     {
         if (table == SearchTable::SphereNeighbors)
         {
@@ -454,37 +454,43 @@ namespace fundem::gpuSearch
         return &scheduleDevice_->mixedSlaveIndices_;
     }
 
-    bool* DEMStepGraph::rebuildRequired() const noexcept
+    bool* CudaSolverGraph::rebuildRequired() const noexcept
     {
         return scheduleDevice_->rebuildRequired_;
     }
 
-    int* DEMStepGraph::firstSearch() const noexcept
+    int* CudaSolverGraph::firstSearch() const noexcept
     {
         return &scheduleDevice_->firstSearch_;
     }
 
-    void DEMStepGraph::reserveScratch(std::size_t workspaceBytes, std::size_t hitBytes)
+    void CudaSolverGraph::reserveScratch(std::size_t workspaceBytes, std::size_t hitBytes)
     {
         scanWorkspaceBytes_ = std::max(scanWorkspaceBytes_, workspaceBytes);
         contactCacheBytes_ = std::max(contactCacheBytes_, hitBytes);
     }
 
-    void* DEMStepGraph::scanWorkspace(std::size_t bytes)
+    void* CudaSolverGraph::scanWorkspace(std::size_t& workspaceBytes)
     {
         if (!scanWorkspace_)
         {
-            scanWorkspaceBytes_ = std::max(scanWorkspaceBytes_, bytes);
+            // A standalone displacement check has no scan plan and requests its own minimum.
+            scanWorkspaceBytes_ = std::max(scanWorkspaceBytes_, workspaceBytes);
+            if (scanWorkspaceBytes_ == 0)
+            {
+                throw std::logic_error("Reserve the GPU search workspace before recording a scan.");
+            }
             scanWorkspace_ = allocate(scanWorkspaceBytes_);
         }
-        if (bytes > scanWorkspaceBytes_)
+        if (workspaceBytes > scanWorkspaceBytes_)
         {
             throw std::logic_error("The recorded scan exceeds the planned GPU search workspace.");
         }
+        workspaceBytes = scanWorkspaceBytes_;
         return scanWorkspace_;
     }
 
-    void* DEMStepGraph::contactCache(std::size_t bytes)
+    void* CudaSolverGraph::contactCache(std::size_t bytes)
     {
         if (!bytes)
         {
@@ -498,7 +504,7 @@ namespace fundem::gpuSearch
         return bytes <= contactCacheBytes_ ? contactCache_ : nullptr;
     }
 
-    void DEMStepGraph::upload(cudaStream_t stream)
+    void CudaSolverGraph::upload(cudaStream_t stream)
     {
         throwOnCudaError(cudaMemcpyAsync(
             scheduleDevice_, &schedule_, sizeof(StepSchedule), cudaMemcpyHostToDevice, allocationStream_));
@@ -513,23 +519,23 @@ namespace fundem::gpuSearch
         }
     }
 
-    void DEMStepGraph::downloadProgress(cudaStream_t stream)
+    void CudaSolverGraph::downloadProgress(cudaStream_t stream)
     {
         throwOnCudaError(cudaMemcpyAsync(
             progressHost_, progressDevice_, sizeof(StepProgress), cudaMemcpyDeviceToHost, stream));
     }
 
-    cudaGraphExec_t DEMStepGraph::capture(const StreamRecorder& record)
+    cudaGraphExec_t CudaSolverGraph::capture(const StreamRecorder& record)
     {
         // Separate nonblocking streams allow a layer to be recorded while recording the exact search.
         cudaStream_t captureStream{};
         throwOnCudaError(cudaStreamCreateWithFlags(&captureStream, cudaStreamNonBlocking));
-        cudaGraph_t graph{};
+        cudaGraph_t capturedGraph{};
         try
         {
             throwOnCudaError(cudaStreamBeginCapture(captureStream, cudaStreamCaptureModeRelaxed));
             record(captureStream);
-            throwOnCudaError(cudaStreamEndCapture(captureStream, &graph));
+            throwOnCudaError(cudaStreamEndCapture(captureStream, &capturedGraph));
         }
         catch (...)
         {
@@ -540,13 +546,13 @@ namespace fundem::gpuSearch
         cudaStreamDestroy(captureStream);
 
         cudaGraphExec_t executable{};
-        const auto status = cudaGraphInstantiate(&executable, graph, cudaGraphInstantiateFlagDeviceLaunch);
-        cudaGraphDestroy(graph);
+        const auto status = cudaGraphInstantiate(&executable, capturedGraph, cudaGraphInstantiateFlagDeviceLaunch);
+        cudaGraphDestroy(capturedGraph);
         throwOnCudaError(status);
         return executable;
     }
 
-    void DEMStepGraph::captureSearch(const StreamRecorder& recordSearch)
+    void CudaSolverGraph::captureSearch(const StreamRecorder& recordSearch)
     {
         schedule_.contactSearch_ = capture([&](cudaStream_t searchStream)
         {
@@ -557,7 +563,7 @@ namespace fundem::gpuSearch
         });
     }
 
-    void DEMStepGraph::release() noexcept
+    void CudaSolverGraph::release() noexcept
     {
         if (searchFinished_)
         {
@@ -590,7 +596,7 @@ namespace fundem::gpuSearch
         }
     }
 
-    void* DEMStepGraph::allocate(std::size_t bytes, bool optional)
+    void* CudaSolverGraph::allocate(std::size_t bytes, bool optional)
     {
         void* allocation = nullptr;
         const auto allocationStatus = cudaMallocAsync(&allocation, bytes, allocationStream_);
@@ -610,7 +616,7 @@ namespace fundem::gpuSearch
         return allocation;
     }
 
-    bool DEMStepGraph::hasCapacity() const
+    bool CudaSolverGraph::hasCapacity() const
     {
         // The caller has committed the last completed clock before propagating a launch failure.
         throwOnCudaError(progressHost_->launchStatus_);
@@ -628,4 +634,4 @@ namespace fundem::gpuSearch
         }
         return allTablesFit;
     }
-} // namespace fundem::gpuSearch
+} // namespace fundem

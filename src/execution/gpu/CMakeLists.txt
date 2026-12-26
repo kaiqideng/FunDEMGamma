@@ -1,6 +1,6 @@
 add_library(
     FunDEMGamma_gpu STATIC
-    DEMStepGraph.cu
+    CudaSolverGraph.cu
     contactSearchKernel.cu
     contactSearchDevice.h
     sphereSphereContactSearchKernel.cu
@@ -8,7 +8,7 @@ add_library(
     levelSetLevelSetContactSearchKernel.cu
     interactionForceAssemblyKernel.cu
     motionIntegrationKernel.cu
-    updateParticleGridCellMappingKernel.cu
+    updateParticleSpatialGridCellMappingKernel.cu
 )
 add_library(FunDEMGamma::gpu ALIAS FunDEMGamma_gpu)
 
@@ -19,11 +19,11 @@ target_sources(
         TYPE HEADERS
         BASE_DIRS "${FUNDEMGAMMA_SOURCE_DIR}"
         FILES
-            DEMStepGraph.h
+            CudaSolverGraph.h
             contactSearchKernel.h
             interactionForceAssemblyKernel.h
             motionIntegrationKernel.h
-            updateParticleGridCellMappingKernel.h
+            updateParticleSpatialGridCellMappingKernel.h
 )
 
 target_link_libraries(

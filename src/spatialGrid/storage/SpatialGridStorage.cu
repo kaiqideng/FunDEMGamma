@@ -37,37 +37,41 @@ namespace fundem
                 workspaceBytes = std::max(workspaceBytes, levelBytes);
             }
         }
-        spatialGridMappingWorkspace_.ensureRowsDevice(workspaceBytes, stream);
+        spatialGridCellMappingWorkspace_.ensureRowsDevice(workspaceBytes, stream);
     }
 
     std::size_t SpatialGridStorage::launchSortAndSelectSpatialCells(
         int spatialGridLevelIndex,
-        HostDeviceStorage<std::byte>::DeviceView workspace,
+        HostDeviceStorage<std::byte>::DeviceView spatialGridCellMappingWorkspace,
         cudaStream_t stream)
     {
         const auto& spatialGridLevel = gridLevels_[spatialGridLevelIndex];
-        const int firstParticleRow = spatialGridLevel.sortedParticleRowBegin_;
+        const int sortedParticleRowBegin = spatialGridLevel.sortedParticleRowBegin_;
         const int firstSpatialCellRow = spatialGridLevel.cellRowBegin_;
-        const int levelParticleCount = spatialGridLevel.sortedParticleRowEnd_ - firstParticleRow;
+        const int particleCountInSpatialGridLevel = spatialGridLevel.sortedParticleRowEnd_ - sortedParticleRowBegin;
         const auto sortedParticles = sortedParticles_.device();
         const auto spatialCells = cells_.device();
-        auto* sortedHashes = sortedParticles.fieldData<SortedGridParticle::CellHashField>() + firstParticleRow;
-        const int* particleIndices = particleIndicesInSpatialGridLevelOrder_.device().data_ + firstParticleRow;
+        auto* sortedSpatialCellHashes =
+            sortedParticles.fieldData<SortedGridParticle::CellHashField>() + sortedParticleRowBegin;
+        const auto* particleIndicesInSpatialGridLevel =
+            particleIndicesInSpatialGridLevelOrder_.device().data_ + sortedParticleRowBegin;
 
         // Stable sorting retains the original particle index order for equal hashes.
-        std::size_t sortBytes = workspace.size_;
+        std::size_t sortBytes = spatialGridCellMappingWorkspace.size_;
         throwOnCudaError(cub::DeviceRadixSort::SortPairs(
-            workspace.data_, sortBytes, unsortedSpatialCellHashes_.device().data_, sortedHashes, particleIndices,
-            sortedParticles.fieldData<SortedGridParticle::ParticleIndexField>() + firstParticleRow,
-            levelParticleCount, 0, spatialGridLevel.cellHashBitCount_, stream));
+            spatialGridCellMappingWorkspace.data_, sortBytes,
+            unsortedSpatialCellHashes_.device().data_, sortedSpatialCellHashes, particleIndicesInSpatialGridLevel,
+            sortedParticles.fieldData<SortedGridParticle::ParticleIndexField>() + sortedParticleRowBegin,
+            particleCountInSpatialGridLevel, 0, spatialGridLevel.cellHashBitCount_, stream));
 
         // The first sorted row for each distinct hash is its global begin offset.
-        std::size_t selectBytes = workspace.size_;
+        std::size_t selectBytes = spatialGridCellMappingWorkspace.size_;
         throwOnCudaError(cub::DeviceSelect::UniqueByKey(
-            workspace.data_, selectBytes, sortedHashes, thrust::make_counting_iterator(firstParticleRow),
+            spatialGridCellMappingWorkspace.data_, selectBytes,
+            sortedSpatialCellHashes, thrust::make_counting_iterator(sortedParticleRowBegin),
             spatialCells.fieldData<GridCell::CellHashField>() + firstSpatialCellRow,
             spatialCells.fieldData<GridCell::SortedParticleRowBeginField>() + firstSpatialCellRow,
-            occupiedSpatialCellCounts_.device().data_ + spatialGridLevelIndex, levelParticleCount, stream));
+            occupiedSpatialCellCounts_.device().data_ + spatialGridLevelIndex, particleCountInSpatialGridLevel, stream));
         return std::max(sortBytes, selectBytes);
     }
 } // namespace fundem

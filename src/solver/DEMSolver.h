@@ -21,7 +21,7 @@
 #include "spatialGrid/storage/SpatialGridStorage.h"
 
 #if FUNDEMGAMMA_HAS_CUDA
-#include "execution/gpu/DEMStepGraph.h"
+#include "execution/gpu/CudaSolverGraph.h"
 
 #include <cuda_runtime_api.h>
 #include <functional>
@@ -35,6 +35,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 
 namespace fundem
 {
@@ -46,6 +47,9 @@ namespace fundem
     class DEMParticleMotionHost
     {
     public:
+        /// Constructs an empty view when this backend owns no rows.
+        DEMParticleMotionHost() = default;
+
         /// References one particle's writable kinematics.
         class Row
         {
@@ -73,6 +77,13 @@ namespace fundem
 
     private:
         friend class DEMSolver;
+
+        /// Borrows the complete table for the duration of one callback.
+        explicit DEMParticleMotionHost(HostDeviceStorage<t_particle>& particles) noexcept
+            : size_(particles.size()), particles_(&particles)
+        {
+        }
+
         HostDeviceStorage<t_particle>* particles_{nullptr};
     };
 
@@ -83,6 +94,9 @@ namespace fundem
     class DEMParticleStatesHost
     {
     public:
+        /// Constructs an empty view when this backend owns no rows.
+        DEMParticleStatesHost() = default;
+
         /// References the kinematics and editable loads of one particle in the borrowed host table.
         class Row
         {
@@ -113,6 +127,13 @@ namespace fundem
 
     private:
         friend class DEMSolver;
+
+        /// Borrows the complete table for the duration of one callback.
+        explicit DEMParticleStatesHost(HostDeviceStorage<t_particle>& particles) noexcept
+            : size_(particles.size()), particles_(&particles)
+        {
+        }
+
         HostDeviceStorage<t_particle>* particles_{nullptr};
     };
 
@@ -140,6 +161,13 @@ namespace fundem
 
         /// Constructs an empty view when this backend handles no particles of this type.
         DEMParticleStatesDevice() = default;
+
+        /// Binds read-only kinematics and writable loads to the same device rows.
+        explicit DEMParticleStatesDevice(t_particleStorage& particles)
+            : DEMParticleStatesDevice(
+                MotionFields::fromStorage(particles), LoadFields::fromStorage(particles))
+        {
+        }
 
         /// Borrows kinematic and load columns belonging to the same particle rows.
         DEMParticleStatesDevice(const MotionFields& motion, const LoadFields& loads) noexcept
@@ -437,8 +465,8 @@ namespace fundem
         virtual void readFastStartExtension(const FastStartFile& file, const FastStartData& DEMData);
         /// Writes the derived solver extension into the same unpublished checkpoint.
         virtual void writeFastStartExtension(const FastStartFile& file) const;
-        /// Writes the scheduled animation frame and updates the ParaView scene.
-        void writeAnimationFrame();
+        /// Writes the current frame. Automatic intermediate frames defer the scene index until run completion.
+        void writeAnimationFrame(bool refreshScene = true);
 
     private:
 #if FUNDEMGAMMA_HAS_CUDA
@@ -454,14 +482,13 @@ namespace fundem
         /// Rejects changes to settings locked by the first initialization.
         void requireBeforeInitialization() const;
 
-        /// Checks SDF boundary clearance and builds sphere envelopes from the spatial level radii.
-        void prepareSphereContactEnvelopes();
         /// Sets the automatic Verlet distances and checks the reach of distinct periodic pairs.
         void initializeContactSearchDistances();
         /// Validates the positive finite period of each enabled axis before building the grids.
         void validatePeriodicDomainLengths() const;
         /// Selects automatic skins from the current LevelSetParticle sizes and query grids after grid construction.
-        void initializeLevelSetParticleVerletSkin(Real levelSetLevelSetPairReach);
+        void initializeLevelSetParticleVerletSkin(
+            Real levelSetLevelSetPairReach, Real minimumParticleDiameter, Real minimumSdfGridSpacing);
 
         /// Evaluates the current particle loads at the start of a run without advancing the springs.
         void initializeParticleLoads();
@@ -476,10 +503,10 @@ namespace fundem
         /// Captures the preceding spring state once, before the first search attempt.
         void captureContactHistoryGpu(cudaStream_t stream);
         /// Reserves the initial or requested capacities and invalidates any recorded device addresses.
-        void prepareDEMStepGraph(cudaStream_t stream);
+        void prepareCudaSolverGraph(cudaStream_t stream);
         /// Records grid mapping, candidate and contact passes on the current graph capture stream.
         void launchContactSearchPassesGpu(cudaStream_t stream);
-        /// Captures the old history and enqueues the first search without blocking Hybrid host preparation.
+        /// Enqueues a search or capacity retry without replaying motion or contact history.
         void launchContactSearchGpu(cudaStream_t stream);
         /// Collects pending growth requests and repeats only the search after resizing.
         void finishContactSearchGpu(cudaStream_t stream);
@@ -540,7 +567,7 @@ namespace fundem
         bool hasExplicitLevelSetParticleVerletSkin_{false}; ///< A configured pair of values overrides automatic sizing.
 
 #if FUNDEMGAMMA_HAS_CUDA
-        std::unique_ptr<gpuSearch::DEMStepGraph> demStepGraph_; ///< Current search or multi-step executable.
+        std::unique_ptr<CudaSolverGraph> cudaSolverGraph_; ///< Recorded operations for contact search and time stepping.
 #endif
 
         // Recomputed at initialization. A batch with no possible contact may still have bonds.

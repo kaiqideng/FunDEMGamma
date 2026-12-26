@@ -4,29 +4,20 @@
 #include "execution/cpu/contactSearch.h"
 #include "execution/cpu/interactionForceAssembly.h"
 #include "execution/cpu/motionIntegration.h"
-#include "execution/cpu/updateParticleGridCellMapping.h"
+#include "execution/cpu/updateParticleSpatialGridCellMapping.h"
 
 namespace fundem
 {
     void DEMSolver::prepareParticleInteractionsCpu()
     {
-        DEMParticleMotionHost<Sphere> sphereMotion;
-        sphereMotion.particles_ = &spheres_;
-        sphereMotion.size_ = spheres_.size();
-        DEMParticleMotionHost<LevelSetParticle> levelSetParticleMotion;
-        levelSetParticleMotion.particles_ = &levelSetParticles_;
-        levelSetParticleMotion.size_ = levelSetParticles_.size();
+        const DEMParticleMotionHost<Sphere> sphereMotion(spheres_);
+        const DEMParticleMotionHost<LevelSetParticle> levelSetParticleMotion(levelSetParticles_);
         applyPrescribedMotionCpu(sphereMotion, levelSetParticleMotion, stepIndex_);
 
         const Vec3 domainLength = maximumBoundary_ - minimumBoundary_;
         if (hasEligibleSphereSpherePairs_)
         {
             sphereSphereInteractions_.captureContactHistory();
-            // The buffered search remaps its own sphere grid when rebuilding the list.
-            if (sphereSphereVerletSkin_ == 0)
-            {
-                launchUpdateParticleGridCellMapping(sphereSpatialGrid_, spheres_, domainLength, periodicAxes_);
-            }
             launchSearchSphereSphereContacts(
                 sphereSphereInteractions_, sphereSphereVerletNeighbors_, sphereSpatialGrid_, spheres_,
                 domainLength, periodicAxes_, sphereSphereVerletSkin_);
@@ -59,7 +50,7 @@ namespace fundem
             hasEligibleLevelSetLevelSetPairs_ && !levelSetLevelSetInteractions_.hasValidParticleNeighborCache();
         if (sphereLevelSetSearchNeedsSpatialGrid || levelSetLevelSetSearchNeedsSpatialGrid)
         {
-            launchUpdateParticleGridCellMapping(
+            launchUpdateParticleSpatialGridCellMapping(
                 levelSetParticleSpatialGrid_, levelSetParticles_, domainLength, periodicAxes_);
         }
 
@@ -106,12 +97,8 @@ namespace fundem
                 minimumBoundary_, domainLength, periodicAxes_, historyTimeStep);
         }
 
-        DEMParticleStatesHost<Sphere> sphereStates;
-        sphereStates.particles_ = &spheres_;
-        sphereStates.size_ = spheres_.size();
-        DEMParticleStatesHost<LevelSetParticle> levelSetStates;
-        levelSetStates.particles_ = &levelSetParticles_;
-        levelSetStates.size_ = levelSetParticles_.size();
+        const DEMParticleStatesHost<Sphere> sphereStates(spheres_);
+        const DEMParticleStatesHost<LevelSetParticle> levelSetStates(levelSetParticles_);
         applyExternalLoadsCpu(
             sphereStates, levelSetStates, sphereSphereInteractions_,
             sphereLevelSetInteractions_, levelSetLevelSetInteractions_, stepIndex_);

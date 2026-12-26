@@ -69,7 +69,7 @@ namespace
     enum class Scene
     {
         MixedContacts, CoarseSpatialGrid, MovingWalls, SeparatingNodes, ApproachingSpheres,
-        UnequalSpheres, UnequalLevelSets
+        UnequalSpheres, UnequalLevelSets, ZeroSearchRadius
     };
 
     class PeriodicSolver final : public DEMSolver
@@ -78,7 +78,11 @@ namespace
         PeriodicSolver(DEMExecutionMode mode, Scene scene, bool periodic, fs::path directory)
             : mode_(mode), scene_(scene), periodic_(periodic), length_(8.0), directory_(std::move(directory))
         {
-            if (scene == Scene::CoarseSpatialGrid)
+            if (scene == Scene::ZeroSearchRadius)
+            {
+                length_ = 1;
+            }
+            else if (scene == Scene::CoarseSpatialGrid)
             {
                 length_ = 2.0;
             }
@@ -135,6 +139,19 @@ namespace
             linear.setSlidingFrictionCoefficient(0.8);
             add(linear);
 
+            if (scene_ == Scene::ZeroSearchRadius)
+            {
+                // An all-positive SDF with no surface nodes still represents a mobile particle.
+                GeometryInput shape;
+                shape.setGrid({-1, -1, -1}, {3, 3, 3}, 1);
+                shape.setSignedDistances(std::vector<Real>(27, 2));
+                shape.setVolume(1);
+                shape.setUnitDensityInertiaTensor(Mat3::identity());
+                addSphere({}, 0.6, {}, true);
+                addLevelSet({}, static_cast<int>(add(shape)), {});
+                require(geometries().geometry(0).searchBoundingRadius() == 0, "Expected zero SDF search radius.");
+                return;
+            }
             if (scene_ == Scene::CoarseSpatialGrid)
             {
                 // L=2 gives the mobile level two x cells (diameter 0.75) and the fixed level one (1.2).
@@ -488,6 +505,18 @@ int main(int argc, char** argv)
         const DEMExecutionMode mode = backend == "cpu" ? DEMExecutionMode::Cpu :
             (backend == "gpu" ? DEMExecutionMode::Gpu : DEMExecutionMode::Hybrid);
         const TemporaryDirectory temporary;
+        PeriodicSolver zeroRadius(mode, Scene::ZeroSearchRadius, true, temporary.path_ / "zero-radius");
+        zeroRadius.configure();
+        bool reachRejected = false;
+        try
+        {
+            zeroRadius.initialize();
+        }
+        catch (const std::invalid_argument& error)
+        {
+            reachRejected = std::string_view(error.what()).find("half the period") != std::string_view::npos;
+        }
+        require(reachRejected, "A zero-radius mobile level set must still include the fixed sphere in the reach.");
         for (const Scene scene : {Scene::MixedContacts, Scene::CoarseSpatialGrid, Scene::MovingWalls,
                                   Scene::SeparatingNodes, Scene::ApproachingSpheres,
                                   Scene::UnequalSpheres, Scene::UnequalLevelSets})

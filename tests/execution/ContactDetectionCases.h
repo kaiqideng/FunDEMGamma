@@ -216,6 +216,27 @@ namespace fundem::test
             return __LINE__;
         }
 
+        // Only cell (1, 0, 0) is reachable with the larger buffer. A flag in its neighbor must not count.
+        unsigned char sdfCellContactFlags[27]{};
+        sdfCellContactFlags[1] = 1;
+        if (!hasPotentialContactInSdfCells(
+                outsideNode, slavePosition, slaveOrientation, {}, sdfGridNodeCountsPerAxis,
+                1, 1, 0.0625, sdfCellContactFlags) ||
+            hasPotentialContactInSdfCells(
+                outsideNode, slavePosition, slaveOrientation, {}, sdfGridNodeCountsPerAxis,
+                1, 1, 0.015625, sdfCellContactFlags))
+        {
+            return __LINE__;
+        }
+        sdfCellContactFlags[1] = 0;
+        sdfCellContactFlags[0] = 1;
+        if (hasPotentialContactInSdfCells(
+                outsideNode, slavePosition, slaveOrientation, {}, sdfGridNodeCountsPerAxis,
+                1, 1, 0.0625, sdfCellContactFlags))
+        {
+            return __LINE__;
+        }
+
         // Even a tiny tilt of the envelope axis contributes its full chord to the motion bound.
         const Quaternion tilted{1, 0, 0, k_distanceEpsilon};
         if (computeLevelSetParticleVerletEnvelopeDisplacement(

@@ -101,17 +101,6 @@ namespace fundem
         const SphereStorage& spheres,
         const LevelSetParticleStorage& levelSetParticles,
         const GeometryStorage& geometries,
-        const SpatialGridStorage& levelSetParticleSpatialGrid)
-    {
-        return launchSearchSphereLevelSetContacts(
-            interactions, spheres, levelSetParticles, geometries, levelSetParticleSpatialGrid, {}, {});
-    }
-
-    int launchSearchSphereLevelSetContacts(
-        SphereRelatedInteractionStorage& interactions,
-        const SphereStorage& spheres,
-        const LevelSetParticleStorage& levelSetParticles,
-        const GeometryStorage& geometries,
         const SpatialGridStorage& levelSetParticleSpatialGrid,
         const Vec3& domainLength,
         const FixedArray<bool, 3>& periodicAxes)

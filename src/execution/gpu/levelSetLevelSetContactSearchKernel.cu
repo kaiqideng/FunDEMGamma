@@ -62,9 +62,9 @@ namespace fundem
                     - masterNeighborRange.get<NeighborRange::CountField>()
                 : 0;
             const int masterSpatialGridLevelIndex =
-                gpuSearch::findSpatialGridLevelIndexForSortedParticleRow(
+                findSpatialGridLevelIndexForSortedParticleRow(
                     levelSetParticleSpatialGrid, sortedParticleRow);
-            gpuSearch::visitContactCandidates(
+            visitContactCandidates(
                 levelSetParticleSpatialGrid, levelSetParticles, masterPosition,
                 [&](int slaveParticleIndex, const auto& slaveParticle, const Vec3& slavePosition)
                 {
@@ -126,7 +126,7 @@ namespace fundem
 
         /// Replaces particle neighbor ranges and rows by count, scan, and fill.
         void launchBuildLevelSetParticleNeighbors(
-            gpuSearch::DEMStepGraph& graph,
+            CudaSolverGraph& cudaSolverGraph,
             LevelSetInteractionStorage& interactions,
             const LevelSetParticleStorage::ConstDeviceView& levelSetParticles,
             const GeometryStorage::DeviceView& geometries,
@@ -142,18 +142,18 @@ namespace fundem
             if (particleCount > 0)
             {
                 findLevelSetParticleNeighborsKernel<<<
-                    gpuSearch::computeBlockCount(particleCount), gpuSearch::k_threadsPerBlock, 0, stream>>>(
+                    computeContactSearchBlockCount(particleCount), k_contactSearchThreadsPerBlock, 0, stream>>>(
                     particleNeighborRangeView, {}, levelSetParticles, geometries, levelSetParticleSpatialGrid,
                     domainLength, periodicAxes, particleVerletSkin);
                 throwOnCudaError(cudaGetLastError());
             }
-            graph.launchScan(
-                particleNeighborRanges, gpuSearch::SearchTable::LevelSetNeighbors,
+            cudaSolverGraph.launchScan(
+                particleNeighborRanges, SearchTable::LevelSetNeighbors,
                 interactions.particleNeighbors().deviceRowCount(), stream);
             if (particleCount > 0 && interactions.particleNeighbors().deviceRowCount() > 0)
             {
                 findLevelSetParticleNeighborsKernel<<<
-                    gpuSearch::computeBlockCount(particleCount), gpuSearch::k_threadsPerBlock, 0, stream>>>(
+                    computeContactSearchBlockCount(particleCount), k_contactSearchThreadsPerBlock, 0, stream>>>(
                     particleNeighborRangeView, interactions.particleNeighbors().device(),
                     levelSetParticles, geometries, levelSetParticleSpatialGrid,
                     domainLength, periodicAxes, particleVerletSkin);
@@ -227,21 +227,13 @@ namespace fundem
                     slaveGeometry.get<LevelSetGeometry::VerletEnvelopeBoundsField>(), envelopeAxis,
                     slaveGeometry.get<LevelSetGeometry::VerletEnvelopeBoundingRadiusField>(), surfaceNodeVerletSkin);
             }
-            const auto& sdfGridNodeCountsPerAxis = slaveGeometry.get<LevelSetGeometry::GridNodeCountsPerAxisField>();
-            FixedArray<int, 3> minimumSdfCellCoordinates{}, maximumSdfCellCoordinates{};
-            if (!computeBufferedSdfCellBounds(
-                    minimumSdfCellCoordinates, maximumSdfCellCoordinates,
-                    surfaceNodeWorldPosition, slavePosition, slaveOrientation,
-                    slaveGeometry.get<LevelSetGeometry::GridOriginField>(), sdfGridNodeCountsPerAxis,
-                    slaveGeometry.get<LevelSetGeometry::GridSpacingField>(),
-                    slaveGeometry.get<LevelSetGeometry::InverseGridSpacingField>(), surfaceNodeVerletSkin))
-            {
-                return false;
-            }
-
             const int signedDistanceOffset = slaveGeometry.get<LevelSetGeometry::SignedDistanceOffsetField>();
             return hasPotentialContactInSdfCells(
-                minimumSdfCellCoordinates, maximumSdfCellCoordinates, sdfGridNodeCountsPerAxis,
+                surfaceNodeWorldPosition, slavePosition, slaveOrientation,
+                slaveGeometry.get<LevelSetGeometry::GridOriginField>(),
+                slaveGeometry.get<LevelSetGeometry::GridNodeCountsPerAxisField>(),
+                slaveGeometry.get<LevelSetGeometry::GridSpacingField>(),
+                slaveGeometry.get<LevelSetGeometry::InverseGridSpacingField>(), surfaceNodeVerletSkin,
                 geometries.sdfCellContactFlags_ + signedDistanceOffset);
         }
 
@@ -380,7 +372,7 @@ namespace fundem
 
         /// Builds compact node ranges and revisits particle neighbors only for nodes with multiple hits.
         void launchBuildLevelSetParticleSurfaceNodeNeighbors(
-            gpuSearch::DEMStepGraph& graph,
+            CudaSolverGraph& cudaSolverGraph,
             LevelSetInteractionStorage& interactions,
             const LevelSetParticleStorage::ConstDeviceView& levelSetParticles,
             const GeometryStorage::DeviceView& geometries,
@@ -412,15 +404,15 @@ namespace fundem
             const auto particleNeighborRanges = interactions.particleNeighborRanges().readOnlyDevice();
             const int denseNodeCount = static_cast<int>(surfaceNodeCount);
             buildLevelSetParticleSurfaceNodeNeighborsKernel<<<
-                gpuSearch::computeBlockCount(denseNodeCount), gpuSearch::k_threadsPerBlock, 0, stream>>>(
+                computeContactSearchBlockCount(denseNodeCount), k_contactSearchThreadsPerBlock, 0, stream>>>(
                 nodeCandidateCountOrRow, nullptr, nullptr, nullptr,
                 particleNeighborRanges, particleNeighbors, globalSurfaceNodes, levelSetParticles, geometries,
                 minimumBoundary, domainLength, periodicAxes, denseNodeCount, surfaceNodeVerletSkin);
             throwOnCudaError(cudaGetLastError());
 
             const auto globalNodeIndices = thrust::make_counting_iterator(0);
-            auto workspaceBytes = gpuSearch::surfaceNodeSelectionWorkspaceBytes(surfaceNodeCount, stream);
-            void* workspace = graph.scanWorkspace(workspaceBytes);
+            std::size_t workspaceBytes{};
+            void* workspace = cudaSolverGraph.scanWorkspace(workspaceBytes);
             throwOnCudaError(cub::DeviceSelect::Flagged(
                 workspace, workspaceBytes, globalNodeIndices, nodeCandidateCountOrRow,
                 selectedGlobalSurfaceNodeIndices, selectedNodeCount, denseNodeCount, stream));
@@ -428,22 +420,22 @@ namespace fundem
             const int activeNodeCapacity = static_cast<int>(activeGlobalSurfaceNodeIndices.deviceRowCount());
             const auto activeIndices = activeGlobalSurfaceNodeIndices.device();
             gatherActiveSurfaceNodeNeighborsKernel<<<
-                gpuSearch::computeBlockCount(activeNodeCapacity), gpuSearch::k_threadsPerBlock, 0, stream>>>(
+                computeContactSearchBlockCount(activeNodeCapacity), k_contactSearchThreadsPerBlock, 0, stream>>>(
                 activeIndices.data_, surfaceNodeNeighborRanges.device<NeighborRange::CountField>().data_,
                 selectedGlobalSurfaceNodeIndices, nodeCandidateCountOrRow, activeNodeCapacity, selectedNodeCount,
-                graph.request(gpuSearch::SearchTable::ActiveNodes));
+                cudaSolverGraph.request(SearchTable::ActiveNodes));
             throwOnCudaError(cudaGetLastError());
-            graph.launchScan(
-                surfaceNodeNeighborRanges, gpuSearch::SearchTable::NodeNeighbors,
+            cudaSolverGraph.launchScan(
+                surfaceNodeNeighborRanges, SearchTable::NodeNeighbors,
                 surfaceNodeParticleNeighborRows.deviceRowCount(), stream);
             buildLevelSetParticleSurfaceNodeNeighborsKernel<<<
-                gpuSearch::computeBlockCount(activeNodeCapacity), gpuSearch::k_threadsPerBlock, 0, stream>>>(
+                computeContactSearchBlockCount(activeNodeCapacity), k_contactSearchThreadsPerBlock, 0, stream>>>(
                 nodeCandidateCountOrRow,
                 surfaceNodeParticleNeighborRows.device().data_,
                 activeIndices.data_, surfaceNodeNeighborRanges.device<NeighborRange::EndOffsetField>().data_,
                 particleNeighborRanges, particleNeighbors, globalSurfaceNodes, levelSetParticles, geometries,
                 minimumBoundary, domainLength, periodicAxes, activeNodeCapacity, surfaceNodeVerletSkin,
-                selectedNodeCount, graph.request(gpuSearch::SearchTable::NodeNeighbors));
+                selectedNodeCount, cudaSolverGraph.request(SearchTable::NodeNeighbors));
             throwOnCudaError(cudaGetLastError());
         }
 
@@ -546,7 +538,7 @@ namespace fundem
                 int particleNeighborRow;
                 if (reuseNodeContact)
                 {
-                    particleNeighborRow = gpuSearch::loadLevelSetHit(
+                    particleNeighborRow = loadLevelSetHit(
                         contactNormal, overlap, levelSetHitCache, searchNodeCount, searchNodeIndex);
                     contactPoint = surfaceNodeWorldPosition + (0.5 * overlap) * contactNormal;
                 }
@@ -574,7 +566,7 @@ namespace fundem
                     const Quaternion slaveOrientation = slaveParticle.get<RigidBody::OrientationField>();
                     Vec3 nearestSdfGridNodeOffset;
                     Real sdfCornerSignedDistances[8];
-                    if (!gpuSearch::sampleSlaveSdfCell(
+                    if (!sampleSlaveSdfCell(
                         nearestSdfGridNodeOffset, sdfCornerSignedDistances,
                         surfaceNodeWorldPosition,
                         slavePosition, slaveOrientation,
@@ -623,7 +615,7 @@ namespace fundem
                 {
                     if (levelSetHitCache != nullptr && nodeContactCount == 0)
                     {
-                        gpuSearch::saveLevelSetHit(
+                        saveLevelSetHit(
                             contactNormal, levelSetHitCache, searchNodeCount,
                             searchNodeIndex, overlap, particleNeighborRow);
                     }
@@ -690,7 +682,7 @@ namespace fundem
 
         /// Produces current contacts from dense body-pair ranges or compact surface-node ranges.
         void launchDetectLevelSetParticleSurfaceNodeContacts(
-            gpuSearch::DEMStepGraph& graph,
+            CudaSolverGraph& cudaSolverGraph,
             LevelSetInteractionStorage& interactions,
             const LevelSetParticleStorage::ConstDeviceView& levelSetParticles,
             const GeometryStorage::DeviceView& geometries,
@@ -723,8 +715,8 @@ namespace fundem
                     surfaceNodeNeighbors.particleNeighborRowIndices().device().data_;
             }
             const auto nodeContactRangeView = nodeContactRanges.device();
-            auto* levelSetHitCache = gpuSearch::levelSetContactHitCache(
-                graph, searchNodeCount, contactHistories.size_, 1);
+            auto* levelSetHitCache = levelSetContactHitCache(
+                cudaSolverGraph, searchNodeCount, contactHistories.size_, 1);
             const int* activeNodeCount = useSurfaceNodeNeighbors
                 ? surfaceNodeNeighbors.activeNodeCount().device().data_ : nullptr;
             auto& blockRanges = interactions.activeNodeContactBlockRanges();
@@ -738,7 +730,7 @@ namespace fundem
             const auto launchContactPass = [&](const LevelSetContactStorage::DeviceView& contacts)
             {
                 detectLevelSetNodeContactsKernel<<<
-                    gpuSearch::computeBlockCount(searchNodeCount), gpuSearch::k_threadsPerBlock, 0, stream>>>(
+                    computeContactSearchBlockCount(searchNodeCount), k_contactSearchThreadsPerBlock, 0, stream>>>(
                     nodeContactRangeView, contacts, particleNeighbors, neighborRanges,
                     globalSurfaceNodes, levelSetParticles, geometries,
                     contactHistoryRanges, contactHistories,
@@ -755,16 +747,16 @@ namespace fundem
             const auto contactCapacity = interactions.contacts().deviceRowCount();
             if (useSurfaceNodeNeighbors)
             {
-                graph.launchScan(blockRanges, gpuSearch::SearchTable::NodeContacts, contactCapacity, stream);
+                cudaSolverGraph.launchScan(blockRanges, SearchTable::NodeContacts, contactCapacity, stream);
                 const auto blockCount = static_cast<unsigned>(blockRanges.deviceRowCount());
                 expandNodeContactRangesKernel<<<blockCount, k_nodesPerContactScanBlock, 0, stream>>>(
                     nodeContactRangeView, blockRanges.device<NeighborRange::EndOffsetField>().data_,
-                    graph.request(gpuSearch::SearchTable::NodeContacts));
+                    cudaSolverGraph.request(SearchTable::NodeContacts));
                 throwOnCudaError(cudaGetLastError());
             }
             else
             {
-                graph.launchScan(nodeContactRanges, gpuSearch::SearchTable::NodeContacts, contactCapacity, stream);
+                cudaSolverGraph.launchScan(nodeContactRanges, SearchTable::NodeContacts, contactCapacity, stream);
             }
             if (contactCapacity > 0)
             {
@@ -774,7 +766,7 @@ namespace fundem
 
         /// Records particle and node candidates followed by exact contacts in the same graph.
         void launchLevelSetLevelSetContactPasses(
-            gpuSearch::DEMStepGraph& graph,
+            CudaSolverGraph& cudaSolverGraph,
             LevelSetInteractionStorage& interactions,
             const LevelSetParticleStorage& levelSetParticles,
             const GeometryStorage& geometries,
@@ -787,14 +779,14 @@ namespace fundem
             cudaStream_t stream)
         {
             const auto levelSetParticleView = levelSetParticles.readOnlyDevice();
-            const auto geometryView = geometries.device();
+            const auto geometryView = geometries.contactSearchDevice();
             const bool useSurfaceNodeNeighbors = particleVerletSkin > 0 && surfaceNodeVerletSkin > 0;
             if (!interactions.hasValidParticleNeighborCache())
             {
                 const auto rebuildParticles = [&](cudaStream_t rebuildStream)
                 {
                     launchBuildLevelSetParticleNeighbors(
-                        graph, interactions, levelSetParticleView, geometryView,
+                        cudaSolverGraph, interactions, levelSetParticleView, geometryView,
                         levelSetParticleSpatialGrid.readOnlyDevice(), domainLength, periodicAxes,
                         particleVerletSkin, rebuildStream);
                     if (particleVerletSkin > 0)
@@ -803,7 +795,7 @@ namespace fundem
                             interactions.particleNeighborReferencePoses(), levelSetParticles, rebuildStream);
                     }
                 };
-                graph.recordRebuild(rebuildParticles, gpuSearch::Rebuild::LevelSetPairs, stream);
+                cudaSolverGraph.recordRebuild(rebuildParticles, Rebuild::LevelSetPairs, stream);
             }
             if (particleVerletSkin > 0)
             {
@@ -812,8 +804,8 @@ namespace fundem
                 const auto endOffsets = interactions.particleNeighborRanges().device<NeighborRange::EndOffsetField>();
                 if (neighbors.size_ > 0 && endOffsets.size_ > 0)
                 {
-                    const auto blocks = gpuSearch::computeBlockCount(static_cast<int>(neighbors.size_));
-                    clearLevelSetParticleNeighborAreasKernel<<<blocks, gpuSearch::k_threadsPerBlock, 0, stream>>>(
+                    const auto blocks = computeContactSearchBlockCount(static_cast<int>(neighbors.size_));
+                    clearLevelSetParticleNeighborAreasKernel<<<blocks, k_contactSearchThreadsPerBlock, 0, stream>>>(
                         neighbors, endOffsets.data_ + endOffsets.size_ - 1);
                     throwOnCudaError(cudaGetLastError());
                 }
@@ -823,7 +815,7 @@ namespace fundem
                 const auto rebuildNodes = [&](cudaStream_t rebuildStream)
                 {
                     launchBuildLevelSetParticleSurfaceNodeNeighbors(
-                        graph, interactions, levelSetParticleView, geometryView,
+                        cudaSolverGraph, interactions, levelSetParticleView, geometryView,
                         levelSetParticleSpatialGrid.minimumBoundary(), domainLength, periodicAxes,
                         surfaceNodeVerletSkin, rebuildStream);
                     snapshotLevelSetParticleNeighborReferences(
@@ -836,15 +828,15 @@ namespace fundem
                         throwOnCudaError(cudaMemsetAsync(counts.data_, 0, counts.size_ * sizeof(int), rebuildStream));
                     }
                 };
-                graph.recordRebuild(rebuildNodes, gpuSearch::Rebuild::SurfaceNodes, stream);
+                cudaSolverGraph.recordRebuild(rebuildNodes, Rebuild::SurfaceNodes, stream);
             }
             launchDetectLevelSetParticleSurfaceNodeContacts(
-                graph, interactions, levelSetParticleView, geometryView, levelSetParticleSpatialGrid.minimumBoundary(),
+                cudaSolverGraph, interactions, levelSetParticleView, geometryView, levelSetParticleSpatialGrid.minimumBoundary(),
                 domainLength, periodicAxes, useSurfaceNodeNeighbors, assembleForcesImmediately, stream);
         }
     } // namespace
 
-    std::size_t gpuSearch::surfaceNodeSelectionWorkspaceBytes(std::size_t globalNodeCount, cudaStream_t stream)
+    std::size_t surfaceNodeSelectionWorkspaceBytes(std::size_t globalNodeCount, cudaStream_t stream)
     {
         std::size_t workspaceBytes{};
         int* unused = nullptr;
@@ -855,7 +847,7 @@ namespace fundem
     }
 
     void launchSearchLevelSetLevelSetContacts(
-        gpuSearch::DEMStepGraph& graph,
+        CudaSolverGraph& cudaSolverGraph,
         LevelSetInteractionStorage& interactions,
         const LevelSetParticleStorage& levelSetParticles,
         const GeometryStorage& geometries,
@@ -867,7 +859,7 @@ namespace fundem
         cudaStream_t stream)
     {
         launchLevelSetLevelSetContactPasses(
-            graph, interactions, levelSetParticles, geometries, levelSetParticleSpatialGrid, domainLength, periodicAxes,
+            cudaSolverGraph, interactions, levelSetParticles, geometries, levelSetParticleSpatialGrid, domainLength, periodicAxes,
             particleVerletSkin, surfaceNodeVerletSkin, true, stream);
     }
 
@@ -907,7 +899,6 @@ namespace fundem
         Real surfaceNodeVerletSkin,
         cudaStream_t stream)
     {
-        using gpuSearch::SearchTable;
         const std::size_t particleCount = levelSetParticles.size();
         if (particleCount == 0)
         {
@@ -949,16 +940,16 @@ namespace fundem
                     nodeNeighbors.contactScanBlockCount(nodeCount), stream);
             }
 
-            gpuSearch::DEMStepGraph graph(false);
+            CudaSolverGraph cudaSolverGraph(false);
             const auto recordSearch = [&](cudaStream_t searchStream)
             {
                 launchLevelSetLevelSetContactPasses(
-                    graph, interactions, levelSetParticles, geometries, levelSetParticleSpatialGrid,
+                    cudaSolverGraph, interactions, levelSetParticles, geometries, levelSetParticleSpatialGrid,
                     domainLength, periodicAxes, particleVerletSkin, surfaceNodeVerletSkin, false, searchStream);
             };
-            gpuSearch::reserveLevelSetSearchScratch(graph, interactions, useSurfaceNodeNeighbors, stream);
-            graph.launchSearch(recordSearch, stream);
-            if (graph.finishSearch(stream))
+            reserveLevelSetSearchScratch(cudaSolverGraph, interactions, useSurfaceNodeNeighbors, stream);
+            cudaSolverGraph.launchSearch(recordSearch, stream);
+            if (cudaSolverGraph.finishSearch(stream))
             {
                 if (particleVerletSkin > 0 && !interactions.hasValidParticleNeighborCache())
                 {
@@ -968,18 +959,18 @@ namespace fundem
                 {
                     interactions.markSurfaceNodeNeighborCacheValid();
                 }
-                return graph.contactCount();
+                return cudaSolverGraph.contactCount();
             }
 
             interactions.particleNeighbors().ensureRowsDevice(
-                graph.requiredRows(SearchTable::LevelSetNeighbors), stream);
+                cudaSolverGraph.requiredRows(SearchTable::LevelSetNeighbors), stream);
             if (useSurfaceNodeNeighbors)
             {
-                activeNodes.ensureRowsDevice(graph.requiredRows(SearchTable::ActiveNodes), stream);
+                activeNodes.ensureRowsDevice(cudaSolverGraph.requiredRows(SearchTable::ActiveNodes), stream);
                 nodeNeighbors.particleNeighborRowIndices().ensureRowsDevice(
-                    graph.requiredRows(SearchTable::NodeNeighbors), stream);
+                    cudaSolverGraph.requiredRows(SearchTable::NodeNeighbors), stream);
             }
-            interactions.contacts().ensureRowsDevice(graph.requiredRows(SearchTable::NodeContacts), stream);
+            interactions.contacts().ensureRowsDevice(cudaSolverGraph.requiredRows(SearchTable::NodeContacts), stream);
         }
     }
 } // namespace fundem

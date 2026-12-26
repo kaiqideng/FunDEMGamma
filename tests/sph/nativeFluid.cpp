@@ -3,12 +3,16 @@
 
 #include "math/Constants.h"
 #include "sph/SPHBackend.h"
+#include "sph/output/SPHFastStart.h"
+#include "sph/output/SPHOutput.h"
 
 #include <algorithm>
 #include <cmath>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <string>
 
 namespace
 {
@@ -140,6 +144,10 @@ namespace
                 wall.linearVelocity_.y = inside ? -0.5 : 0.5;
             } while (backend.result().positionCommitTime_ < backend.acceptedTime());
             require(steps > 1, "The fixture needs an acoustic step inside the advection window.");
+            backend.captureFastStart(checkpoint);
+            require(checkpoint.movingWall_.fluidToWall_.neighbors_.empty() &&
+                        checkpoint.movingWall_.wallToFluid_.neighbors_.empty(),
+                    "A closed advection window retained obsolete wall neighbors.");
         }
 
         WallMotion rotor;
@@ -172,6 +180,45 @@ namespace
                 "A rapid wall acceleration did not close the restored window at the next step.");
     }
 
+    /// A jet activated at time zero needs both fluid and fixed-wall neighbors on its first step.
+    void checkInitialJetRelations()
+    {
+        const FluidJet jet{{}, {1, 0, 0}, 0.5 * k_spacing, 1, 0, 5 * k_spacing};
+        const WallSample sample{0, {-0.5 * k_spacing, -k_spacing, 0}, {0, 1, 0},
+                                k_spacing * k_spacing * k_spacing, false};
+        const WallMotion wall{};
+        SPHBackend backend;
+        backend.initialize(k_config, {}, {sample}, {wall}, {}, 0, 1, {jet});
+        SPHBackendFastStartData saved;
+        backend.captureFastStart(saved);
+        require(!saved.fluid_.empty() && saved.published_.fluid_.front().isJetInlet_ &&
+                    saved.innerRelation_.neighbors_.empty(),
+                "The initial jet snapshot must contain the active rows before their first neighbor search.");
+        backend.prepareAcousticStep({wall});
+        backend.captureFastStart(saved);
+        require(!saved.innerRelation_.neighbors_.empty() &&
+                    !saved.fixedWall_.fluidToWall_.neighbors_.empty() &&
+                    !saved.fixedWall_.wallToFluid_.neighbors_.empty(),
+                "The first jet window must have both directions of the fixed-wall interaction.");
+    }
+
+    /// Header-only initialization, nonconsecutive DEM rows and a duplicate append share one CSV.
+    void checkWallLoadBindings()
+    {
+        const std::vector<SPHFastStartBinding> bindings{{7, 1, false}, {2, 0, true}};
+        const std::vector<WallLoad> loads(bindings.size());
+        constexpr const char* k_path = "diagnostics/wall_loads.csv";
+        writeSPHWallLoads(k_path, {}, bindings, 0, 0);
+        writeSPHWallLoads(k_path, loads, bindings, 1, 0.5);
+        writeSPHWallLoads(k_path, loads, bindings, 1, 0.5);
+        std::ifstream stream(k_path);
+        std::string row;
+        require(std::getline(stream, row) && row.rfind("step,", 0) == 0 &&
+                    std::getline(stream, row) && row.rfind("1,0.5,7,", 0) == 0 &&
+                    std::getline(stream, row) && row.rfind("1,0.5,2,", 0) == 0 && !std::getline(stream, row),
+                "Wall-load output must preserve binding order and ignore repeated positive steps.");
+    }
+
     /// A pending window and its checkpoint must expose the same endpoint as an immediate read.
     void checkDeferredFluidRead(std::vector<FluidParticleInput> particles)
     {
@@ -192,9 +239,18 @@ namespace
         const auto& accepted = immediate.result();
         require(accepted.positionCommitTime_ == accepted.acceptedTime_,
                 "The next preparation must begin a new advection window.");
+        SPHBackendFastStartData closed;
+        immediate.captureFastStart(closed);
+        require(closed.innerRelation_.neighbors_.empty() &&
+                    closed.innerRelation_.offsets_ == std::vector<std::size_t>(particles.size() + 1, 0),
+                "A closed fluid window must save an empty relation with one offset per row and a sentinel.");
+        SPHBackend rebuilt;
+        rebuilt.restoreFastStart(closed, 1);
         const Real nextDt = deferred.prepareAcousticStep({});
+        require(rebuilt.prepareAcousticStep({}) == nextDt, "Rebuilding the saved relations changed the acoustic step.");
         SPHBackendFastStartData pending;
         deferred.captureFastStart(pending);
+        require(!pending.innerRelation_.neighbors_.empty(), "A prepared step dropped its active fluid neighbors.");
         SPHBackend restored;
         restored.restoreFastStart(pending, 1);
         const auto& resumed = restored.result();
@@ -216,8 +272,19 @@ namespace
         }
 
         restored.advancePreparedStep(accepted.acceptedTime_ + nextDt);
+        rebuilt.advancePreparedStep(accepted.acceptedTime_ + nextDt);
+        const auto& rebuiltRows = rebuilt.result().fluid_;
         SPHBackendFastStartData advanced;
         restored.captureFastStart(advanced);
+        const auto& restoredRows = advanced.published_.fluid_;
+        for (std::size_t id = 0; id < particles.size(); ++id)
+        {
+            const auto& actual = rebuiltRows.at(id);
+            const auto& expected = restoredRows.at(id);
+            require(actual.position_ == expected.position_ && actual.velocity_ == expected.velocity_ &&
+                        actual.density_ == expected.density_ && actual.pressure_ == expected.pressure_,
+                    "Rebuilding closed-window relations changed the accepted fluid state.");
+        }
         require(advanced.published_.acceptedTime_ == accepted.acceptedTime_ + nextDt &&
                     advanced.published_.fluid_.front().position_ != accepted.fluid_.front().position_,
                 "A checkpoint without an intervening result read retained the previous observations.");
@@ -417,6 +484,17 @@ namespace
             rejected = true;
         }
         require(rejected, "A disabled checkpoint retained a nonzero capillary force.");
+        SPHBackend fresh;
+        rejected = false;
+        try
+        {
+            fresh.restoreFastStart(saved, 1);
+        }
+        catch (const std::invalid_argument&)
+        {
+            rejected = true;
+        }
+        require(rejected && !fresh.isInitialized(), "Standalone native restore must still validate its input.");
     }
 
     void checkThreadCounts(const SPHCouplingResult& singleThread, const SPHCouplingResult& fourThreads)
@@ -448,6 +526,8 @@ int main()
         const auto fourThreads = checkNativeFluid(particles, 4);
         checkThreadCounts(singleThread, fourThreads);
         checkMovingWallWindow();
+        checkInitialJetRelations();
+        checkWallLoadBindings();
         checkDeferredFluidRead(particles);
         checkParticleSorting(particles);
         checkInvalidFluidProperties(particles);

@@ -32,9 +32,13 @@ namespace fundem
         };
 
         // CUDA stream operations
-        /// Uploads the geometry and candidate tables on the supplied stream and waits for the transfers to complete.
+        /// Uploads complete geometry including surface connectivity.
         /// @param stream Stream on the GPU that owns the device tables.
         void upload(cudaStream_t stream);
+
+        /// Uploads only the geometry, samples, cell flags and nodes required by contact search.
+        /// @param stream Stream on the GPU that owns the device tables.
+        void uploadForContactSearch(cudaStream_t stream);
 #endif
 
         // Host geometry
@@ -83,8 +87,10 @@ namespace fundem
         std::size_t surfaceTriangleCount(std::size_t geometryIndex) const;
 
 #if FUNDEMGAMMA_HAS_CUDA
-        /// Returns read-only geometry and cell flags after a successful upload.
+        /// Borrows all uploaded tables. Connectivity is empty until uploaded with upload().
         DeviceView device() const;
+        /// Borrows the tables used for contact search, leaving triangle connectivity empty.
+        DeviceView contactSearchDevice() const;
 #endif
 
     private:

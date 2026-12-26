@@ -5,7 +5,7 @@
 #include "sph/wall/SPHWallNormals.h"
 #include "sph/wall/sphWallSampling.h"
 
-#if defined(FUNDEMGAMMA_SPH_HAS_HDF5)
+#if defined(FUNDEMGAMMA_HAS_HDF5)
 #include "sph/output/SPHAnimationScene.h"
 #include "data/FastStart.h"
 #endif
@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <limits>
 #include <stdexcept>
+#include <unordered_map>
 #include <utility>
 
 #ifdef _OPENMP
@@ -86,7 +87,7 @@ namespace fundem
             throw;
         }
         runActive_ = false;
-#if defined(FUNDEMGAMMA_SPH_HAS_HDF5)
+#if defined(FUNDEMGAMMA_HAS_HDF5)
         if (backend_.isInitialized())
         {
             writeSPHAnimationScene(std::filesystem::path(outputDirectory()) / "animation");
@@ -187,7 +188,7 @@ namespace fundem
 
     void SPHDEMSolver::readFastStartExtension(const FastStartFile& file, const FastStartData& DEMData)
     {
-#if defined(FUNDEMGAMMA_SPH_HAS_HDF5)
+#if defined(FUNDEMGAMMA_HAS_HDF5)
         requireConfigurableCoupling();
         if (fluidConfig_ || !fluidInputs_.empty() || !jets_.empty() || !wallBindings_.empty())
         {
@@ -267,7 +268,7 @@ namespace fundem
 
     void SPHDEMSolver::writeFastStartExtension(const FastStartFile& file) const
     {
-#if defined(FUNDEMGAMMA_SPH_HAS_HDF5)
+#if defined(FUNDEMGAMMA_HAS_HDF5)
         requireHealthyCoupling();
         SPHFastStartData data;
         backend_.captureFastStart(data.backend_);
@@ -304,7 +305,7 @@ namespace fundem
 #endif
         {
             const int threadCount = cpuThreadCount_ == 0 ? data.cpuThreadCount_ : cpuThreadCount_;
-            backend_.restoreFastStart(data.backend_, threadCount);
+            backend_.restoreValidatedFastStartCpu(data.backend_, threadCount);
             cpuThreadCount_ = threadCount;
         }
         wallBindings_.swap(data.wallBindings_);
@@ -348,7 +349,7 @@ namespace fundem
     {
         try
         {
-#if defined(FUNDEMGAMMA_SPH_HAS_HDF5)
+#if defined(FUNDEMGAMMA_HAS_HDF5)
             // The native setter guarantees a nonzero animation interval.
             if (stepIndex() % animationOutputIntervalSteps() == 0)
             {
@@ -364,15 +365,9 @@ namespace fundem
                 {
                     return;
                 }
-                std::vector<std::size_t> levelSetRows;
-                levelSetRows.reserve(loads.size());
-                for (std::size_t owner = 0; owner < loads.size(); ++owner)
-                {
-                    levelSetRows.push_back(wallBindings_[owner].levelSetRow_);
-                }
                 writeSPHWallLoads(
                     std::filesystem::path(outputDirectory()) / "diagnostics" / "wall_loads.csv",
-                    loads, levelSetRows, stepIndex(), time());
+                    loads, wallBindings_, stepIndex(), time());
             }
         }
         catch (...)
@@ -416,6 +411,8 @@ namespace fundem
 
     void SPHDEMSolver::initializeCoupling()
     {
+        // Shape queries depend only on the shared SDF. Enclosure membership and poses belong to each wall.
+        std::unordered_map<int, std::size_t> firstOwnerByGeometry;
         std::vector<std::optional<SPHWallNormalShape>> normalShapes;
         std::vector<bool> movingWalls;
         normalShapes.reserve(wallBindings_.size());
@@ -423,7 +420,10 @@ namespace fundem
         for (const auto& binding : wallBindings_)
         {
             movingWalls.push_back(binding.moving_);
-            normalShapes.push_back(findSPHWallBox(geometries(), static_cast<std::size_t>(binding.geometryIndex_)));
+            const auto [firstOwner, inserted] =
+                firstOwnerByGeometry.try_emplace(binding.geometryIndex_, normalShapes.size());
+            normalShapes.push_back(inserted ? findSPHWallBox(geometries(), binding.geometryIndex_)
+                                            : normalShapes[firstOwner->second]);
         }
         connectSPHWallBoxes(normalShapes, currentWallMotions_, movingWalls);
 
@@ -431,13 +431,20 @@ namespace fundem
         const auto fluidProperties = fluidInputs_.empty() ? fluidConfig_->defaultProperties_ :
             fluidInputs_.front().properties_.value_or(fluidConfig_->defaultProperties_);
         const Vec3 sphinxsysLatticeOrigin = fluidConfig_->domainMinimum_ - Vec3{4 * fluidProperties.spacing_};
+        std::unordered_map<int, std::pair<Vec3, Vec3>> boundsByGeometry;
         std::vector<WallSample> samples;
         for (std::size_t owner = 0; owner < wallBindings_.size(); ++owner)
         {
             const auto& binding = wallBindings_[owner];
+            const auto [bounds, inserted] = boundsByGeometry.try_emplace(binding.geometryIndex_);
+            auto& [localMinimum, localMaximum] = bounds->second;
+            if (inserted)
+            {
+                findWallInteriorBounds(localMinimum, localMaximum, geometries(), binding.geometryIndex_);
+            }
             sampleLevelSetWall(
                 samples, geometries(), currentWallMotions_[owner], wallLatticeOrigin_,
-                binding.geometryIndex_, *wallSpacing_, owner, movingWalls[owner],
+                localMinimum, localMaximum, binding.geometryIndex_, *wallSpacing_, owner, movingWalls[owner],
                 normalShapes[owner] ? &*normalShapes[owner] : nullptr, &sphinxsysLatticeOrigin);
         }
 #if FUNDEMGAMMA_SPH_HAS_GPU
@@ -486,7 +493,6 @@ namespace fundem
         const Real DEMTime = time();
         const Real startTime = backend_.acceptedTime();
         Real substepStart = startTime;
-        Real acousticLimit = std::exchange(acousticLimit_, Real{0});
         const bool gpu = executionMode() == DEMExecutionMode::Gpu;
         std::vector<WallMotion> sampledMotions;
         std::vector<WallLoad> averageLoads;
@@ -507,8 +513,10 @@ namespace fundem
                     }
                 }
             }
+            // Only the first substep can reuse the exchange estimate. Subsequent limits are
+            // evaluated in prepareStep after updating any new-window forces.
             const Real substepEnd = backend_.advanceCouplingStep(
-                sampledMotions, DEMTime, acousticLimit, timeStep(), startTime);
+                sampledMotions, DEMTime, std::exchange(acousticLimit_, Real{0}), timeStep(), startTime);
             if (substepStart == startTime && substepEnd == DEMTime)
             {
                 return;
@@ -539,9 +547,6 @@ namespace fundem
                 }
             }
             substepStart = substepEnd;
-            // Recompute the next GPU limit in prepareStep, after any new-window forces.
-            // That pass also clips the acoustic step to the capillary and injection deadlines.
-            acousticLimit = !gpu && substepStart < DEMTime ? backend_.acousticTimeStep() : 0;
         }
         if (!gpu)
         {

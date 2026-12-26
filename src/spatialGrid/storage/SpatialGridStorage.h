@@ -105,22 +105,22 @@ namespace fundem
 #endif
 
     private:
-        friend void launchUpdateParticleGridCellMapping(SpatialGridStorage&, const SphereStorage&);
-        friend void launchUpdateParticleGridCellMapping(SpatialGridStorage&, const LevelSetParticleStorage&);
-        friend void launchUpdateParticleGridCellMapping(
+        friend void launchUpdateParticleSpatialGridCellMapping(
             SpatialGridStorage&, const SphereStorage&, const Vec3&, const FixedArray<bool, 3>&);
-        friend void launchUpdateParticleGridCellMapping(
+        friend void launchUpdateParticleSpatialGridCellMapping(
+            SpatialGridStorage&, const LevelSetParticleStorage&, const Vec3&, const FixedArray<bool, 3>&);
+        friend void launchUpdateLevelSetParticleSpatialGridCellMappingHost(
             SpatialGridStorage&, const LevelSetParticleStorage&, const Vec3&, const FixedArray<bool, 3>&);
 #if FUNDEMGAMMA_HAS_CUDA
-        friend void launchUpdateParticleGridCellMapping(
+        friend void launchUpdateParticleSpatialGridCellMapping(
             SpatialGridStorage&, const Vec3&, const FixedArray<bool, 3>&, const Vec3*, cudaStream_t);
 
         /// Sorts one nonempty spatial grid level and selects its occupied cells on stream.
-        /// An empty workspace queries the required bytes without executing either operation.
+        /// An empty mapping workspace queries the required bytes without executing either operation.
         /// @return Maximum scratch bytes needed by the two sequential CUB operations.
         std::size_t launchSortAndSelectSpatialCells(
             int spatialGridLevelIndex,
-            HostDeviceStorage<std::byte>::DeviceView workspace,
+            HostDeviceStorage<std::byte>::DeviceView spatialGridCellMappingWorkspace,
             cudaStream_t stream);
 #endif
 
@@ -140,12 +140,12 @@ namespace fundem
         int gridLevelCount_{1};                          ///< One empty grid level before configuration.
         GridCellStorage cells_;                          ///< Packed cell rows across all grid levels.
         SortedGridParticleStorage sortedParticles_;      ///< Particle rows grouped by grid level for hash sorting.
-        /// Flat array of original particle indices, ascending within each spatial grid level.
-        HostDeviceStorage<int> particleIndicesInSpatialGridLevelOrder_{0, -1};
 #if FUNDEMGAMMA_HAS_CUDA
+        /// Original particle indices for GPU sorting, ascending within each spatial grid level.
+        HostDeviceStorage<int> particleIndicesInSpatialGridLevelOrder_{0, -1};
         HostDeviceStorage<int> occupiedSpatialCellCounts_; ///< Number of distinct hashes in each device grid level.
         HostDeviceStorage<std::int64_t> unsortedSpatialCellHashes_; ///< Hash buffer shared by all levels on one stream.
-        HostDeviceStorage<std::byte> spatialGridMappingWorkspace_; ///< Reusable CUB sort and selection scratch space.
+        HostDeviceStorage<std::byte> spatialGridCellMappingWorkspace_; ///< Reusable CUB sort and selection scratch space.
 #endif
     };
 } // namespace fundem

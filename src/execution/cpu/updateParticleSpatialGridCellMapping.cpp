@@ -1,5 +1,5 @@
-/// @file updateParticleGridCellMapping.cpp
-#include "updateParticleGridCellMapping.h"
+/// @file updateParticleSpatialGridCellMapping.cpp
+#include "updateParticleSpatialGridCellMapping.h"
 
 #include "execution/sharedCore/periodicBoundary.h"
 #include "math/Indexing.h"
@@ -17,7 +17,7 @@ namespace fundem
         /// @param[in,out] sortedParticles Per-level particle indices sorted by cell hash and original index.
         /// @param[in,out] spatialGridLevels Spatial grid levels with occupied ranges updated for the host mapping.
         template <bool t_periodic, class t_particleStorage>
-        void launchUpdateParticleGridCellMapping(
+        void launchUpdateParticleSpatialGridCellMapping(
             GridCellStorage& spatialCells,
             SortedGridParticleStorage& sortedParticles,
             SpatialGridStorage::GridLevel (&spatialGridLevels)[SpatialGridStorage::k_maximumGridLevelCount],
@@ -26,10 +26,6 @@ namespace fundem
             const Vec3& domainLength,
             const FixedArray<bool, 3>& periodicAxes)
         {
-#if FUNDEMGAMMA_HAS_CUDA
-            spatialCells.invalidateRowsDevice();
-            sortedParticles.invalidateRowsDevice();
-#endif
             const Vec3& minimumBoundary = spatialGrid.minimumBoundary();
             const int spatialGridLevelCount = spatialGrid.gridLevelCount();
             for (int spatialGridLevelIndex = 0; spatialGridLevelIndex < spatialGridLevelCount; ++spatialGridLevelIndex)
@@ -40,17 +36,17 @@ namespace fundem
                 int nextOccupiedSpatialCellRow = spatialGridLevel.cellRowBegin_;
                 if (sortedParticleRowBegin < sortedParticleRowEnd)
                 {
-                    auto* sortedParticlesInLevel = &sortedParticles.host(sortedParticleRowBegin);
-                    const int particleCountInLevel = sortedParticleRowEnd - sortedParticleRowBegin;
+                    auto* sortedParticlesInSpatialGridLevel = &sortedParticles.host(sortedParticleRowBegin);
+                    const int particleCountInSpatialGridLevel = sortedParticleRowEnd - sortedParticleRowBegin;
                     // build() assigns -1 to every unmapped row, so the first pass always sorts.
                     bool hasSpatialCellChanges = false;
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) reduction(|| : hasSpatialCellChanges) if(particleCountInLevel >= 1024)
+#pragma omp parallel for schedule(static) reduction(|| : hasSpatialCellChanges) if(particleCountInSpatialGridLevel >= 1024)
 #endif
-                    for (int particleOffsetInLevel = 0; particleOffsetInLevel < particleCountInLevel;
-                         ++particleOffsetInLevel)
+                    for (int particleOffsetInSpatialGridLevel = 0; particleOffsetInSpatialGridLevel < particleCountInSpatialGridLevel;
+                         ++particleOffsetInSpatialGridLevel)
                     {
-                        auto& sortedParticle = sortedParticlesInLevel[particleOffsetInLevel];
+                        auto& sortedParticle = sortedParticlesInSpatialGridLevel[particleOffsetInSpatialGridLevel];
                         Vec3 particlePosition = particles.host(sortedParticle.particleIndex()).position();
                         if constexpr (t_periodic)
                         {
@@ -71,7 +67,7 @@ namespace fundem
                         continue;
                     }
                     std::sort(
-                        sortedParticlesInLevel, sortedParticlesInLevel + particleCountInLevel,
+                        sortedParticlesInSpatialGridLevel, sortedParticlesInSpatialGridLevel + particleCountInSpatialGridLevel,
                         [](const SortedGridParticle& leftParticle, const SortedGridParticle& rightParticle)
                         {
                             if (leftParticle.cellHash() == rightParticle.cellHash())
@@ -81,12 +77,12 @@ namespace fundem
                             return leftParticle.cellHash() < rightParticle.cellHash();
                         });
                     for (int spatialCellParticleBeginOffset = 0;
-                         spatialCellParticleBeginOffset < particleCountInLevel;)
+                         spatialCellParticleBeginOffset < particleCountInSpatialGridLevel;)
                     {
-                        const auto spatialCellHash = sortedParticlesInLevel[spatialCellParticleBeginOffset].cellHash();
+                        const auto spatialCellHash = sortedParticlesInSpatialGridLevel[spatialCellParticleBeginOffset].cellHash();
                         int spatialCellParticleEndOffset = spatialCellParticleBeginOffset + 1;
-                        while (spatialCellParticleEndOffset < particleCountInLevel &&
-                               sortedParticlesInLevel[spatialCellParticleEndOffset].cellHash() == spatialCellHash)
+                        while (spatialCellParticleEndOffset < particleCountInSpatialGridLevel &&
+                               sortedParticlesInSpatialGridLevel[spatialCellParticleEndOffset].cellHash() == spatialCellHash)
                         {
                             ++spatialCellParticleEndOffset;
                         }
@@ -110,51 +106,62 @@ namespace fundem
         }
     } // namespace
 
-    void launchUpdateParticleGridCellMapping(SpatialGridStorage& sphereSpatialGrid, const SphereStorage& spheres)
+    void launchUpdateParticleSpatialGridCellMapping(
+        SpatialGridStorage& sphereSpatialGrid,
+        const SphereStorage& spheres)
     {
-        launchUpdateParticleGridCellMapping<false>(
-            sphereSpatialGrid.cells_, sphereSpatialGrid.sortedParticles_, sphereSpatialGrid.gridLevels_,
-            sphereSpatialGrid, spheres, {}, {});
+        launchUpdateParticleSpatialGridCellMapping(sphereSpatialGrid, spheres, {}, {});
     }
 
-    void launchUpdateParticleGridCellMapping(
+    void launchUpdateParticleSpatialGridCellMapping(
         SpatialGridStorage& levelSetParticleSpatialGrid,
         const LevelSetParticleStorage& levelSetParticles)
     {
-        launchUpdateParticleGridCellMapping<false>(
-            levelSetParticleSpatialGrid.cells_, levelSetParticleSpatialGrid.sortedParticles_,
-            levelSetParticleSpatialGrid.gridLevels_,
-            levelSetParticleSpatialGrid, levelSetParticles, {}, {});
+        launchUpdateParticleSpatialGridCellMapping(levelSetParticleSpatialGrid, levelSetParticles, {}, {});
     }
 
-    void launchUpdateParticleGridCellMapping(
+    void launchUpdateParticleSpatialGridCellMapping(
         SpatialGridStorage& sphereSpatialGrid,
         const SphereStorage& spheres,
         const Vec3& domainLength,
         const FixedArray<bool, 3>& periodicAxes)
     {
-        if (!hasPeriodicAxes(periodicAxes))
-        {
-            launchUpdateParticleGridCellMapping(sphereSpatialGrid, spheres);
-            return;
-        }
-        launchUpdateParticleGridCellMapping<true>(
+#if FUNDEMGAMMA_HAS_CUDA
+        sphereSpatialGrid.cells_.invalidateRowsDevice();
+        sphereSpatialGrid.sortedParticles_.invalidateRowsDevice();
+#endif
+        const auto launchSpatialGridCellMapping = hasPeriodicAxes(periodicAxes)
+            ? launchUpdateParticleSpatialGridCellMapping<true, SphereStorage>
+            : launchUpdateParticleSpatialGridCellMapping<false, SphereStorage>;
+        launchSpatialGridCellMapping(
             sphereSpatialGrid.cells_, sphereSpatialGrid.sortedParticles_, sphereSpatialGrid.gridLevels_,
             sphereSpatialGrid, spheres, domainLength, periodicAxes);
     }
 
-    void launchUpdateParticleGridCellMapping(
+    void launchUpdateParticleSpatialGridCellMapping(
         SpatialGridStorage& levelSetParticleSpatialGrid,
         const LevelSetParticleStorage& levelSetParticles,
         const Vec3& domainLength,
         const FixedArray<bool, 3>& periodicAxes)
     {
-        if (!hasPeriodicAxes(periodicAxes))
-        {
-            launchUpdateParticleGridCellMapping(levelSetParticleSpatialGrid, levelSetParticles);
-            return;
-        }
-        launchUpdateParticleGridCellMapping<true>(
+#if FUNDEMGAMMA_HAS_CUDA
+        levelSetParticleSpatialGrid.cells_.invalidateRowsDevice();
+        levelSetParticleSpatialGrid.sortedParticles_.invalidateRowsDevice();
+#endif
+        launchUpdateLevelSetParticleSpatialGridCellMappingHost(
+            levelSetParticleSpatialGrid, levelSetParticles, domainLength, periodicAxes);
+    }
+
+    void launchUpdateLevelSetParticleSpatialGridCellMappingHost(
+        SpatialGridStorage& levelSetParticleSpatialGrid,
+        const LevelSetParticleStorage& levelSetParticles,
+        const Vec3& domainLength,
+        const FixedArray<bool, 3>& periodicAxes)
+    {
+        const auto launchSpatialGridCellMapping = hasPeriodicAxes(periodicAxes)
+            ? launchUpdateParticleSpatialGridCellMapping<true, LevelSetParticleStorage>
+            : launchUpdateParticleSpatialGridCellMapping<false, LevelSetParticleStorage>;
+        launchSpatialGridCellMapping(
             levelSetParticleSpatialGrid.cells_, levelSetParticleSpatialGrid.sortedParticles_,
             levelSetParticleSpatialGrid.gridLevels_,
             levelSetParticleSpatialGrid, levelSetParticles, domainLength, periodicAxes);

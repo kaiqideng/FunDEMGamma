@@ -1,14 +1,14 @@
 /// @file levelSetVerletEnvelope.cpp
 #include "execution/cpu/contactSearch.h"
 #include "execution/cpu/interactionForceAssembly.h"
-#include "execution/cpu/updateParticleGridCellMapping.h"
+#include "execution/cpu/updateParticleSpatialGridCellMapping.h"
 #include "geometry/types/myLevelsetGeometry.h"
 
 #if FUNDEMGAMMA_HAS_CUDA
 #include "../CudaTestStream.h"
 #include "execution/gpu/contactSearchKernel.h"
 #include "execution/gpu/interactionForceAssemblyKernel.h"
-#include "execution/gpu/updateParticleGridCellMappingKernel.h"
+#include "execution/gpu/updateParticleSpatialGridCellMappingKernel.h"
 #endif
 
 #include <algorithm>
@@ -88,7 +88,7 @@ namespace
 #if FUNDEMGAMMA_HAS_CUDA
         const auto searchAndAssembleDevice = [&](cudaStream_t stream)
         {
-            launchUpdateParticleGridCellMapping(levelSetParticleSpatialGrid, particles, stream);
+            launchUpdateParticleSpatialGridCellMapping(levelSetParticleSpatialGrid, particles, stream);
             interactions.captureContactHistory(stream);
             const int contactCount =
                 useEnvelope
@@ -150,7 +150,7 @@ namespace
             else
 #endif
             {
-                launchUpdateParticleGridCellMapping(levelSetParticleSpatialGrid, particles);
+                launchUpdateParticleSpatialGridCellMapping(levelSetParticleSpatialGrid, particles);
                 interactions.captureContactHistory();
                 contactCount =
                     useEnvelope
@@ -249,7 +249,7 @@ namespace
             {
                 const auto stream = deviceStream->get();
                 walls.upload(stream);
-                launchUpdateParticleGridCellMapping(levelSetParticleSpatialGrid, walls, stream);
+                launchUpdateParticleSpatialGridCellMapping(levelSetParticleSpatialGrid, walls, stream);
                 contactCount = launchSearchSphereLevelSetContacts(
                     interactions, spheres, walls, geometries, levelSetParticleSpatialGrid, stream);
                 interactions.contacts().download(stream);
@@ -257,7 +257,7 @@ namespace
             else
 #endif
             {
-                launchUpdateParticleGridCellMapping(levelSetParticleSpatialGrid, walls);
+                launchUpdateParticleSpatialGridCellMapping(levelSetParticleSpatialGrid, walls);
                 contactCount = launchSearchSphereLevelSetContacts(
                     interactions, spheres, walls, geometries, levelSetParticleSpatialGrid);
             }

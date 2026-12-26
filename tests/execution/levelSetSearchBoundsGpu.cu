@@ -1,9 +1,9 @@
 /// @file levelSetSearchBoundsGpu.cu
 #include "../CudaTestStream.h"
 #include "execution/cpu/contactSearch.h"
-#include "execution/cpu/updateParticleGridCellMapping.h"
+#include "execution/cpu/updateParticleSpatialGridCellMapping.h"
 #include "execution/gpu/contactSearchKernel.h"
-#include "execution/gpu/updateParticleGridCellMappingKernel.h"
+#include "execution/gpu/updateParticleSpatialGridCellMappingKernel.h"
 #include "material/storage/ParticleMaterialStorage.h"
 #include "spatialGrid/storage/SpatialGridStorage.h"
 
@@ -144,7 +144,7 @@ namespace
         };
         SpatialGridStorage levelSetParticleSpatialGrid;
         levelSetParticleSpatialGrid.build(walls, shapes, {-2, -2, -2}, {2, 2, 2});
-        launchUpdateParticleGridCellMapping(levelSetParticleSpatialGrid, walls);
+        launchUpdateParticleSpatialGridCellMapping(levelSetParticleSpatialGrid, walls);
         SphereRelatedInteractionStorage hostBatch;
         hostBatch.build(spheres);
         checkContacts(
@@ -155,7 +155,7 @@ namespace
         spheres.upload(stream);
         shapes.upload(stream);
         levelSetParticleSpatialGrid.upload(stream);
-        launchUpdateParticleGridCellMapping(levelSetParticleSpatialGrid, walls, stream);
+        launchUpdateParticleSpatialGridCellMapping(levelSetParticleSpatialGrid, walls, stream);
         SphereRelatedInteractionStorage deviceBatch;
         deviceBatch.build(spheres);
         deviceBatch.upload(stream);
@@ -177,7 +177,7 @@ namespace
         SpatialGridStorage levelSetParticleSpatialGrid;
         levelSetParticleSpatialGrid.build(particles, shapes, {-2, -0.25, -0.25}, {3, 1, 1});
         levelSetParticleSpatialGrid.upload(stream);
-        launchUpdateParticleGridCellMapping(levelSetParticleSpatialGrid, particles, stream);
+        launchUpdateParticleSpatialGridCellMapping(levelSetParticleSpatialGrid, particles, stream);
 
         SphereStorage spheres(1);
         spheres.host(0).setRadiusAndParticleMaterialIndex(particleMaterials, 0.3125, 0);
@@ -215,7 +215,7 @@ namespace
         levelSetParticleSpatialGrid.build(particles, shapes, lower, upper);
         require(levelSetParticleSpatialGrid.gridLevelCount() == 4 && levelSetParticleSpatialGrid.particleCount(1) == 0,
                 "empty band between mobile LS sizes");
-        launchUpdateParticleGridCellMapping(levelSetParticleSpatialGrid, particles);
+        launchUpdateParticleSpatialGridCellMapping(levelSetParticleSpatialGrid, particles);
         const Real coarseRadius = shapes.geometry(cube).boundingRadius();
         const int coarseLevel = findFirstSpatialGridLevelIndex(levelSetParticleSpatialGrid, coarseRadius);
         require(coarseLevel == 2 && findFirstSpatialGridLevelIndex(levelSetParticleSpatialGrid,
@@ -260,7 +260,7 @@ namespace
 
         particles.upload(stream);
         levelSetParticleSpatialGrid.upload(stream);
-        launchUpdateParticleGridCellMapping(levelSetParticleSpatialGrid, particles, stream);
+        launchUpdateParticleSpatialGridCellMapping(levelSetParticleSpatialGrid, particles, stream);
         LevelSetInteractionStorage deviceBatch;
         deviceBatch.build(particles, shapes);
         deviceBatch.upload(stream);
@@ -289,7 +289,7 @@ namespace
         SpatialGridStorage levelSetParticleSpatialGrid;
         levelSetParticleSpatialGrid.build(particles, shapes, {-2, -0.25, -0.25}, {3, 1, 1});
         levelSetParticleSpatialGrid.upload(stream);
-        launchUpdateParticleGridCellMapping(levelSetParticleSpatialGrid, particles, stream);
+        launchUpdateParticleSpatialGridCellMapping(levelSetParticleSpatialGrid, particles, stream);
         LevelSetInteractionStorage batch;
         batch.build(particles, shapes);
         batch.upload(stream);

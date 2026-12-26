@@ -11,7 +11,7 @@
 #include <cmath>
 #include <limits>
 
-namespace fundem::gpuSearch
+namespace fundem
 {
     namespace
     {
@@ -27,7 +27,7 @@ namespace fundem::gpuSearch
             std::size_t levelSetCount,
             unsigned long long* squaredMaxima)
         {
-            using BlockReduction = cub::BlockReduce<double2, k_threadsPerBlock>;
+            using BlockReduction = cub::BlockReduce<double2, k_contactSearchThreadsPerBlock>;
             __shared__ BlockReduction::TempStorage reduction;
             const auto particleIndex = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
             double2 squaredDisplacements{};
@@ -104,7 +104,7 @@ namespace fundem::gpuSearch
         }
 
         // Each reduction combines disjoint particle groups, including the cross-block pass.
-        using LevelSetReduction = cub::BlockReduce<LevelSetDisplacementBounds, k_threadsPerBlock>;
+        using LevelSetReduction = cub::BlockReduce<LevelSetDisplacementBounds, k_contactSearchThreadsPerBlock>;
 
         constexpr Real k_missingDisplacement = -std::numeric_limits<Real>::infinity();
 
@@ -241,8 +241,8 @@ namespace fundem::gpuSearch
 
             const auto reduceDisplacements = levelSetParticles != nullptr
                 ? reduceSphereVerletDisplacementsKernel<true> : reduceSphereVerletDisplacementsKernel<false>;
-            const int blockCount = computeBlockCount(static_cast<int>(std::max(spherePositions.size_, levelSetCount)));
-            reduceDisplacements<<<blockCount, k_threadsPerBlock, 0, stream>>>(
+            const int blockCount = computeContactSearchBlockCount(static_cast<int>(std::max(spherePositions.size_, levelSetCount)));
+            reduceDisplacements<<<blockCount, k_contactSearchThreadsPerBlock, 0, stream>>>(
                 spherePositions.data_, sphereReferences.data_, levelSetPositions, levelSetReferences,
                 spherePositions.size_, levelSetCount, reinterpret_cast<unsigned long long*>(squaredMaxima));
             throwOnCudaError(cudaGetLastError());
@@ -260,15 +260,15 @@ namespace fundem::gpuSearch
         {
             const auto nodeReferences = checkSurfaceNodes
                 ? interactions.surfaceNodeNeighborReferencePoses().readOnlyDevice()
-                : ReferencePoses::ConstDeviceView{ReferencePoses::DeviceView{}};
+                : ReferencePoses::ConstDeviceView{};
             auto* blockBounds =
                 reinterpret_cast<LevelSetDisplacementBounds*>(deviceDisplacementBounds + k_displacementCount);
-            reduceLevelSetDisplacementsKernel<<<blockCount, k_threadsPerBlock, 0, stream>>>(
-                levelSetParticles.readOnlyDevice(), geometries.device(),
+            reduceLevelSetDisplacementsKernel<<<blockCount, k_contactSearchThreadsPerBlock, 0, stream>>>(
+                levelSetParticles.readOnlyDevice(), geometries.contactSearchDevice(),
                 interactions.particleNeighborReferencePoses().readOnlyDevice(),
                 nodeReferences, blockBounds);
             throwOnCudaError(cudaGetLastError());
-            finishLevelSetDisplacementsKernel<<<1, k_threadsPerBlock, 0, stream>>>(
+            finishLevelSetDisplacementsKernel<<<1, k_contactSearchThreadsPerBlock, 0, stream>>>(
                 blockBounds, blockCount, deviceDisplacementBounds + k_levelSetLevelSetOffset);
             throwOnCudaError(cudaGetLastError());
         }
@@ -290,11 +290,11 @@ namespace fundem::gpuSearch
         }
 
         /// Spheres use two atomic maxima per pair type. The level-set reduction also needs block scratch.
-        Real* prepareDisplacementBounds(DEMStepGraph& graph, int levelSetBlockCount, cudaStream_t stream)
+        Real* prepareDisplacementBounds(CudaSolverGraph& cudaSolverGraph, int levelSetBlockCount, cudaStream_t stream)
         {
             constexpr std::size_t k_resultBytes = k_displacementCount * sizeof(Real);
-            const auto workspaceBytes = displacementWorkspaceBytes(levelSetBlockCount);
-            auto* deviceBounds = static_cast<Real*>(graph.scanWorkspace(workspaceBytes));
+            auto workspaceBytes = displacementWorkspaceBytes(levelSetBlockCount);
+            auto* deviceBounds = static_cast<Real*>(cudaSolverGraph.scanWorkspace(workspaceBytes));
             throwOnCudaError(cudaMemsetAsync(deviceBounds, 0, k_resultBytes, stream));
             return deviceBounds;
         }
@@ -318,7 +318,7 @@ namespace fundem::gpuSearch
             Real levelSetParticleVerletSkin,
             Real surfaceNodeVerletSkin,
             bool* rebuildRequired,
-            bool directLevelSetQuery)
+            bool needsDirectLevelSetSpatialGridCellMapping)
         {
             const bool isFirstSearch = *firstSearch != 0;
             *firstSearch = 0;
@@ -333,9 +333,10 @@ namespace fundem::gpuSearch
                 k_levelSetLevelSetOffset + k_particlePairs, levelSetParticleVerletSkin);
 
             // A direct query always needs its spatial grid. Unrecorded phases have no executable to launch.
-            rebuildRequired[static_cast<int>(Rebuild::SphereSpatialGrid)] = sphereSphereVerletSkin == 0 || spherePairs;
-            rebuildRequired[static_cast<int>(Rebuild::LevelSetSpatialGrid)] =
-                directLevelSetQuery || mixedPairs || levelSetPairs;
+            rebuildRequired[static_cast<int>(Rebuild::SphereSpatialGridCellMapping)] =
+                sphereSphereVerletSkin == 0 || spherePairs;
+            rebuildRequired[static_cast<int>(Rebuild::LevelSetParticleSpatialGridCellMapping)] =
+                needsDirectLevelSetSpatialGridCellMapping || mixedPairs || levelSetPairs;
             rebuildRequired[static_cast<int>(Rebuild::SpherePairs)] = spherePairs;
             rebuildRequired[static_cast<int>(Rebuild::MixedPairs)] = mixedPairs;
             rebuildRequired[static_cast<int>(Rebuild::LevelSetPairs)] =
@@ -346,40 +347,40 @@ namespace fundem::gpuSearch
     } // namespace
 
     void reserveLevelSetSearchScratch(
-        DEMStepGraph& graph,
+        CudaSolverGraph& cudaSolverGraph,
         LevelSetInteractionStorage& interactions,
         bool useSurfaceNodeNeighbors,
         cudaStream_t stream)
     {
         auto& particleRanges = interactions.particleNeighborRanges();
-        graph.reserveScan(particleRanges, stream);
-        auto workspaceBytes = displacementWorkspaceBytes(computeBlockCount(static_cast<int>(particleRanges.size())));
+        cudaSolverGraph.reserveScan(particleRanges, stream);
+        auto workspaceBytes = displacementWorkspaceBytes(computeContactSearchBlockCount(static_cast<int>(particleRanges.size())));
         auto searchNodeCount = interactions.globalSurfaceNodes().deviceRowCount();
         if (useSurfaceNodeNeighbors)
         {
             auto& candidates = interactions.surfaceNodeNeighbors();
-            graph.reserveScan(candidates.nodeNeighborRanges(), stream);
-            graph.reserveScan(interactions.activeNodeContactBlockRanges(), stream);
+            cudaSolverGraph.reserveScan(candidates.nodeNeighborRanges(), stream);
+            cudaSolverGraph.reserveScan(interactions.activeNodeContactBlockRanges(), stream);
             workspaceBytes = std::max(workspaceBytes, surfaceNodeSelectionWorkspaceBytes(searchNodeCount, stream));
             searchNodeCount = candidates.activeGlobalSurfaceNodeIndices().deviceRowCount();
         }
         else
         {
-            graph.reserveScan(interactions.nodeContactRanges(), stream);
+            cudaSolverGraph.reserveScan(interactions.nodeContactRanges(), stream);
         }
-        graph.reserveScratch(workspaceBytes,
+        cudaSolverGraph.reserveScratch(workspaceBytes,
             levelSetHitBytes(searchNodeCount, interactions.contactHistories().deviceRowCount(), 1));
     }
 
     void reserveSphereSearchScratch(
-        DEMStepGraph& graph,
+        CudaSolverGraph& cudaSolverGraph,
         SphereRelatedInteractionStorage& interactions,
         std::size_t levelSetTargetCount,
         bool useVerletNeighbors,
         cudaStream_t stream)
     {
         // Candidate and contact scans both have one row per sphere.
-        graph.reserveScan(interactions.contactRanges(), stream);
+        cudaSolverGraph.reserveScan(interactions.contactRanges(), stream);
         const auto sphereCount = interactions.contactRanges().deviceRowCount();
         const auto historyCapacity = interactions.contactHistories().deviceRowCount();
         std::size_t hitBytes = 0;
@@ -392,13 +393,13 @@ namespace fundem::gpuSearch
         {
             hitBytes = contactHitBytes(sphereCount, k_maxCachedSlavesPerSphere * sizeof(int));
         }
-        graph.reserveScratch(displacementWorkspaceBytes(0), hitBytes);
+        cudaSolverGraph.reserveScratch(displacementWorkspaceBytes(0), hitBytes);
     }
 
     int launchStandaloneSphereSearch(
         SphereRelatedInteractionStorage& interactions,
         SphereRelatedVerletStorage& verletNeighbors,
-        const std::function<void(DEMStepGraph&, cudaStream_t)>& recordSearch,
+        const std::function<void(CudaSolverGraph&, cudaStream_t)>& recordSearch,
         SearchTable contactTable,
         cudaStream_t stream)
     {
@@ -410,22 +411,24 @@ namespace fundem::gpuSearch
             ? SearchTable::SphereNeighbors : SearchTable::MixedNeighbors;
         while (true)
         {
-            DEMStepGraph graph(false);
+            CudaSolverGraph cudaSolverGraph(false);
+            // Both scans have one range per sphere. Replan for each graph, including growth retries.
+            cudaSolverGraph.reserveScan(interactions.contactRanges(), stream);
             const auto recordQuery = [&](cudaStream_t searchStream)
             {
-                recordSearch(graph, searchStream);
+                recordSearch(cudaSolverGraph, searchStream);
             };
-            graph.launchSearch(recordQuery, stream);
-            if (graph.finishSearch(stream))
+            cudaSolverGraph.launchSearch(recordQuery, stream);
+            if (cudaSolverGraph.finishSearch(stream))
             {
-                return graph.contactCount();
+                return cudaSolverGraph.contactCount();
             }
-            const int neighborCount = graph.requiredRows(neighborTable);
+            const int neighborCount = cudaSolverGraph.requiredRows(neighborTable);
             if (neighborCount > 0)
             {
                 verletNeighbors.slaveParticleIndices().ensureRowsDevice(neighborCount, stream);
             }
-            interactions.contacts().ensureRowsDevice(graph.requiredRows(contactTable), stream);
+            interactions.contacts().ensureRowsDevice(cudaSolverGraph.requiredRows(contactTable), stream);
         }
     }
 
@@ -444,11 +447,11 @@ namespace fundem::gpuSearch
             return;
         }
         const int pairOffset = levelSetParticles ? k_sphereLevelSetOffset : k_sphereSphereOffset;
-        DEMStepGraph graph(true);
+        CudaSolverGraph cudaSolverGraph(true);
         Real* deviceDisplacementBounds = nullptr;
-        graph.launchSearch([&](cudaStream_t searchStream)
+        cudaSolverGraph.launchSearch([&](cudaStream_t searchStream)
         {
-            deviceDisplacementBounds = prepareDisplacementBounds(graph, 0, searchStream);
+            deviceDisplacementBounds = prepareDisplacementBounds(cudaSolverGraph, 0, searchStream);
             launchSphereDisplacementReduction(
                 verletNeighbors, spheres, levelSetParticles, deviceDisplacementBounds + pairOffset, searchStream);
         }, stream);
@@ -459,12 +462,9 @@ namespace fundem::gpuSearch
             verletNeighbors.invalidateNeighbors();
         }
     }
-} // namespace fundem::gpuSearch
 
-namespace fundem
-{
     void launchCheckContactVerletNeighbors(
-        gpuSearch::DEMStepGraph& graph,
+        CudaSolverGraph& cudaSolverGraph,
         SphereRelatedVerletStorage& sphereSphereVerletNeighbors,
         SphereRelatedVerletStorage& sphereLevelSetVerletNeighbors,
         LevelSetInteractionStorage& levelSetInteractions,
@@ -475,19 +475,18 @@ namespace fundem
         Real sphereLevelSetVerletSkin,
         Real levelSetParticleVerletSkin,
         Real surfaceNodeVerletSkin,
-        bool directLevelSetQuery)
+        bool needsDirectLevelSetSpatialGridCellMapping)
     {
-        using namespace gpuSearch;
         // The solver passes zero for ineligible pairs and for LS–LS searches assigned to the CPU.
         if (sphereSphereVerletSkin == 0 && sphereLevelSetVerletSkin == 0 && levelSetParticleVerletSkin == 0)
         {
             return;
         }
-        graph.recordVerletCheck([&](cudaStream_t checkStream)
+        cudaSolverGraph.recordVerletCheck([&](cudaStream_t checkStream)
         {
             const int blockCount = levelSetParticleVerletSkin > 0
-                ? computeBlockCount(static_cast<int>(levelSetParticles.size())) : 0;
-            auto* deviceDisplacementBounds = prepareDisplacementBounds(graph, blockCount, checkStream);
+                ? computeContactSearchBlockCount(static_cast<int>(levelSetParticles.size())) : 0;
+            auto* deviceDisplacementBounds = prepareDisplacementBounds(cudaSolverGraph, blockCount, checkStream);
             if (sphereSphereVerletSkin > 0)
             {
                 launchSphereDisplacementReduction(
@@ -508,9 +507,9 @@ namespace fundem
             }
 
             decideVerletRebuildsKernel<<<1, 1, 0, checkStream>>>(
-                graph.firstSearch(), deviceDisplacementBounds,
+                cudaSolverGraph.firstSearch(), deviceDisplacementBounds,
                 sphereSphereVerletSkin, sphereLevelSetVerletSkin, levelSetParticleVerletSkin, surfaceNodeVerletSkin,
-                graph.rebuildRequired(), directLevelSetQuery);
+                cudaSolverGraph.rebuildRequired(), needsDirectLevelSetSpatialGridCellMapping);
             throwOnCudaError(cudaGetLastError());
         });
     }
@@ -523,18 +522,17 @@ namespace fundem
         Real surfaceNodeVerletSkin,
         cudaStream_t stream)
     {
-        using namespace gpuSearch;
         if (particleVerletSkin <= 0 || levelSetParticles.size() < 2 || !interactions.hasValidParticleNeighborCache())
         {
             return;
         }
         const bool checkSurfaceNodes = surfaceNodeVerletSkin > 0 && interactions.hasValidSurfaceNodeNeighborCache();
-        const int blockCount = computeBlockCount(static_cast<int>(levelSetParticles.size()));
-        DEMStepGraph graph(true);
+        const int blockCount = computeContactSearchBlockCount(static_cast<int>(levelSetParticles.size()));
+        CudaSolverGraph cudaSolverGraph(true);
         Real* deviceDisplacementBounds = nullptr;
-        graph.launchSearch([&](cudaStream_t searchStream)
+        cudaSolverGraph.launchSearch([&](cudaStream_t searchStream)
         {
-            deviceDisplacementBounds = prepareDisplacementBounds(graph, blockCount, searchStream);
+            deviceDisplacementBounds = prepareDisplacementBounds(cudaSolverGraph, blockCount, searchStream);
             launchLevelSetDisplacementReduction(
                 interactions, levelSetParticles, geometries,
                 deviceDisplacementBounds, blockCount, checkSurfaceNodes, searchStream);

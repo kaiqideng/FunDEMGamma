@@ -1,7 +1,7 @@
 /// @file FastStart.cpp
 #include "data/FastStart.h"
 
-#include "data/AnimationOutput.h"
+#include "data/Hdf5IO.h"
 #include "geometry/types/LevelSetVerletEnvelope.h"
 #include "math/Indexing.h"
 
@@ -220,20 +220,6 @@ namespace fundem
                 column("geometry_index", LevelSetParticle::GeometryIndexField::k_member)));
         }
 
-        void checkRead(herr_t status, const char* name)
-        {
-            if (status < 0)
-            {
-                throw std::runtime_error(std::string("Cannot read fast-start value: ") + name);
-            }
-        }
-
-        template <class t_scalar>
-        hid_t nativeType()
-        {
-            return std::is_same_v<t_scalar, double> ? H5T_NATIVE_DOUBLE : H5T_NATIVE_INT64;
-        }
-
         template <class t_scalar>
         t_scalar readScalar(hid_t group, const char* name)
         {
@@ -380,18 +366,8 @@ namespace fundem
             return sidecar;
         }
 
-        template <class t_value>
-        constexpr bool k_isIndexTriple = std::is_same_v<t_value, FixedArray<int, 3>>;
-
-        template <class t_value>
-        constexpr std::size_t k_components =
-            std::is_same_v<t_value, Vec3> || k_isIndexTriple<t_value> ? 3 :
-            std::is_same_v<t_value, Quaternion> ? 4 : std::is_same_v<t_value, Mat3> ? 9 : 1;
-
-        template <class t_value>
-        using ColumnScalar = std::conditional_t<
-            std::is_integral_v<t_value> || std::is_enum_v<t_value> || k_isIndexTriple<t_value>, std::int64_t, double>;
-
+        /// Restores one member from its packed scalar representation.
+        /// @tparam t_value Member type requested by the checkpoint layout.
         template <class t_value>
         t_value unpack(const ColumnScalar<t_value>* values)
         {
@@ -436,7 +412,7 @@ namespace fundem
         std::vector<ColumnScalar<t_value>> readPackedColumn(hid_t group, const char* name, std::size_t count)
         {
             using Scalar = ColumnScalar<t_value>;
-            constexpr std::size_t k_width = k_components<t_value>;
+            constexpr std::size_t k_width = k_columnComponents<t_value>;
             const Dataset dataset{H5Dopen2(group, name, H5P_DEFAULT)};
             const DataSpace space{H5Dget_space(dataset.id())};
             std::array<hsize_t, 2> shape{};
@@ -474,25 +450,19 @@ namespace fundem
         void readColumn(t_assign assign, hid_t group, const char* name, std::size_t count)
         {
             const auto values = readPackedColumn<t_value>(group, name, count);
-            constexpr std::size_t k_width = k_components<t_value>;
+            constexpr std::size_t k_width = k_columnComponents<t_value>;
             for (std::size_t row = 0; row < count; ++row)
             {
                 assign(row, unpack<t_value>(values.data() + row * k_width));
             }
         }
 
+        /// Encodes a single simulation setting or geometry property as one row.
+        /// @tparam t_value Logical type of the property.
         template <class t_value>
         void writeValueColumn(hid_t group, const char* name, const t_value& value)
         {
-            if constexpr (k_isIndexTriple<t_value>)
-            {
-                const std::int64_t indices[]{value[0], value[1], value[2]};
-                writeArray(group, name, indices, 1, 3);
-            }
-            else
-            {
-                writeColumn(group, name, 1, [&](std::size_t) -> const auto& { return value; });
-            }
+            writeColumn(group, name, 1, [&](std::size_t) -> const auto& { return value; });
         }
 
         template <class t_value>
@@ -503,6 +473,8 @@ namespace fundem
             return value;
         }
 
+        /// Writes the fields of a host table or an active subrange in checkpoint order.
+        /// @tparam t_read Callable returning a stored row by reference for a given index.
         template <class t_read>
         void writeRows(const t_read& row, hid_t parent, const char* name, std::size_t count)
         {
@@ -511,24 +483,10 @@ namespace fundem
             writeCount(group.id(), "row_count", count);
             const auto writeField = [&](const auto& field)
             {
-                using Value = std::remove_cv_t<std::remove_reference_t<decltype(row(0).*field.second)>>;
-                if constexpr (k_isIndexTriple<Value> || std::is_same_v<Value, SurfaceTriangle::NodeIndices>)
+                writeColumn(group.id(), field.first, count, [&](std::size_t index) -> const auto&
                 {
-                    std::vector<std::int64_t> indices;
-                    for (std::size_t index = 0; index < count; ++index)
-                    {
-                        const auto& value = row(index).*field.second;
-                        indices.insert(indices.end(), {value[0], value[1], value[2]});
-                    }
-                    writeArray(group.id(), field.first, indices.data(), count, 3);
-                }
-                else
-                {
-                    writeColumn(group.id(), field.first, count, [&](std::size_t index) -> const auto&
-                    {
-                        return row(index).*field.second;
-                    });
-                }
+                    return row(index).*field.second;
+                });
             };
             std::apply([&](const auto&... field) { (writeField(field), ...); },
                        fields(static_cast<const Row*>(nullptr)));
@@ -768,16 +726,28 @@ namespace fundem
             }
         }
 
-        void validateBonds(const std::vector<Bond>& bonds, Bond::PairType type,
-                           std::size_t masters, std::size_t slaves, std::size_t materials)
+        /// Checks saved endpoints and the section area against the restored bond material before installation.
+        void validateBonds(
+            const std::vector<Bond>& bonds,
+            const std::vector<BondMaterial>& materials,
+            Bond::PairType pairType,
+            std::size_t masterCount,
+            std::size_t slaveCount)
         {
-            validateRows(bonds, "bonds");
             for (const auto& bond : bonds)
             {
-                if (bond.pairType() != type || !validIndex(bond.masterParticleIndex(), masters) ||
-                    !validIndex(bond.slaveParticleIndex(), slaves) || !validIndex(bond.bondMaterialIndex(), materials))
+                const int master = bond.masterParticleIndex();
+                const int slave = bond.slaveParticleIndex();
+                if (bond.pairType() != pairType || !validIndex(master, masterCount) || !validIndex(slave, slaveCount) ||
+                    (pairType != Bond::PairType::SphereLevelSet && master == slave) ||
+                    !validIndex(bond.bondMaterialIndex(), materials.size()))
                 {
                     throw std::invalid_argument("Fast-start bond has an invalid particle pair or material.");
+                }
+                const auto& material = materials[bond.bondMaterialIndex()];
+                if (bond.crossSectionArea() < 0 || (material.isFractureEnabled() && bond.crossSectionArea() == 0))
+                {
+                    throw std::invalid_argument("Fast-start bond has an invalid cross-sectional area for its material.");
                 }
             }
         }
@@ -822,14 +792,43 @@ namespace fundem
 
             const auto spheres = data.spheres_.size();
             const auto levelSets = data.levelSetParticles_.size();
-            const auto materials = data.bondMaterials_.size();
-            validateBonds(data.sphereSphereBonds_, Bond::PairType::SphereSphere, spheres, spheres, materials);
-            validateBonds(data.sphereLevelSetBonds_, Bond::PairType::SphereLevelSet, spheres, levelSets, materials);
+            const auto& materials = data.bondMaterials_;
+            validateBonds(data.sphereSphereBonds_, materials, Bond::PairType::SphereSphere, spheres, spheres);
+            validateBonds(data.sphereLevelSetBonds_, materials, Bond::PairType::SphereLevelSet, spheres, levelSets);
             validateBonds(
-                data.levelSetLevelSetBonds_, Bond::PairType::LevelSetLevelSet, levelSets, levelSets, materials);
+                data.levelSetLevelSetBonds_, materials, Bond::PairType::LevelSetLevelSet, levelSets, levelSets);
             return surfaceNodeEnds;
         }
     } // namespace
+
+    void prepareOutputDirectory(
+        const std::filesystem::path& outputDirectory,
+        const std::filesystem::path& inputArchive,
+        const std::filesystem::path& inputExtension)
+    {
+        const auto directory = std::filesystem::weakly_canonical(std::filesystem::absolute(outputDirectory));
+        if (directory == directory.root_path())
+        {
+            throw std::invalid_argument("The solver output directory must be below the filesystem root.");
+        }
+        std::filesystem::create_directories(directory);
+        const auto publishedExtension = findFastStartExtensionPath(directory / k_fastStartFileName);
+        for (const auto& entry : std::filesystem::directory_iterator(directory))
+        {
+            const auto entryPath = std::filesystem::weakly_canonical(entry.path());
+            // An input can also be nested under a directory being considered for removal.
+            const auto containsInput = [&entryPath](const std::filesystem::path& input)
+            {
+                const auto relative = input.lexically_relative(entryPath);
+                return !relative.empty() && *relative.begin() != "..";
+            };
+            if (entry.path().filename() != k_fastStartFileName && entryPath != publishedExtension &&
+                !containsInput(inputArchive) && !containsInput(inputExtension))
+            {
+                std::filesystem::remove_all(entry.path());
+            }
+        }
+    }
 
     std::filesystem::path findFastStartExtensionPath(const std::filesystem::path& path)
     {

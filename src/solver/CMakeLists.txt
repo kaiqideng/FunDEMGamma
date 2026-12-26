@@ -35,9 +35,9 @@ if(FUNDEMGAMMA_ENABLE_CUDA)
 endif()
 
 if(TARGET FunDEMGamma::output)
-    target_sources(FunDEMGamma_solver PRIVATE ../data/FastStart.cpp)
     target_link_libraries(FunDEMGamma_solver PRIVATE FunDEMGamma::output)
-    target_compile_definitions(FunDEMGamma_solver PRIVATE FUNDEMGAMMA_SOLVER_HAS_HDF5)
+else()
+    target_sources(FunDEMGamma_solver PRIVATE ../data/ParaViewOutput.cpp)
 endif()
 
 if(FUNDEMGAMMA_ENABLE_OPENMP AND OpenMP_CXX_FOUND)
