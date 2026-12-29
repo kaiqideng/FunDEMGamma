@@ -2,8 +2,8 @@
 
 FunDEMGamma is an open-source C++17 library for simulating particle motion,
 frictional contact and bond fracture using the discrete element method (DEM).
-A single model can combine spheres with irregular particles whose surfaces
-are described by level sets.
+A single model can combine spheres with irregular particles whose geometry
+is represented using the level-set method.
 
 The DEM solver runs on the CPU, on an NVIDIA GPU or on both in Hybrid mode.
 For simulations involving fluids, FunDEMGamma can couple DEM with smoothed
