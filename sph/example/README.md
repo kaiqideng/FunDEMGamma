@@ -7,10 +7,10 @@ With HDF5, initialization clears earlier results in `output/` except for
 
 ## Water impact on a square column
 
-This example reproduces the geometry and initial water blocks from the
-FunDEMSoftware `damBreakSquareColumn.fundem.json` case, titled *Dam break around a square
-column*. The source project has SHA-256
-`eb0bb613574dd5d51cd66904ddb8fe2ae839e4183ed7f4dac177360016f7f0d8`.
+A column of water collapses and flows around a fixed square obstacle.
+Use this case to inspect the fluid motion and the reaction forces on
+the tank and column. The [C++ example](waterImpactSquareColumn.cpp)
+defines the complete model, including the five initial water blocks.
 
 | Setting | Value |
 | --- | --- |
@@ -24,11 +24,9 @@ column*. The source project has SHA-256
 | DEM step and duration | `20 µs`, 150,000 steps, `3.0 s` |
 | Animation output | Every 2,500 steps, or `0.05 s` |
 
-The source case sampled walls within two smoothing lengths of each
-physical surface. This example represents that region as bounded level-set bands
-so FunDEMGamma's interior sampling can use the original world lattice. Each wall
-retains the original box surface and DEM pose. The fluid and fluid-wall
-interactions use the SPHinXsys backend.
+Each wall has a level-set band two smoothing lengths thick. Wall samples
+use the same world-space lattice as the fluid. SPHinXsys calculates the
+fluid motion and the interaction between fluid and walls.
 
 ### Build and run
 
@@ -62,7 +60,7 @@ Keep both files together for a restart and pass the main archive to `loadFastSta
 
 ## Water impact on three stacked boxes
 
-This example uses the vertically stacked cube arrangement in Configuration II of
+The [stacked-box example](waterImpactStackedBoxes.cpp) uses the vertically stacked cube arrangement in Configuration II of
 [Canelas et al.](https://doi.org/10.1016/j.cpc.2016.01.006). It uses FunDEMGamma's
 level-set contact law and an instantaneous gate release. The run is a coarse
 demonstration of the coupled dynamics. The experimental gate opened over
@@ -93,7 +91,7 @@ mkdir three-box-run &&
 
 The arguments are `[steps] [cpuThreads|gpu]`. Pass `400 8` or `400 gpu` to
 run for 0.02 s and record the starting and ending configurations with HDF5.
-The joint ParaView scene is `output/animation/coupling.pvsm`.
+With HDF5 enabled, the joint ParaView scene is `output/animation/coupling.pvsm`.
 `output/diagnostics/box_motion.csv` records the box centroids, velocities,
 orientations and held fluid forces. Box IDs 1, 2 and 3 identify the bottom,
 middle and top cubes in the initial stack. In `wall_loads.csv`, level-set row 0

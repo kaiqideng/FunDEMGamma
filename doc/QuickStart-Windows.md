@@ -58,6 +58,16 @@ case on GPU 0, call `setExecutionGpu(0)` in a CUDA build. See the
 
 ## Build and run
 
+Check that the HDF5 package was found before building.
+
+~~~powershell
+ninja -C $build -t targets all | Select-String '^(sphereBounce|gombocDrop)(\.exe)?:'
+~~~
+
+Both targets should appear. If either is missing, check that `$hdf`
+points to the x64 HDF5 installation containing the CMake configuration
+and that `$hdf/bin` is on `PATH`. Reconfigure in a fresh build directory.
+
 Each tutorial writes to its own folder beside the executable. First
 initialization clears that folder except for [protected checkpoints](Model-Setup.md#continue-from-a-fast-start-archive).
 Keep unrelated files elsewhere.
@@ -71,7 +81,7 @@ Set-Location $build
 In ParaView choose **File → Load State**, open
 `tutorial/sphereBounce/sphereBounce-output/animation/animation.pvsm`
 under the build directory and press **Play**. The [sphere rebound](../tutorial/sphereBounce/README.md)
-covers two seconds of simulated motion.
+covers two seconds of simulated motion in 401 frames, including step zero.
 
 For the [Gömböc drop](../tutorial/gombocDrop/README.md), run the following
 from the same build directory. The default simulation covers 120 seconds.
@@ -81,4 +91,12 @@ from the same build directory. The default simulation covers 120 seconds.
 ~~~
 
 Load `tutorial/gombocDrop/gombocDrop-output/animation/animation.pvsm`
-to see the motion of the imported mesh.
+to see the motion of the imported mesh. For a shorter run, use a separate
+folder and pass a step count. From the build directory, the following
+command runs 0.5 s and writes 11 frames.
+
+~~~powershell
+./tutorial/gombocDrop/gombocDrop.exe ./tutorial/gombocDrop/Gomboc.obj ./gomboc-drop-short 10000
+~~~
+
+Load `gomboc-drop-short/animation/animation.pvsm` for the short run.

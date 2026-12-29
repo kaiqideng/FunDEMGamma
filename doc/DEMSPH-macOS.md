@@ -1,7 +1,7 @@
 # FunDEMGamma SPH–DEM on macOS
 
 `fundem::SPHDEMSolver` couples one 3D SPHinXsys fluid body in double
-precision to DEM LevelSet bodies on the CPU. It uses the existing DEM time
+precision to DEM level-set bodies on the CPU. It uses the existing DEM time
 step and integrates the fluid with SPHinXsys acoustic substeps.
 
 ## Build the coupling library
@@ -70,8 +70,10 @@ mkdir "$sph_build/column" &&
     (cd "$sph_build/column" && ../sph/example/sphWaterImpactSquareColumn 2500 1 none)
 ```
 
-This runs 0.05 s on the CPU. In ParaView 6 or later, load
+This runs 0.05 s on the CPU and saves two frames, at 0 and 0.05 s.
+In ParaView 6 or later, choose **File → Load State** and open
 `column/output/animation/coupling.pvsm` under the build directory.
+Choose a fresh run folder if you repeat the example.
 See [both water impact examples](../sph/example/README.md) for longer runs.
 
 ## Configure and run a coupled model

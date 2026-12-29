@@ -7,12 +7,12 @@ as described below.
 
 ## 1. Install the build tools
 
-Install the Xcode Command Line Tools if they are missing. Install Homebrew and
-follow its shell setup instructions so `brew` is available in Terminal.
+If the Xcode Command Line Tools are missing, run `xcode-select --install`
+and wait for installation to finish. Install Homebrew and follow its shell
+setup instructions so `brew` is available in Terminal.
 [Homebrew installation](https://docs.brew.sh/Installation)
 
 ```bash
-xcode-select --install
 brew install cmake ninja hdf5
 ```
 
@@ -59,8 +59,14 @@ cd "$dem_build"
 
 The tutorial writes its results under
 `$dem_build/tutorial/sphereBounce/sphereBounce-output/`. Its ParaView scene
-is `animation/animation.pvsm` within that directory.
-[Sphere rebound settings](../tutorial/sphereBounce/README.md)
+is `animation/animation.pvsm` within that directory. Expect 401 frames,
+including step zero, plus `restart.fstart` in the output directory.
+See [sphere rebound settings](../tutorial/sphereBounce/README.md).
+
+If Ninja reports an unknown `sphereBounce` target, check that
+`$hdf5_dir/include/hdf5.h` and `$hdf5_dir/lib/libhdf5.dylib` exist and
+rerun CMake from the source directory. The library can configure without
+HDF5, but the tutorials require it.
 
 ## 3. Enable multithreaded CPU execution (optional)
 

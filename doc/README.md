@@ -1,6 +1,9 @@
 # FunDEMGamma documentation
 
-[Repository overview](../README.md)
+[Repository overview](../README.md) · [Model setup](Model-Setup.md) · [Tutorials and validation](#tutorials-and-validation)
+
+FunDEMGamma is a C++ library. For the Windows desktop applications,
+see [FunDEM and FunDEMSPH](https://github.com/kaiqideng/FunDEMSoftware#download-for-windows-x64).
 
 ## Build and run
 
@@ -10,10 +13,17 @@
 | Ubuntu or Windows with WSL 2 | [CPU and CUDA builds](QuickStart-Ubuntu-WSL.md) | [Build with SPHinXsys](DEMSPH-Ubuntu-WSL.md) |
 | macOS | [CPU builds](QuickStart-macOS.md) | [Build with SPHinXsys](DEMSPH-macOS.md) |
 
-Start with the DEM guide for your platform to simulate a sphere bouncing
-on a plane. Both DEM tutorials use one CPU thread, even in a CUDA build.
-For fluid simulations, follow the SPH–DEM guide. It includes the required
-SPHinXsys revision and additional build steps.
+- **First DEM run.** Choose the DEM guide for your platform. Install HDF5
+  before configuring CMake to make the tutorial targets available. Both
+  tutorials use one CPU thread, even in a CUDA build.
+- **Fluid simulations.** Choose the SPH–DEM guide for the required SPHinXsys
+  revision and additional build steps. Enabling CUDA for DEM alone leaves
+  the fluid solver on the CPU.
+- **Playback or restart.** Load `animation.pvsm` (DEM) or `coupling.pvsm`
+  (SPH–DEM) in ParaView 6 or later. To continue a calculation, use
+  [the solver checkpoint](Model-Setup.md#continue-from-a-fast-start-archive).
+  For a [coupled restart](SPHDEM-Configuration.md#continue-a-coupled-run),
+  keep the matching fluid file with the main checkpoint.
 
 ## Configure a model
 
@@ -30,6 +40,8 @@ SPHinXsys revision and additional build steps.
   between a sphere and a fixed wall.
 - [Gömböc drop](../tutorial/gombocDrop/README.md) covers mesh import and
   level-set motion.
+- [Water impact examples](../sph/example/README.md) cover a fixed column and
+  three moving boxes.
 - [Validation cases](../validation/README.md) explain how to reproduce DEM
   and SPH–DEM comparisons and interpret their results.
 

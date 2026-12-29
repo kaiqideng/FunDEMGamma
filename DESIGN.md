@@ -1,6 +1,6 @@
 # FunDEMGamma Design
 
-This document describes the numerical models, data layouts, solver workflow, file formats and code conventions of FunDEMGamma. For platform setup and the public APIs, use the [documentation index](doc/README.md).
+Use this guide to trace a calculation from model data through time integration and output. For a first build, see the [platform guides](doc/README.md#build-and-run). To write a case, start with [model setup](doc/Model-Setup.md).
 
 ## 1. Physical models and numerical methods
 
@@ -8,7 +8,9 @@ The solver uses SI units. Supply length in metres (m), mass in kilograms (kg), t
 
 The DEM solver supports sphere and level-set particles. See [contact materials](doc/design/Data-Model.md#contact-materials) for the contact laws, [contact detection](doc/design/Solver-Workflow.md#contact-detection) for how the solver defines the world-space contact normal, and [the solver framework](doc/design/Solver-Workflow.md#solver-framework) for periodic boundaries and time integration.
 
-The `FunDEMGamma` CMake target disables implicit multiply-add contraction on the CPU and GPU. The GNU/Clang host options are `-fno-fast-math -ffp-contract=off` (MSVC uses `/fp:strict`). NVCC uses `--fmad=false` for device code and forwards the host options through `-Xcompiler`. Targets that link `FunDEMGamma` inherit the options when compiling shared numerical headers. Out-of-tree callers that compile the headers directly must use equivalent settings. This preserves separate rounding for ordinary products and sums. Geometry import uses ordinary multiplication and addition for its conservative search radius. Level-set lookup uses explicit `fma` for the subcell displacement and physical face coordinate.
+### Floating-point arithmetic
+
+The `FunDEMGamma` CMake target disables implicit multiply-add contraction on the CPU and GPU. The GNU/Clang host options are `-fno-fast-math -ffp-contract=off` (MSVC uses `/fp:strict`). NVCC uses `--fmad=false` for device code and forwards the host options through `-Xcompiler`. Targets that link `FunDEMGamma` inherit the options when compiling shared numerical headers. Out-of-tree callers that compile the headers directly must use equivalent settings. This preserves separate rounding for ordinary products and sums. The level-set geometry and contact routines explicitly use `fma` to reconstruct grid coordinates. These calls retain fused rounding. Parallel reductions can still add contributions in a different order.
 
 ## 2. Core objects and data organization
 

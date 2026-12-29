@@ -2,14 +2,20 @@
 
 `fundem::SPHDEMSolver` couples one 3D SPHinXsys fluid body in double
 precision to DEM level-set bodies. It uses the existing DEM time step and
-integrates the fluid with SPHinXsys acoustic substeps. The default build
-runs the fluid on the CPU. The optional NVIDIA build supports both CPU
+integrates the fluid with SPHinXsys acoustic substeps. Supplying the pinned SPHinXsys source enables the fluid solver.
+The CPU configuration below needs no CUDA installation. The optional NVIDIA build supports both CPU
 and GPU execution with a single SPHinXsys library.
 
 ## Build the coupling library
 
-Run these commands on Ubuntu or WSL from the FunDEMGamma source root. Use
-CMake 3.24 or newer and a C++17 compiler. Install HDF5 for result files.
+Start in the FunDEMGamma source directory. If you still need to clone it,
+follow [Download and open FunDEMGamma](QuickStart-Ubuntu-WSL.md#2-download-and-open-fundemgamma).
+Use Bash, CMake 3.24 or later and a C++17 compiler. Install the HDF5
+development files for animation and restart support.
+
+If you already have the pinned SPHinXsys source, set `sphinxsys_dir` to its
+absolute path and skip the two Git commands. CMake verifies the source files
+against the pinned revision.
 
 ```bash
 sudo apt update
@@ -37,16 +43,14 @@ mkdir "$build_dir/column-cpu-only" &&
     (cd "$build_dir/column-cpu-only" && ../sph/example/sphWaterImpactSquareColumn 2500 4 none)
 ```
 
-With HDF5, open `column-cpu-only/output/animation/coupling.pvsm` under
-the build directory in ParaView. This run writes frames at 0 and 0.05 s.
-
-If you already have the pinned SPHinXsys source, set `sphinxsys_dir` to its
-absolute path and skip the two Git commands. The FunDEMGamma build checks the
-source content against the pinned revision.
+With HDF5, choose **File → Load State** in ParaView 6 or later and open
+`column-cpu-only/output/animation/coupling.pvsm` under the build directory.
+This run writes frames at 0 and 0.05 s. To repeat it, choose a new run folder.
 
 ## Enable NVIDIA GPU execution
 
-Use the pinned source and host dependencies above. The additional requirements
+Start in the source root and keep `sphinxsys_dir` set to the pinned source
+directory. Install the host dependencies above. You can skip the CPU-only build. The additional requirements
 are an NVIDIA GPU with FP64 and host, device and shared USM support, CUDA Toolkit
 12.0 or newer with NVCC, and a DPC++ toolchain with the CUDA backend. The following example
 uses CUDA 13.2, Intel LLVM DPC++ (2026-12-07), oneDPL 2022.12.0, Eigen 5.0.0
@@ -116,14 +120,15 @@ argument accepts `none` or `linear` for kernel correction.
 
 ```bash
 cmake --build "$build_dir" --target sphWaterImpactSquareColumn -j2
-cd "$build_dir/sph/example"
-mkdir -p column-cpu column-gpu
-(cd column-cpu && ../sphWaterImpactSquareColumn 320 4 none)
-(cd column-gpu && ../sphWaterImpactSquareColumn 320 gpu none)
+mkdir "$build_dir/column-cpu" &&
+    (cd "$build_dir/column-cpu" && ../sph/example/sphWaterImpactSquareColumn 320 4 none)
+mkdir "$build_dir/column-gpu" &&
+    (cd "$build_dir/column-gpu" && ../sph/example/sphWaterImpactSquareColumn 320 gpu none)
 ```
 
 This short run writes checkpoints and a wall-load history. The animation
-interval is 2,500 steps, so only the initial frame is scheduled. Omit the
+interval is 2,500 steps, so only the initial frame is scheduled. For a
+two-frame preview, run 2,500 steps in a new folder. Omit the
 step count and other arguments for the full 150,000-step CPU example, or
 use `150000 gpu none` for the full GPU run.
 
@@ -136,10 +141,10 @@ From the GPU build above, run the two cases in separate directories.
 
 ```bash
 cmake --build "$build_dir" --target sphWaterImpactStackedBoxes -j2
-cd "$build_dir/sph/example"
-mkdir -p boxes-cpu boxes-gpu
-(cd boxes-cpu && ../sphWaterImpactStackedBoxes 32000 8)
-(cd boxes-gpu && ../sphWaterImpactStackedBoxes 32000 gpu)
+mkdir "$build_dir/boxes-cpu" &&
+    (cd "$build_dir/boxes-cpu" && ../sph/example/sphWaterImpactStackedBoxes 32000 8)
+mkdir "$build_dir/boxes-gpu" &&
+    (cd "$build_dir/boxes-gpu" && ../sph/example/sphWaterImpactStackedBoxes 32000 gpu)
 ```
 
 Under each run's `output/diagnostics/`, `box_motion.csv` records the pose,

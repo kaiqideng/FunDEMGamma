@@ -1,7 +1,8 @@
 # External validation report
 
-The report generator compiles one FunDEMGamma manuscript from the saved
-LAMMPS and PFC comparison records. It uses the
+Use this guide to regenerate the PDF and tables from an existing
+[comparison campaign](../README.md). The report combines FunDEMGamma
+results, LAMMPS reference data and the analytical PFC restitution curve. It uses the
 [Elsevier `elsarticle` class](https://ctan.org/pkg/elsarticle) with the
 `final,5p,times,twocolumn` layout. The main text includes the method,
 principal results and representative processes. The appendices in the
@@ -16,8 +17,8 @@ explicit `pdflatex` or Tectonic executable through `--latex`.
 
 Run these commands from the FunDEMGamma source root. Replace `RUN_ROOT`
 with the output directory of a [completed comparison campaign](../README.md).
-The report uses the case catalog and LAMMPS checkpoints supplied with
-FunDEMGamma and the analytical PFC restitution curve.
+If you followed the campaign guide in the same shell, `RUN_ROOT` is the
+value of `$run_dir`. You can repeat this step without rerunning the solver.
 
 ~~~bash
 python3 validation/externalComparison/pfcMetrics.py RUN_ROOT

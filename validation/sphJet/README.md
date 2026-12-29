@@ -1,7 +1,9 @@
 # Circular SPH jets
 
-Build the `sphJet` target in a FunDEMGamma build configured with SPHinXsys,
-HDF5 and `FUNDEMGAMMA_BUILD_VALIDATIONS=ON`. From the build directory run
+Follow the [SPH–DEM build guide](../../doc/README.md#build-and-run)
+for your platform. Enable HDF5 and set `FUNDEMGAMMA_BUILD_VALIDATIONS=ON`.
+The six cases run on one CPU thread, including in a GPU-enabled build.
+Run the following commands from the build directory.
 
 ```bash
 cmake --build . --target sphJet
@@ -38,12 +40,12 @@ restart case has separate `continuous/`, `first/` and `resumed/` directories.
 by source, and the plate response at each completed DEM step. Inlet rows
 are already included in the total count. `flight.csv` compares each layer
 centroid at the latest position update with the ideal trajectory.
-Layer \(j\) crosses the outlet at \((j+1/2)\Delta x/U\), starting at \(j=0\).
+Layer $j$ crosses the outlet at $(j+1/2)\Delta x/U$, starting at $j=0$.
 
 The plate is 30 mm thick and 200 mm square. Its upstream face starts 60 mm
 from the nozzle. Without gravity, a steady jet fully redirected tangentially
-by the plate gives the axial force \(F=\rho A U^2\). The driver reports both
-the circular area \(\pi R^2\) and the sampled area \(N_{\mathrm{section}}\Delta x^2\) predictions.
+by the plate gives the axial force $F=\rho A U^2$. The driver reports both
+the circular area $\pi R^2$ and the sampled area $N_{\mathrm{section}}\Delta x^2$ predictions.
 A finite plate, the transient impact and discretization affect this comparison.
 The free plate check integrates the applied DEM force by the trapezoidal rule
 and compares it with the plate momentum.

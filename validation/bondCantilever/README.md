@@ -13,9 +13,17 @@ Eleven spheres lie along X with 0.4 m center spacing. The center-to-center span 
 | Time step and duration | 40 µs × 250,000 steps = 10 s |
 | Tip displacement sampling | Every 125 steps, including step 0 (5 ms) |
 
-The bonds carry the entire load because the sphere contact stiffness is zero. At each step, the solver adds the tip load before applying global damping. For a moving sphere, the damping force is \( -0.1\,|\mathbf F|\,\hat{\mathbf v} \). The damping torque uses the resultant torque magnitude and the direction of angular velocity. Each damping term vanishes when its corresponding velocity is zero.
+The bonds carry the entire load because the sphere contact stiffness is zero.
+The case adds the tip load before applying global damping. The damping
+force opposes the velocity and has magnitude 0.1 times the resultant
+force magnitude. The damping torque similarly opposes angular velocity.
+Each term vanishes when the corresponding velocity is zero.
 
-The displacement is the last sphere's Z coordinate relative to its step-zero coordinate. The plot includes the instantaneous Euler–Bernoulli static reference \(F(t)L^3/(3EI)\), with \(I=\pi D^4/64\). At the full force the reference is 8.4882636 mm.
+The displacement is the change in the last sphere's Z coordinate from
+step zero. The plot compares it with the static Euler–Bernoulli deflection
+$F(t)L^3/(3EI)$, where $I=\pi D^4/64$. At full load the reference is
+8.4882636 mm. During the ramp, inertia can cause the simulated motion
+to deviate from this static curve.
 
 ## Run and plot
 
@@ -26,7 +34,8 @@ build_dir=../.build/FunDEMGamma/bond-cantilever
 cmake -S . -B "$build_dir" -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DFUNDEMGAMMA_ENABLE_CUDA=OFF -DFUNDEMGAMMA_BUILD_VALIDATIONS=ON
 cmake --build "$build_dir" --target bondCantilever
-run_dir=$(mktemp -d /tmp/fundem-bond-cantilever.XXXXXX)
+run_dir=$(mktemp -d /tmp/fundem-bond-cantilever.XXXXXX) || exit 1
+printf 'Results directory: %s\n' "$run_dir"
 
 "$build_dir/validation/bondCantilever/bondCantilever" "$run_dir"
 gnuplot -c validation/bondCantilever/plotTipDisplacement.gp \
@@ -35,8 +44,8 @@ gnuplot -c validation/bondCantilever/plotTipDisplacement.gp \
 
 The solver samples the free-end position in the load callback and writes
 `tipDisplacement.csv` alongside the final `restart.fstart`. The callback checks
-the fixed center, and the validation compares the final displacement with
-the static reference.
+the fixed center. The case fails if the final displacement differs from
+the static reference by more than 2%.
 
 ## Recorded result
 

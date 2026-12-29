@@ -1,6 +1,7 @@
 # FunDEMGamma quick start for Ubuntu and Windows with WSL 2
 
-This guide covers setting up FunDEMGamma and running the DEM tutorials.
+Build a CPU-only tutorial first or choose the CUDA build for GPU and
+Hybrid support. Both tutorials select one CPU thread in `configure()`.
 For native Windows, use the [Windows quick start](QuickStart-Windows.md).
 For Apple Silicon or Intel on macOS, follow the
 [macOS quick start](QuickStart-macOS.md). For fluid coupling, see the
@@ -37,8 +38,8 @@ sudo apt install -y build-essential git cmake ninja-build libhdf5-dev
 | Dependency | Purpose |
 | --- | --- |
 | CMake 3.24 or newer and a C++17 compiler | Configure and compile FunDEMGamma |
-| NVIDIA CUDA Toolkit 12.0 or newer with `nvcc`, CUB and libcu++ | Build the GPU and Hybrid backends in the default configuration |
-| NVIDIA GPU with a compatible driver | Run GPU and Hybrid simulations |
+| CUDA Toolkit 12.0 or newer with `nvcc`, CUB and libcu++ | Only for the GPU and Hybrid build |
+| NVIDIA GPU with a compatible driver | Only for running GPU or Hybrid simulations |
 | OpenMP | Use multiple CPU threads when CMake detects support |
 | HDF5 development headers and library | Enable fast-start archives, animation, both tutorials, and the bonded cantilever validation case |
 | Gnuplot (optional) | Generate figures from the validation CSV files with the Ubuntu package `gnuplot-nox` |
@@ -49,9 +50,7 @@ configuring FunDEMGamma. [CMake downloads](https://cmake.org/download/)
 Install ParaView 6 or later to play the tutorial animations.
 [ParaView downloads](https://www.paraview.org/download/)
 
-For a CPU-only build, continue to the next section after installing the Ubuntu
-packages. The CPU-only configuration builds with a C++ compiler and uses the
-standard library for shared fixed-size arrays.
+For a CPU-only build, skip the CUDA installation and GPU checks below.
 
 For a GPU or Hybrid build, install CUDA Toolkit 12.0 or newer using NVIDIA's
 [CUDA Toolkit download selector](https://developer.nvidia.com/cuda-downloads)
@@ -99,8 +98,12 @@ window, open a new integrated terminal in the source root for the CMake commands
 ## 3. Configure and build
 
 Choose one configuration. The commands build both tutorials and their
-dependencies. Each configuration uses its own build directory. Keep the value
-of `build_dir` for the tutorial commands in the next section.
+dependencies. Each configuration uses its own build directory. Keep the same shell open
+so `build_dir` remains set for the tutorial commands.
+
+**Check HDF5 before building.** CMake can configure the library without
+creating the tutorial targets. Install `libhdf5-dev` before configuring,
+or follow [Custom HDF5 installation](#custom-hdf5-installation) below.
 
 ### CPU-only
 
@@ -136,6 +139,27 @@ FunDEMGamma links OpenMP when found. To build the CPU loops for serial
 execution, add `-DFUNDEMGAMMA_ENABLE_OPENMP=OFF` to the configure command.
 Both tutorial targets require HDF5.
 
+### Custom HDF5 installation
+
+Skip this section if both tutorials built successfully. If Ninja reports
+an unknown `sphereBounce` or `gombocDrop` target, check the current build.
+
+~~~bash
+grep '^FUNDEMGAMMA_HDF5_' "$build_dir/CMakeCache.txt"
+~~~
+
+If either entry ends in `NOTFOUND`, install `libhdf5-dev` and repeat the
+configuration above. For a custom installation, use the same `build_dir`
+and run the following from the source root. Replace the paths with the
+directory containing `hdf5.h` and your HDF5 shared library file.
+
+~~~bash
+cmake -S . -B "$build_dir" \
+    -DFUNDEMGAMMA_HDF5_INCLUDE_DIR=/path/to/hdf5/include \
+    -DFUNDEMGAMMA_HDF5_LIBRARY=/path/to/hdf5/lib/libhdf5.so
+cmake --build "$build_dir" --parallel --target sphereBounce gombocDrop
+~~~
+
 ## 4. Tutorials
 
 After [building with HDF5](#3-configure-and-build), enter the build directory
@@ -158,9 +182,10 @@ clears old contents while preserving the existing `restart.fstart`, its
 associated extension file, and any archive selected as the input checkpoint.
 Each tutorial page explains how to select a different directory.
 
-For Windows ParaView with a WSL solver, use an output directory on a
-mounted Windows drive, such as `/mnt/c/...`. If you move a result folder,
-choose **Search files under specified directory** when loading its scene.
+For Windows ParaView with a WSL solver, you can pass a dedicated output
+folder on a mounted Windows drive as the last argument to `sphereBounce`.
+If you copy results, keep the entire `animation/` directory together.
+Choose **Search files under specified directory** when loading the scene.
 
 ### Tutorial 1. Sphere rebound
 
@@ -174,12 +199,12 @@ elastically. The case runs for 2 s and saves a frame every 0.005 s.
 ~~~
 
 Open `tutorial/sphereBounce/sphereBounce-output/animation/animation.pvsm`
-from the build directory to view the result.
+from the build directory. The 20,000 steps produce 401 frames including
+step zero. The `restart.fstart` file is one directory above `animation/`.
 
 ### Tutorial 2. Gömböc drop
 
-The Gömböc drops onto a fixed plane with the release pose from
-FunDEMSoftware Example 1. The tutorial builds the signed-distance grid
+The Gömböc drops onto a fixed plane. The tutorial builds its signed-distance grid
 from [Gomboc.obj](../tutorial/gombocDrop/Gomboc.obj) at startup. The default
 run covers 120 s at a 0.00005 s time step and saves a frame every 0.05 s.
 [Source](../tutorial/gombocDrop/gombocDrop.cpp) ·
@@ -231,6 +256,8 @@ For a CUDA Debug build, run `cmake --preset wsl-debug` from the source root.
 The bundled VS Code settings already point to that preset's
 `compile_commands.json`. Build the tutorials with
 `cmake --build --preset wsl-debug --target sphereBounce gombocDrop`.
+For CPU-only development, use the CPU configuration above and select
+its compile database instead of the CUDA preset.
 
 - **CMake cannot find `nvcc`.** Select `-DFUNDEMGAMMA_ENABLE_CUDA=OFF` for
   a CPU-only build. To build GPU or Hybrid support, add the toolkit's `bin`
@@ -240,10 +267,7 @@ The bundled VS Code settings already point to that preset's
 - **CMake cannot find libcudacxx.** Install the toolkit's development package that
   provides the libcu++ headers and CMake configuration. With a custom install,
   set `libcudacxx_DIR` to the directory containing `libcudacxx-config.cmake`.
-- **An HDF5 tutorial or validation target is missing.** Install `libhdf5-dev`
-  before configuring. If using a custom HDF5 installation, set
-  `FUNDEMGAMMA_HDF5_INCLUDE_DIR` to the directory containing `hdf5.h` and
-  `FUNDEMGAMMA_HDF5_LIBRARY` to the HDF5 library file, then configure again.
+- **A tutorial or validation target is missing.** Check [HDF5 detection](#custom-hdf5-installation) and the [requirements for each validation case](../validation/README.md#build-requirements).
 - **A GPU run cannot find a working device.** Check the driver with
   `nvidia-smi` and verify that the selected device ID is visible. Check
   compiler and driver requirements in the

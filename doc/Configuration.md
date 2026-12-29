@@ -11,7 +11,10 @@ Use SI units. Positions, linear and angular velocities, and applied loads
 are in world coordinates unless a row specifies another frame.
 [Documentation index](README.md) · [SPH–DEM configuration](SPHDEM-Configuration.md)
 
-- [Solver and contact search caches](#solver)
+- [Solver settings](#solver) · [GPU execution](#continuous-gpu-execution) · [Callbacks](#gpu-callbacks)
+- [Contact search and periodic boundaries](#contact-search-caches)
+- [Output settings and configuration locks](#output-settings-and-configuration-locks)
+- [Registration order and row indices](#registration-order-and-row-indices)
 - [Materials and contact laws](#materials)
 - [Level-set geometry](#level-set-geometry)
 - [Particles](#particles)
@@ -21,20 +24,25 @@ are in world coordinates unless a row specifies another frame.
 
 ## Solver
 
-Setters and model registration methods are available inside the derived case.
+Choose one way to advance the case after `configure()`.
+
+- **Automatic** — Call `run()`. It handles initialization, stepping and
+  finalization. With HDF5 and at least one step to advance, it schedules
+  animation frames and writes the final checkpoint.
+- **Manual** — Call `initialize()`, advance with the protected `step()`
+  method in your derived solver, then call `finalize()`. See the
+  [manual loop](#manual-stepping) for the output differences.
+
+The solver's configuration setters, table accessors and `add()` overloads are protected.
 `configure()`, `loadFastStart()`, `initialize()`, `finalize()`, `run()` and
-`state()` are public. The single-step hook `step()` is protected. Choose
-either `run()` for automatic scheduling or `initialize()`, calls to
-`step()` inside a derived solver, and `finalize()` for manual control.
-Only `run()` publishes the final checkpoint automatically.
-See [DEMSolver.h](../src/solver/DEMSolver.h) for the full declarations.
+`state()` are public. See [DEMSolver.h](../src/solver/DEMSolver.h).
 
 | Setter or action | Getter | Use |
 | --- | --- | --- |
-| `setExecutionCpu(int cpuThreadCount)` | | Select CPU execution. Use a positive OpenMP thread count. |
-| `setExecutionGpu(int gpuDeviceId)` | | Select a zero-based CUDA device. Standalone DEM `run()` advances continuously on the GPU. |
-| `setExecutionHybrid(int cpuThreadCount, int gpuDeviceId)` | | Select a visible CUDA device for sphere integration and contacts involving spheres. The CPU integrates level-set particles and handles level-set–level-set contacts. |
-| `setDomain(const Vec3& minimumBoundary, const Vec3& maximumBoundary)` | `minimumBoundary()`, `maximumBoundary()` | Order the finite world-space search bounds [m] on every axis. A periodic axis needs positive length. |
+| `setExecutionCpu(int cpuThreadCount)` | `executionMode()` | CPU is the default. Pass a positive thread count to set OpenMP parallelism when available. |
+| `setExecutionGpu(int gpuDeviceId)` | `executionMode()` | Select a zero-based CUDA device. Standalone DEM `run()` advances continuously on the GPU. |
+| `setExecutionHybrid(int cpuThreadCount, int gpuDeviceId)` | `executionMode()` | Select a visible CUDA device for sphere integration and contacts involving spheres. The CPU integrates level-set particles and handles level-set–level-set contacts. |
+| `setDomain(const Vec3& minimumBoundary, const Vec3& maximumBoundary)` | `minimumBoundary()`, `maximumBoundary()` | Set finite search bounds [m] with minimum ≤ maximum on each axis. A periodic axis needs positive length. These bounds do not create physical walls. |
 | `setPeriodicAxes(bool periodicX, bool periodicY, bool periodicZ)` | | Enable periodic images per axis. All three axes default to off. |
 | `setGravity(const Vec3& gravity)` | `gravity()` | Set gravity [m/s²]. The default is `(0, 0, −9.81)`. |
 | `setTimeStep(Real timeStep)` | `timeStep()` | Set a positive finite DEM time step [s]. The default is `1e-6` s. |
@@ -71,8 +79,7 @@ For an interactive pure DEM GPU session, a derived solver can call
 and `finalize()`. The target is an absolute step within the configured run.
 The optional host predicate should return promptly. A request stops the
 graph at a complete step. Read `stepIndex()` to determine the actual progress
-before continuing or calling `step()`. The caller schedules its own frames
-and Event changes.
+before continuing or calling `step()`. The caller is responsible for scheduling output.
 
 `applyStepEndpointGpu(evaluationStepDevice, stream)` records optional
 kernels after the final velocity update of each continuous GPU step.
@@ -92,9 +99,10 @@ continuous GPU `run()`.
 
 The GPU step argument is `const std::size_t* evaluationStepDevice`. Pass it
 to a kernel on the supplied stream. Read `*evaluationStepDevice` inside
-the kernel. A new run starts at step 0 and the first integration step uses
-1. A continuation initializes at its current step. The CPU and Hybrid
-callbacks still receive the step by value.
+the kernel. A new run evaluates the initial loads at step 0 and advances to
+step 1. An in-memory continuation initializes at its current step. A case
+loaded from `restart.fstart` starts again at zero. CPU and Hybrid callbacks
+receive the step by value.
 
 Standalone DEM captures the kernels for continuous GPU execution. The GPU
 updates the index on each step. The host callback runs during capture and
@@ -103,6 +111,8 @@ counters, transfers or synchronization inside a callback that will be
 captured. Allocate scratch space before capture and use the pointers
 provided on each call.
 See the [device graph requirements](https://docs.nvidia.com/cuda/archive/12.0.0/cuda-c-programming-guide/index.html#device-graph-requirements).
+
+### Manual stepping
 
 If you need a host decision or a `step()` override on every step, use this
 loop inside your derived DEM solver after configuration in place of `run()`.
@@ -125,7 +135,9 @@ scheduled. The manual loop skips the later scheduled frames and the final
 
 ### Contact search caches
 
-Configure the two sphere-related caches independently before initialization.
+A Verlet skin is an extra distance used to collect nearby candidates. It does
+not increase physical overlap. Configure each cache independently before
+initialization.
 Use finite, nonnegative skins. Each enabled periodic axis must accommodate the
 buffered reach of every eligible pair. Start with direct search when choosing a
 skin. A larger skin reduces rebuild frequency but can increase the number of
@@ -173,7 +185,9 @@ For models containing spheres and level-set geometry, build the signed-distance
 grid with enough padding to satisfy the [sphere-query boundary requirement](#level-set-geometry).
 [Contact search](design/Solver-Workflow.md#contact-detection)
 
-Use a dedicated output folder. With HDF5, the first initialization
+### Output settings and configuration locks
+
+**Use a dedicated output folder.** With HDF5, the first initialization
 [clears its contents except for protected checkpoints](Model-Setup.md#continue-from-a-fast-start-archive).
 The animation interval defaults to 1,000,000 steps. The first successful
 initialization fixes execution settings, output settings, all domain bounds
@@ -182,13 +196,15 @@ periodic axes and their bounds. The bounds on other axes can be changed before
 the first successful initialization.
 [Solver lifecycle](design/Solver-Workflow.md#solver-framework) · [Fast-start format](design/Solver-Workflow.md#fast-start-archives)
 
+### Registration order and row indices
+
 The model owns a copy of each registered input. Use row IDs returned from
 the same solver. Set properties on a local object and then register it.
 
 | Register in this order | Calls on the solver | Read an existing input |
 | --- | --- | --- |
 | Particle and bond materials | `add(const ParticleMaterial&)`, `add(const BondMaterial&)` | `particleMaterials().host(row)`, `bondMaterials().host(row)` |
-| Contact laws for existing particle material pairs | `add(const LinearContactMaterial&)`, `add(const LevelSetContactMaterial&)` | Keep the configured contact-law record to inspect its setters and getters. |
+| Contact laws for existing particle material pairs | `add(const LinearContactMaterial&)`, `add(const LevelSetContactMaterial&)` | Keep a local copy to inspect the configured values. |
 | Level-set shapes | `add(const GeometryInput&)` | `geometries().geometry(row)` for grid and mass properties. |
 | Bound particles | `add(const Sphere&)`, `add(const LevelSetParticle&)` | `spheres().host(row)`, `levelSetParticles().host(row)` |
 | Bonds between existing particles | `add(const Bond&)` | The return value is a row in that bond's interaction batch. |
@@ -228,7 +244,7 @@ material through `isValid()`.
 
 ### `ParticleMaterial`
 
-Defines mass density and elastic properties for spheres and LevelSet
+Defines mass density and elastic properties for spheres and level-set
 particles. Density is used when assigning particle mass from the material.
 The elastic properties enter the default Hertz–Mindlin law for sphere
 contacts. Set positive density and Young's modulus before adding the record.
@@ -262,7 +278,7 @@ fracture while it is already active preserves the selected mode.
 | `setModeIICriticalEnergy(Real)` | `Real modeIICriticalEnergy()` | Critical energy release rate for shear [J/m²], finite and nonnegative. |
 | `setModeMixityExponent(Real)` | `Real modeMixityExponent()` | Positive, finite Benzeggagh–Kenane mixed-mode exponent, default `1.75`. |
 | `setFractureEnabled(bool)` | `bool isFractureEnabled()` | Enables strength-based fracture. With fracture enabled, cohesion and tensile strength must both be finite and positive. Otherwise they may be zero. |
-| `setStiffnessSofteningEnabled(bool)` | `bool isStiffnessSofteningEnabled()` | Selects progressive stiffness loss while fracture is active. A bond breaks at the strength threshold when both critical energies are zero. |
+| `setStiffnessSofteningEnabled(bool)` | `bool isStiffnessSofteningEnabled()` | Selects progressive stiffness loss while fracture is active. With softening enabled and both critical energies zero, the bond breaks at damage onset. |
 | | `bool isValid()` | Checks the stored properties and the selected fracture mode. |
 
 `setInternalFrictionCoefficient(...)` and `setInternalFrictionAngle(...)`
@@ -271,6 +287,14 @@ angle gives an invalid material.
 [Bond material implementation](../src/material/types/BondMaterial.cpp)
 
 ### Contact material pairs
+
+Choose the law by the two particle types. A material pair can have **both**
+records when the same material is used for spheres and level-set particles.
+
+| Particle types | Contact material | Behavior if omitted |
+| --- | --- | --- |
+| Sphere–sphere or sphere–level set | [`LinearContactMaterial`](#linearcontactmaterial) | Hertz–Mindlin stiffness, zero friction and damping |
+| Two level-set particles | [`LevelSetContactMaterial`](#levelsetcontactmaterial) | Zero stiffness, friction and damping. Set a positive normal stiffness per unit area to resist penetration. |
 
 Both contact classes use
 `setParticleMaterialIndices(const ParticleMaterialStorage&, int, int)`.
@@ -296,7 +320,7 @@ one, and out-of-range restitution makes the record invalid.
 
 ### `LinearContactMaterial`
 
-Configures sphere–sphere and sphere–LevelSet contacts. The default uses
+Configures sphere–sphere and sphere–level-set contacts. The default uses
 Hertz–Mindlin stiffness derived from particle elasticity and contact
 geometry. Call `setStiffnessEnabled(true)` to use the four prescribed spring
 stiffnesses. Call `setDashpotDampingEnabled(true)` to use the four prescribed
@@ -322,18 +346,16 @@ dissipation coefficient, effective mass, and active stiffnesses.
 | `setDashpotDampingEnabled(bool)` | `bool isDashpotDampingEnabled()` | Selects prescribed dashpots when true. Default `false`. |
 | | `bool isValid()` | Requires a bound pair and finite, nonnegative stored coefficients. |
 
-An unconfigured pair defaults to Hertz–Mindlin stiffness with zero
-friction and dissipation. The coefficient getters report stored values.
+The getters report stored coefficients, including those disabled by the switches.
 
 ### `LevelSetContactMaterial`
 
-Configures nodal contacts between two LevelSet particles. The solver
+Configures nodal contacts between two level-set particles. The solver
 multiplies the prescribed stiffness per unit area by each node's
 tributary area. `setDashpotDampingEnabled(true)` selects prescribed
 particle-pair dashpots distributed over the contact nodes. The default
 computes nodal dashpots from the dissipation coefficient, nodal effective
-mass, and nodal stiffness. An unconfigured pair has zero stiffness, friction,
-and dissipation.
+mass and nodal stiffness.
 [LevelSetContactMaterial.h](../src/material/types/LevelSetContactMaterial.h)
 
 | Setter | Getter | Meaning |
@@ -426,7 +448,7 @@ Use `GeometryInput` directly when a grid and surface samples are already availab
 | --- | --- | --- |
 | `setGrid(const Vec3& sdfGridOrigin, const FixedArray<int, 3>& sdfGridNodeCountsPerAxis, Real sdfGridSpacing)` | `gridOrigin()`, `gridNodeCountsPerAxis()`, `gridSpacing()` | Local position of the first node [m], node counts in X/Y/Z order, and a single positive uniform spacing [m]. Each axis requires at least two nodes. |
 | `setSignedDistances(std::vector<Real> signedDistances)` | `signedDistances()` | One finite value [m] per grid node, negative in the solid, zero on the surface and positive outside. |
-| `setSurfaceNodes(std::vector<SurfaceNode> surfaceNodes)` | `surfaceNodes()` | Local positions on the surface with positive area weights. LS-LS contact sampling uses these nodes, so a grid-only shape has no nodes to supply as the sampled side of a contact. |
+| `setSurfaceNodes(std::vector<SurfaceNode> surfaceNodes)` | `surfaceNodes()` | Local positions on the surface with positive area weights. A level-set particle acting as master needs surface nodes to sample the other shape. |
 | `setSurfaceTriangles(std::vector<SurfaceTriangle> surfaceTriangles)` | `surfaceTriangles()` | Zero-based indices into this geometry's surface-node vector. Use outward winding for a closed surface mesh. |
 | `setVolume(Real volume)` | `volume()` | Solid volume [m^3]. Use zero with zero inertia for an infinite-mass geometry. |
 | `setUnitDensityInertiaTensor(const Mat3& unitDensityInertiaTensor)` | `unitDensityInertiaTensor()` | Centroidal inertia per unit density [m^5] in the geometry frame. For positive volume it must be symmetric positive definite. |
@@ -444,7 +466,7 @@ When the solver contains spheres, every strictly positive SDF sample on
 the six boundary faces of each registered grid must exceed the largest
 sphere radius. Zero and negative boundary samples are skipped by this
 initialization check.
-[Boundary validation](../src/solver/DEMSolver.cpp)
+[Boundary validation](../src/geometry/storage/GeometryStorage.cpp)
 
 ### Inspecting registered geometry
 
@@ -532,7 +554,7 @@ distinct. Read the binding with `pairType()`, `masterParticleIndex()`,
 
 | Setter | Getter | Meaning |
 | --- | --- | --- |
-| `setBondMaterialIndexAndCrossSectionArea(const BondMaterial& bondMaterial, int bondMaterialIndex, Real crossSectionArea)` | `bondMaterialIndex()`, `crossSectionArea()` | Select an existing material row and a finite section area [m²]. Fracture requires positive area. |
+| `setBondMaterialIndexAndCrossSectionArea(const BondMaterial& bondMaterial, int bondMaterialIndex, Real crossSectionArea)` | `bondMaterialIndex()`, `crossSectionArea()` | Select an existing material row and a finite nonnegative area [m²]. Fracture requires positive area. |
 | `setReferenceLength(Real referenceLength)` | `referenceLength()` | Undeformed endpoint separation [m]. Set a finite nonnegative value. The setter shifts anchors on an already-bound pair. |
 | `setReferenceMidpoint(const Vec3& referenceMidpoint)` | `referenceMidpoint()` | Undeformed world midpoint [m]. Call `setParticlePair()` with the new midpoint to rebuild the local anchors. |
 | `setReferenceNormal(const Vec3& referenceNormal)` | `referenceNormal()` | Unit world direction from slave to master. Call `setParticlePair()` with the new direction to rebuild the local frames. |
@@ -561,7 +583,10 @@ add(bond);
 
 ### Read the bond state
 
-`isValid()` checks the stored pair type, material index, and endpoint IDs before adding the bond.
+`Bond::isValid()` checks only that the pair type is assigned and the material
+index is nonnegative. `setParticlePair()` checks the supplied particle rows.
+`DEMSolver::add(bond)` checks that the endpoint and material indices exist
+in the receiving solver.
 
 The `masterEndpointLocalPosition()` and `slaveEndpointLocalPosition()` getters
 return the reference anchors in body coordinates [m]. The corresponding
@@ -590,7 +615,12 @@ for intact, one for broken), `onsetEffectiveStress()` [Pa],
 ## Animation output fields
 
 Construct `AnimationOutputFields` and pass it to `setAnimationOutputFields(...)`.
-The object exposes five `OutputFields<Row>` selections as public members.
+The default frames already include positions and velocities, sphere radii,
+level-set geometry IDs and orientations, contact points, normals and signed
+normal forces, and bond points, normals and damage. The selections below
+add columns to these defaults. See the
+[animation format](design/Solver-Workflow.md#animation-file-output) for
+the file layout and sign conventions.
 
 | Member | Stored records |
 | --- | --- |
@@ -602,7 +632,7 @@ The object exposes five `OutputFields<Row>` selections as public members.
 
 Each selection has `add<Field>(std::string name)` for a stored member exposed
 as a field tag, `empty() const` to check the selection, and
-`visit(const Visitor& visitor) const` to inspect the registered names and
+`visit(visitor)` to inspect the registered names and
 field readers. Use a single HDF5 dataset name unique in the group. Check
 [AnimationOutput.h](../src/data/AnimationOutput.h) for the reserved names.
 

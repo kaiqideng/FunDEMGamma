@@ -5,7 +5,7 @@
 ## Naming
 
 - Define domain objects, storage and device views as classes. Reserve `struct` for `Vec3`, `Mat3` and `Quaternion`. Use functions for calculations. Return a single result directly or write multiple results to named output references.
-- Use the exact class name, including capitalization, as the base name of both its header and source file. For example, the class `ContactPair` uses `ContactPair.h` and `ContactPair.cpp`.
+- For each new class, use its exact name, including capitalization, as the base name of its header and source file. For example, the class `ContactPair` uses `ContactPair.h` and `ContactPair.cpp`.
 - Name types with nouns in `PascalCase`, such as `Sphere`, `ContactPair` and `ContactState`. Use `spatialGridLevel` for a particle search level and `spatialGridLevelIndex` for its index. The nested type `SpatialGridStorage::GridLevel` already identifies its domain.
 - Prefix every template parameter with `t_` followed by a `lowerCamelCase` name that describes its role, such as `t_hostRow`, `t_field` or `t_readOnly`. Give parameter packs plural names such as `t_selectedFields`. Name class templates and their nested classes in `PascalCase`, such as `HostDeviceStorage` and `FieldView`.
 - Use `lowerCamelCase` for functions. Start actions with a verb (`computeEffectiveMass()`, `updatePosition()`). Use the property name for a getter (`mass()`) and `set` for its setter (`setMass()`). Start boolean queries with `is`, `has` or `can`, as in `isActive()` and `hasContact()`.
@@ -26,7 +26,7 @@
 Apply the same vocabulary to declarations, definitions, lambda parameters, kernel arguments and local variables.
 
 - Use `Index` for an object's identifier in its source table or local coordinate system, `Row` for a location in a reordered or packed table, `Offset` for a distance from a stated origin and `Count` for a length. A `sortedParticleRow` resolves to a `slaveParticleIndex`. Keep them separate even when both are integers.
-- Use `Begin` and `End` for half-open ranges. An inclusive prefix sum supplies the exclusive end offset. Use `minimum` and `maximum` for inclusive geometric limits. A grid level and a grid cell have different indices.
+- Use `Begin` and `End` for half-open ranges. An inclusive prefix sum supplies the exclusive end offset. Use `minimum` and `maximum` for inclusive geometric limits. Use separate indices for a spatial grid level and a cell in that level.
 - Identify the owner and target with `master` and `slave`. Use the particle type when it identifies the role unambiguously. Distinguish `surfaceNodeWorldPosition`, `queryLocalPosition`, `foldedMasterPosition` and `nearestSdfGridNodeOffset`. Record units and direction in the declaration when needed.
 - Distinguish a physical radius, a surface-node bounding radius and a conservative search bound. Use `particleVerletSkin` and `surfaceNodeVerletSkin` for the two buffer distances. When several batches share a signature, include the pair type, for example `sphereLevelSetVerletSkin`. Mark squared distances explicitly.
 - Use `find` for lookup, `detect` for a geometric contact test and `launchSearch` for parallel contact production. Keep `launchUpdateParticleSpatialGridCellMapping` distinct from the initial grid `build`. Use `hasEligible…Pairs` for model eligibility and `hasValid…` for cache state. A search may be eligible and return zero contacts.
@@ -101,7 +101,9 @@ Each header includes its own dependencies directly. Including the matching heade
 - Put SI units in square brackets at the end of parameter and member descriptions, as in `Mass density [kg/m³].`.
 - Place a short member comment after the declaration with `///<`. Record units, reference frame, sign convention or accumulation interval as appropriate. In `.cpp` files, use `//` to explain the reason for an algorithm choice or special case.
 
-The following header and implementation illustrate the conventions.
+The following example splits `ContactPair` between its header and implementation.
+
+**ContactPair.h**
 
 ```cpp
 /// @file ContactPair.h
@@ -109,9 +111,11 @@ The following header and implementation illustrate the conventions.
 
 #include "math/Constants.h"
 
-namespace fundem {
+namespace fundem
+{
     /// Tracks the interaction between two particles for the lifetime of their contact.
-    class ContactPair {
+    class ContactPair
+    {
     public:
         /// Accumulates the normal impulse over one time step.
         /// @param normalForce Normal force, positive in compression [N].
@@ -127,15 +131,20 @@ namespace fundem {
 } // namespace fundem
 ```
 
+**ContactPair.cpp**
+
 ```cpp
 #include "ContactPair.h"
 
-namespace fundem {
-    void ContactPair::accumulateNormalImpulse(Real normalForce, Real timeStep) {
+namespace fundem
+{
+    void ContactPair::accumulateNormalImpulse(Real normalForce, Real timeStep)
+    {
         normalImpulse_ += normalForce * timeStep;
     }
 
-    Real ContactPair::normalImpulse() const {
+    Real ContactPair::normalImpulse() const
+    {
         return normalImpulse_;
     }
 } // namespace fundem

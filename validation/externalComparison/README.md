@@ -1,7 +1,7 @@
 # LAMMPS and PFC comparisons
 
-Run 35 LAMMPS benchmarks and three PFC restitution benchmarks with the
-FunDEMGamma CPU solver. Each case runs on one CPU thread at the nominal
+Compare FunDEMGamma with 35 published LAMMPS cases and three cases
+based on the analytical restitution curve in the PFC documentation. Each case runs on one CPU thread at the nominal
 time step and again at half that step for the same duration. All reference
 data needed for the comparison are included here. The scripts do not run
 either external solver.
@@ -39,7 +39,8 @@ updates the actual particles after the callback returns.
 From a Git checkout of FunDEMGamma, use CMake, Ninja, a C++17 compiler,
 Python 3 and Gnuplot with Cairo support. The final PDF also requires the
 [LaTeX tools and packages listed in the report guide](report/README.md).
-Choose a new directory for each campaign.
+The commands create a new temporary directory and print its path. Copy
+the results you want to keep to permanent storage before removing it.
 
 ~~~sh
 build_dir=../.build/FunDEMGamma/external-comparison-release
@@ -47,7 +48,9 @@ cmake -S . -B "$build_dir" -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DFUNDEMGAMMA_ENABLE_CUDA=OFF -DFUNDEMGAMMA_BUILD_VALIDATIONS=ON
 cmake --build "$build_dir" --target externalComparison --parallel
 
-run_dir="$(mktemp -d /tmp/fundem-external-XXXXXX)/runs"
+campaign_dir="$(mktemp -d /tmp/fundem-external-XXXXXX)" || exit 1
+run_dir="$campaign_dir/runs"
+printf 'Results directory: %s\n' "$run_dir"
 python3 validation/externalComparison/runCampaign.py \
   "$build_dir/validation/externalComparison/externalComparison" "$run_dir"
 python3 validation/externalComparison/pfcMetrics.py "$run_dir"
@@ -68,6 +71,22 @@ complete file list.
 
 ## Results
 
-In the recorded comparison, all 76 FunDEMGamma simulations completed with the sphere–level-set contact point at the midpoint of the penetration segment. All 35 LAMMPS cases pass the original declared physical criteria at both integration steps. The nominal-step endpoint velocity errors for the Mindlin sliding-to-rolling cases with friction coefficients of 0.4 and 0.2 are 0.6532% and 0.6547%, respectively. Both are within the 1% criterion and change by less than 0.000002 percentage points when the step is halved.
+The recorded CPU campaign completed 76 simulations across 38 cases.
+The sphere–level-set contact point was at the midpoint of the penetration
+segment. The table summarizes those runs. Use the generated tables to
+evaluate your own build.
 
-The PFC Md = 0 cases pass all 36 first-apex restitution comparisons and all 12 supplementary late-time equilibrium checks. The greatest absolute first-apex restitution differences at the nominal and refined steps are 0.008267 and 0.007996, respectively. Both occur at a damping ratio of 0.8 (80% of critical damping).
+| Comparison | Nominal step | Half step |
+| --- | ---: | ---: |
+| LAMMPS cases meeting the physical acceptance criteria | 35 of 35 | 35 of 35 |
+| Largest absolute difference in first-apex restitution, PFC damping mode 0 | 0.008267 | 0.007996 |
+
+The nominal-step endpoint velocity errors for the two Mindlin
+sliding-to-rolling cases were 0.6532% (friction coefficient 0.4) and
+0.6547% (0.2). Both met the 1% criterion. Halving the step changed each
+error by less than 0.000002 percentage points.
+
+Across both step sizes, all 36 first-apex restitution comparisons and
+12 supplementary late-time equilibrium checks passed. The largest
+restitution differences occurred at a damping ratio of 0.8. Restitution
+is dimensionless, so the table reports absolute differences.

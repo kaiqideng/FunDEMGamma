@@ -5,22 +5,29 @@
 [Ubuntu and WSL 2 quick start](QuickStart-Ubuntu-WSL.md) ·
 [macOS quick start](QuickStart-macOS.md)
 
+A case is a C++ class that describes one simulation. This guide shows how
+to drop a sphere under gravity, inspect the output and continue the run.
+
+**Use a dedicated output directory.** In a build with HDF5, the first
+initialization clears that directory, including unrelated files. See
+[which checkpoints are preserved](#continue-from-a-fast-start-archive).
+
 - [Select solver settings](#solver-settings-in-configure)
 - [Register model objects and run a falling sphere](#model-classes-to-configure-and-add)
 - [Continue from a fast-start archive](#continue-from-a-fast-start-archive)
 - [Add motion and load callbacks](#optional-callbacks)
 - [Build a separate CMake project](#build-your-own-case)
 
-Include [`solver/DEMSolver.h`](../src/solver/DEMSolver.h), derive a case class
-from `fundem::DEMSolver`, and override `configure()`. In `main()`, create the
-case, call `configure()`, and then call `run()`. The solver initializes,
-advances, and finalizes the run. Keep these calls on the same host thread.
-The execution setters select the OpenMP thread count or CUDA device on that thread.
-
-See the [Configuration API](Configuration.md) for the full list of model
-classes, setters, getters, and registration order.
-
 ## Solver settings in configure()
+
+Derive your case from [`fundem::DEMSolver`](../src/solver/DEMSolver.h).
+Override `configure()` to call the protected methods below. In `main()`,
+call `configure()` and then `run()` on the same thread. The execution
+settings apply to that thread. The solver handles initialization, time
+integration and finalization inside `run()`.
+
+See the [configuration reference](Configuration.md) for units, defaults
+and constraints.
 
 | What you configure | Calls on the derived solver |
 | --- | --- |
@@ -31,10 +38,15 @@ classes, setters, getters, and registration order.
 | Integration | `setTimeStep(timeStep)` in seconds and `addSteps(stepCount)` to set the stopping step relative to the current step |
 | Output | `setOutputDirectory(directory)`, `setAnimationOutputIntervalSteps(intervalSteps)`, and `setAnimationOutputFields(fields)` with an `AnimationOutputFields` object |
 
-Set execution and output options before the first initialization. Animation
-intervals are positive step counts, and the stopping step follows the same
-animation cadence as every other step. With HDF5 enabled, completing a run
-with steps writes `restart.fstart` regardless of the animation cadence.
+Set execution, output, domain bounds and periodic axes before the first
+successful initialization. These settings then stay fixed for that solver.
+The domain bounds define the search region. For a physical floor or a
+container, add a wall geometry and a level-set particle.
+
+With HDF5, a new run with steps writes a frame at step zero and at each
+positive multiple of the animation interval. There is no extra frame
+when the stopping step falls between intervals. A successful run
+still writes `restart.fstart`. Without HDF5 the solver advances in memory.
 
 ## Model classes to configure and add
 
@@ -43,13 +55,14 @@ the indices returned by the same solver when binding dependent objects.
 
 | Add in this order | What to customize |
 | --- | --- |
-| `ParticleMaterial` and `BondMaterial` | Set particle density and elastic properties, or bond stiffness and fracture parameters. Save the indices from `add(material)`. |
+| `ParticleMaterial` and `BondMaterial` | Set particle density and elastic properties, or bond elastic and fracture properties. Save the indices from `add(material)`. |
 | `LinearContactMaterial` and `LevelSetContactMaterial` | Bind the material pair with `setParticleMaterialIndices(particleMaterials(), firstIndex, secondIndex)`. Set the stiffness, damping and friction for that pair. The linear law covers contacts involving spheres. The level-set law covers contacts between level-set particles. |
 | Level-set geometry | Prepare a `GeometryInput` or use a class such as `levelset::PlaneWall` or `levelset::TriangleMesh`. Build the level-set grid with `buildLevelsetGrid(...)` on those shapes before calling `add(geometry)`. |
 | `Sphere` and `LevelSetParticle` | Set position, orientation and initial velocities. Bind a sphere with `setRadiusAndParticleMaterialIndex(particleMaterials(), radius, materialIndex)`. Bind a level-set particle with `setGeometryAndParticleMaterialIndices(geometries(), particleMaterials(), geometryIndex, materialIndex)`. |
 | `Bond` | Bind the two registered particles with `setParticlePair(...)` using `spheres()` or `levelSetParticles()`. Set the bond material, cross section and stiffness before `add(bond)`. |
 
-This minimal CPU example adds one falling sphere.
+Save this CPU example as `main.cpp`. It simulates 0.2 s of free fall.
+The sphere starts at rest and has no wall beneath it.
 
 ~~~cpp
 #include "solver/DEMSolver.h"
@@ -87,6 +100,11 @@ int main()
     solver.run();
 }
 ~~~
+
+With HDF5, expect 41 frames at steps 0, 50, …, 2,000. Load
+`particle-case-output/animation/animation.pvsm` in ParaView 6 or later.
+At the last frame, the sphere center should be at approximately
+`z = 0.5 − 0.5 × 9.81 × 0.2² = 0.3038 m`.
 
 See the [sphere rebound](../tutorial/sphereBounce/sphereBounce.cpp) for a fixed
 plane and linear contact, the [Gömböc](../tutorial/gombocDrop/gombocDrop.cpp) for
@@ -140,19 +158,32 @@ step from `*evaluationStepDevice` in a kernel on the supplied stream.
 
 ## Build your own case
 
-A separate CMake project can place the FunDEMGamma checkout beside its
-`main.cpp` and use the source target directly.
+Place `main.cpp`, `CMakeLists.txt` and the `FunDEMGamma/` checkout in one
+directory. Use this `CMakeLists.txt` for the CPU example.
 
 ~~~cmake
 cmake_minimum_required(VERSION 3.24)
-project(ParticleCase LANGUAGES CXX CUDA)
+project(ParticleCase LANGUAGES CXX)
 
 add_subdirectory(FunDEMGamma)
 add_executable(particleCase main.cpp)
 target_link_libraries(particleCase PRIVATE FunDEMGamma::FunDEMGamma)
 ~~~
 
-For a CPU-only application, declare `project(ParticleCase LANGUAGES CXX)`
-and configure its build with `-DFUNDEMGAMMA_ENABLE_CUDA=OFF`. Include
-`"solver/DEMSolver.h"` in C++ code. The [design notes](../DESIGN.md) cover source
-organization, the storage layout, and solver conventions.
+From that directory, run these commands with Ninja and a C++17 compiler.
+
+~~~sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFUNDEMGAMMA_ENABLE_CUDA=OFF
+cmake --build build --target particleCase
+./build/particleCase
+~~~
+
+On Windows, use a developer shell and run `./build/particleCase.exe`. The
+example writes its output relative to your working directory when CMake
+finds HDF5. Follow the [platform guides](README.md#build-and-run) for the
+HDF5 development package.
+
+For GPU or Hybrid execution, add `CUDA` to the project's `LANGUAGES` list,
+configure a separate build directory with `-DFUNDEMGAMMA_ENABLE_CUDA=ON`
+and select the desired backend in `configure()`. Building with CUDA alone
+leaves this example on the CPU.

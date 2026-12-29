@@ -7,18 +7,21 @@ to one liquid shared by initial particles and circular inlets.
 
 ## Reproduce
 
-Configure FunDEMGamma with the pinned CPU SPHinXsys dependency, HDF5 and
-`FUNDEMGAMMA_BUILD_VALIDATIONS=ON`. Run the following from the source
-root with a single-configuration build. Choose a fresh output directory.
+Follow the [SPH–DEM build guide](../../doc/README.md#build-and-run)
+for your platform. Use the pinned SPHinXsys dependency, HDF5 and
+`FUNDEMGAMMA_BUILD_VALIDATIONS=ON`. The cases below run on the CPU.
+Use Bash from the source root. Replace `/path/to/build` with the absolute
+path to your configured build. Python 3 is required for analysis. Install
+NumPy, h5py and Pillow for the final plotting command.
 
 ```bash
-build="$PWD/build"
-out="$PWD/capillary-results"
+build="/path/to/build"
+out=$(mktemp -d "$build/capillary-results.XXXXXX") || exit 1
+printf 'Results directory: %s\n' "$out"
 cmake --build "$build" --target capillaryDroplet capillaryJet
 bin="$build/validation/sphSurfaceTension"
 scripts="$PWD/validation/sphSurfaceTension"
-mkdir -p "$out"
-cd "$out"
+cd "$out" || exit 1
 for n in 8 10; do
     "$bin/capillaryDroplet" static "r$n/static" "$n" 2
     "$bin/capillaryDroplet" oscillating "r$n/oscillating" "$n" 2
@@ -32,8 +35,8 @@ python3 "$scripts/plotCapillaryJet.py" jet/r4/long jet/r4/short jet/r4/off jet/r
     --resolution 4 --refined-long jet/r5/long --refined-resolution 5
 ```
 
-The droplet summary uses the Python standard library. The optional jet
-plot and frame checks use NumPy, h5py and Pillow.
+The droplet summary is saved in `droplets.csv`. The final command checks
+the jet data against the saved frames and produces a plot under `jet/r4/`.
 
 ## Model
 
@@ -75,7 +78,7 @@ successive zero crossings of the centered quadrupole at distinct
 position commit times. The finite-amplitude viscous motion has a
 different waveform from the linear inviscid solution.
 
-| Nominal R/Δx | Particles | Pressure (Pa) | Abs. error | Period (ms) | Abs. error | Mean RMS speed at rest (m/s) |
+| Nominal R/Δx | Particles | Pressure (Pa) | Pressure error | Period (ms) | Period error | Mean RMS speed at rest (m/s) |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 8 | 2,176 | 149.12 | 3.56% | 8.213 | 0.79% | 0.0239 |
 | 10 | 4,224 | 146.60 | 1.81% | 8.628 | 4.21% | 0.0260 |

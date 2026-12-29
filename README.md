@@ -1,49 +1,67 @@
 # FunDEMGamma
 
-FunDEMGamma is an open-source C++17 library for the discrete element
-method (DEM). You can model spheres and irregular particles together,
-simulate frictional contact and bond fracture, and apply periodic
-boundaries. The solver represents irregular shapes with level sets.
+FunDEMGamma is an open-source C++17 library for the discrete element method
+(DEM). Model spheres and irregular particles in the same simulation, calculate
+contact forces, simulate bond fracture, and track particle motion. Irregular particles
+use level sets. The optional SPH–DEM solver adds fluid flow and two-way coupling
+between a fluid and moving solids.
+
+Looking for the Windows applications? [Download FunDEM or FunDEMSPH](https://github.com/kaiqideng/FunDEMSoftware#download-for-windows-x64).
+The instructions below are for building the library and writing C++ simulations.
 
 ## Getting started
 
-Start with the [sphere rebound tutorial](tutorial/sphereBounce/README.md).
-Choose a build guide for [Windows](doc/QuickStart-Windows.md),
-[Ubuntu or WSL 2](doc/QuickStart-Ubuntu-WSL.md) or
-[macOS](doc/QuickStart-macOS.md). The tutorial runs on the CPU and uses
-HDF5 to save a ParaView animation and a restart archive.
+Choose your platform and build the [sphere rebound tutorial](tutorial/sphereBounce/README.md)
+first. A CPU-only build needs no CUDA installation. For this tutorial, install
+the HDF5 development files before configuring CMake and use ParaView 6 or later
+to play the animation.
 
-**Use a dedicated output directory.** With HDF5 enabled, the first
-initialization clears the directory, including unrelated files. See
-[which checkpoints it preserves](doc/Model-Setup.md#continue-from-a-fast-start-archive).
+| Platform | DEM | Fluid flow and SPH–DEM |
+| --- | --- | --- |
+| Windows x64 | [CPU or CUDA](doc/QuickStart-Windows.md) | [CPU and NVIDIA GPU](doc/DEMSPH-Windows.md) |
+| Ubuntu or WSL 2 | [CPU or CUDA](doc/QuickStart-Ubuntu-WSL.md) | [CPU or NVIDIA GPU](doc/DEMSPH-Ubuntu-WSL.md) |
+| macOS | [CPU](doc/QuickStart-macOS.md) | [CPU](doc/DEMSPH-macOS.md) |
+
+After the run, open `sphereBounce-output/animation/animation.pvsm` beside
+the tutorial executable with **File → Load State** in ParaView. Press **Play**.
+The sphere falls onto a plane and rebounds. The run also saves
+`sphereBounce-output/restart.fstart` for continuation.
+
+> **Use a dedicated output folder.** With HDF5 enabled, the solver clears
+> this folder on first initialization, including unrelated files. See
+> [which checkpoints it preserves](doc/Model-Setup.md#continue-from-a-fast-start-archive).
 
 ## Execution modes
 
-- **CPU** — Set `FUNDEMGAMMA_ENABLE_CUDA=OFF` to build without CUDA. OpenMP
-  enables multithreading when available.
-- **GPU and Hybrid** — Both modes require CUDA Toolkit 12.0 or newer.
-  GPU mode runs DEM on one NVIDIA GPU. In Hybrid mode, the GPU handles
-  spheres and contacts involving spheres. The CPU handles level-set
-  particle motion and contacts between level-set particles.
+CMake enables CUDA by default. Set `-DFUNDEMGAMMA_ENABLE_CUDA=OFF` for
+a CPU-only build. Choose the execution mode in your case's `configure()`
+method. Both DEM tutorials select one CPU thread, even in a CUDA build.
+
+| DEM mode | Example call | Where the work runs |
+| --- | --- | --- |
+| CPU | `setExecutionCpu(4)` | CPU, with multiple threads when OpenMP is available |
+| GPU | `setExecutionGpu(0)` | One NVIDIA GPU |
+| Hybrid | `setExecutionHybrid(4, 0)` | GPU for spheres and pairs involving a sphere. CPU for level-set particles and pairs of two level-set particles. |
+
+GPU and Hybrid builds require CUDA Toolkit 12.0 or later. The examples above
+request four CPU threads or select GPU 0 where applicable.
 
 ## Fluid coupling
 
-The optional solver couples smoothed particle hydrodynamics (SPH) with
-DEM using double-precision 3D operators from SPHinXsys. It supports fluid
-flow with fixed or moving walls, two-way coupling with multiple rigid
-bodies, circular jets, free-surface tension in a single liquid and coupled
-restarts. Run on the CPU or use an NVIDIA GPU on
-[native Windows](doc/DEMSPH-Windows.md) or
-[Ubuntu or WSL 2](doc/DEMSPH-Ubuntu-WSL.md#enable-nvidia-gpu-execution).
+FunDEMGamma uses double-precision 3D operators from
+[SPHinXsys](https://github.com/Xiangyu-Hu/SPHinXsys) for one liquid.
+Model fixed and moving walls, multiple rigid bodies, circular jets and
+free-surface tension. Choose CPU or GPU execution for the coupled solver.
+GPU coupling requires a separate SYCL build of the pinned SPHinXsys revision.
+Follow the SPH–DEM guide for your platform above.
 
 ## Documentation
 
-- [Build and run](doc/README.md#build-and-run) on native Windows, Ubuntu,
-  Windows with WSL 2, or macOS.
-- [Configure a C++ model](doc/README.md#configure-a-model) for DEM or SPH–DEM.
-- [Follow a tutorial or reproduce a validation case](doc/README.md#tutorials-and-validation).
-- [Explore the solver architecture](DESIGN.md) for data layout, execution
-  backends and code conventions.
+- [Write a C++ case](doc/Model-Setup.md) and link it to the library.
+- [Configure DEM](doc/Configuration.md) or [SPH–DEM](doc/SPHDEM-Configuration.md).
+- [Import an irregular particle from an OBJ mesh](tutorial/gombocDrop/README.md).
+- [Reproduce numerical comparisons](validation/README.md) and interpret the results.
+- [Explore the solver design](DESIGN.md) or browse the [documentation index](doc/README.md).
 
 ## License
 

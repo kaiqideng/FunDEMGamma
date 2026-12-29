@@ -5,12 +5,15 @@ at runtime. The executable runs directly on Windows. Both modes use one
 double-precision 3D SPHinXsys library.
 
 For a standalone DEM case, use the [Windows quick start](QuickStart-Windows.md).
-The fluid examples below require the additional SYCL toolchain for GPU execution.
+This guide builds both execution modes together. The GPU backend needs
+the additional SYCL toolchain. If you want to run the Windows application
+without building the library, [download FunDEMSPH](https://github.com/kaiqideng/FunDEMSoftware#download-for-windows-x64).
 
 ## Prepare the toolchains
 
 Start a **Developer PowerShell for VS 2022** with the x64 host and target.
-Run the commands below from the FunDEMGamma source root. Use CMake 3.24 or
+Run the commands below from the FunDEMGamma source root. If you need a
+checkout, follow [Prepare the checkout](QuickStart-Windows.md#prepare-the-checkout). Use CMake 3.24 or
 newer with Ninja, Git, the MSVC C++ tools and Windows SDK. Install the
 following dependencies for x64.
 
@@ -115,22 +118,23 @@ register all SPHinXsys kernels. Link your own executable to
 ## Run the square-column example
 
 Run from a fresh result directory. Leave the DLL paths and adapter selection
-in the current shell. Use `gpu` for GPU 0 or replace it with a thread count
+in the current shell. The command below runs 2,500 steps (0.05 s). Use `gpu` for GPU 0 or replace it with a thread count
 such as `8` for a CPU run in a separate directory.
 
 ```powershell
 $run = New-Item -ItemType Directory -Path (Join-Path $build 'column-gpu') -ErrorAction Stop
 Push-Location $run.FullName
 try {
-    & "$build/sph/example/sphWaterImpactSquareColumn.exe" 320 gpu none
+    & "$build/sph/example/sphWaterImpactSquareColumn.exe" 2500 gpu none
 } finally {
     Pop-Location
 }
 ```
 
-This 320-step run writes only the initial animation frame. To see the
-fluid move in ParaView, run at least 2,500 steps in a fresh directory and
-open `output/animation/coupling.pvsm` with **File → Load State**.
+With HDF5 enabled, the run writes two frames. In ParaView 6 or later, choose
+**File → Load State** and open `column-gpu/output/animation/coupling.pvsm`
+under the build directory. A shorter run of 320 steps records only the
+initial frame. Use a new result folder when repeating the example.
 See the [water impact examples](../sph/example/README.md) for the full case.
 
 The example retains 80,376 fluid particles. Use `setExecutionGpu(0)` or
