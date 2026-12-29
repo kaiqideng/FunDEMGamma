@@ -1,78 +1,77 @@
 # FunDEMGamma Tutorial 2 · Gömböc drop and self-righting
 
-The Gömböc falls onto a fixed horizontal plane and rocks toward its stable
-equilibrium orientation. Separate signed-distance fields represent the
-geometry of the moving Gömböc and the fixed plane. The [tutorial](gombocDrop.cpp)
-runs on one CPU thread.
+This tutorial models a Gömböc released from rest above a fixed horizontal
+plane. After impact, the body rocks toward its stable equilibrium
+orientation. The [C++ example](gombocDrop.cpp) uses one CPU thread.
+
+## Model setup
+
+1. Load the triangular mesh from [Gomboc.obj](Gomboc.obj) with
+   `TriangleMesh::loadOBJ()`. The mesh contains 7,890 vertices and
+   15,776 triangles.
+2. Call `buildLevelsetGrid()` with a grid spacing of 2.3125 mm. This step
+   constructs the signed-distance field that represents the particle
+   geometry, computes the mass properties and shifts the local origin to
+   the center of mass. The zero level set defines the particle surface.
+3. Assign the geometry and material to the moving particle. Set its center
+   of mass to (0, 0, 0.1) m and apply the initial orientation specified in
+   `configure()`.
+4. Define the floor with `PlaneWall`. The fixed 1 m × 1 m plane lies at
+   z = 0 with its normal along +z. The contact law acts between the two
+   level-set particles.
+
+| Parameter | Value |
+| --- | --- |
+| Gömböc density | 2,400 kg/m³ |
+| Gravitational acceleration | (0, 0, −9.81) m/s² |
+| Normal stiffness per unit area | 2.4 × 10¹⁰ N/m³ |
+| Tangential stiffness per unit area | 7.1 × 10⁹ N/m³ |
+| Tangential friction coefficient | 0.1 |
+| Coefficient of restitution | 0.7 |
+| Time step | 0.00005 s |
+| Animation interval | 1,000 steps (0.05 s) |
 
 ## Run the tutorial
 
 Follow the [build guide for your platform](../../doc/README.md#build-and-run).
-CMake creates the target when it finds the HDF5 development files and copies
-[`Gomboc.obj`](Gomboc.obj) beside the executable.
+The `gombocDrop` target requires `FUNDEMGAMMA_BUILD_TUTORIALS=ON` and
+HDF5 development files. CMake places `Gomboc.obj` beside the executable.
+Run the following commands from the build directory.
 
 > [!WARNING]
-> Use a dedicated output directory. On first initialization the solver
-> deletes its contents except for
+> Use a dedicated output directory. On first initialization, the solver
+> clears its contents except for
 > [protected checkpoints](../../doc/Model-Setup.md#continue-from-a-fast-start-archive).
-> Store the input mesh outside this directory.
+> Keep the input mesh outside this directory.
 
-To inspect the initial drop and first impact, run 10,000 steps from the
-build directory. This configuration records 11 frames over 0.5 s in
-`gomboc-preview/`.
-
-~~~sh
-./tutorial/gombocDrop/gombocDrop ./tutorial/gombocDrop/Gomboc.obj gomboc-preview 10000
-~~~
-
-On Windows, append `.exe` to the executable name. For a different mesh
-or duration, use `gombocDrop OBJ_PATH OUTPUT_DIRECTORY [STEPS]`. Supply
-both paths together. `STEPS` must be a positive integer.
-
-For the full simulation, run the executable without arguments. The default
-case simulates 120 s and writes 2,401 frames to `gombocDrop-output/` beside
-the executable.
+### Full simulation
 
 | Platform | Command |
 | --- | --- |
 | Ubuntu, WSL 2 or macOS | `./tutorial/gombocDrop/gombocDrop` |
 | Windows | `./tutorial/gombocDrop/gombocDrop.exe` |
 
-The program prints the absolute animation path at startup. In ParaView 6
-or later, choose **File → Load State**, open `animation/animation.pvsm`
-in the output folder and press **Play**. The separate `restart.fstart`
-file lets you [continue the simulation](../../doc/Model-Setup.md#continue-from-a-fast-start-archive).
+The default run advances 2,400,000 steps (120 s) and records 2,401 frames
+in `gombocDrop-output/` beside the executable.
 
-## Model parameters
+### Short simulation
 
-| Parameter | Value |
-| --- | --- |
-| Initial center of mass | (0, 0, 0.1) m |
-| Initial mesh rotation | (−87.1886819°, −52.5462996°, −161.4623206°), composed as Z × Y × X |
-| Initial linear and angular velocities | Zero |
-| Moving-body density | 2,400 kg/m³ |
-| Ground | Fixed 1 m square plane at z = 0, normal +z |
-| Gravity | (0, 0, −9.81) m/s² |
-| Search domain | Nonperiodic on all axes |
-| Normal stiffness per unit area | 2.4 × 10¹⁰ N/m³ |
-| Tangential stiffness per unit area | 7.1 × 10⁹ N/m³ |
-| Tangential friction coefficient | 0.1 |
-| Coefficient of restitution | 0.7 |
-| Time step | 0.00005 s |
-| Duration | 2,400,000 steps (120 s) |
-| Animation interval | 1,000 steps (0.05 s) |
+To inspect the initial drop and first impact, specify the mesh, output
+directory and step count. On Windows, append `.exe` to the executable name.
 
-The ceramic and floor materials use a Young's modulus of 1 GPa and a
-Poisson's ratio of 0.25. The solver treats the floor as a body of infinite mass. Its signed-distance field
-is positive above the plane and sampled at 0.1 m spacing with two padding
-nodes per side.
+~~~sh
+./tutorial/gombocDrop/gombocDrop ./tutorial/gombocDrop/Gomboc.obj ./gomboc-drop-short 10000
+~~~
 
-## Mesh source
+This run advances 10,000 steps (0.5 s) and records 11 frames, including
+the initial state. Omitting the step count retains the default duration.
 
-The [surface mesh](Gomboc.obj) and release orientation come from the original
-Gömböc self-righting example in FunDEMSoftware (Example 1,
-`gombocSelfRighting.fundem.json`).
-The mesh has 7,890 vertices and 15,776 triangles. The importer samples
-the signed distance at 0.0023125 m spacing,
-computes volume and inertia, and centers the geometry at its computed
-center of mass.
+## Inspect the results
+
+Open `animation/animation.pvsm` in the output directory to inspect the
+motion. Use the full recording to follow the change in orientation after
+successive contacts with the floor.
+
+The solver also saves `restart.fstart` in the output directory. To continue
+from this state, use [`loadFastStart()` in a C++ case](../../doc/Model-Setup.md#continue-from-a-fast-start-archive).
+The `gombocDrop` command-line interface does not accept checkpoint files.

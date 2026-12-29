@@ -16,7 +16,7 @@ namespace
 
     constexpr std::size_t k_stepCount = 2400000;
 
-    /// Sets up the Gömböc and the fixed floor from FunDEMSoftware Example 1.
+    /// Simulates the drop and self-righting motion of a Gömböc on a fixed plane.
     class GombocDrop final : public DEMSolver
     {
     public:
@@ -27,12 +27,11 @@ namespace
             setOutputDirectory(outputDirectory.string());
         }
 
-        /// Configures the free-boundary CPU run with the Example 1 release pose.
+        /// Defines the level-set geometries, contact law and initial pose.
         void configure() override
         {
             setExecutionCpu(1);
-            // The centered 1 m floor encloses both initial bounding spheres.
-            // The software pads each side of this free domain by 5% of its span.
+            // The domain half-width is 1.1 times the half-diagonal of the square floor.
             constexpr Real k_domainHalfLength = 0.7778174593052023;
             setDomain({-k_domainHalfLength, -k_domainHalfLength, -k_domainHalfLength},
                       {k_domainHalfLength, k_domainHalfLength, k_domainHalfLength});
