@@ -11,17 +11,15 @@ The instructions below are for building the library and writing C++ simulations.
 
 ## Getting started
 
-Choose your platform and build the [sphere rebound tutorial](tutorial/sphereBounce/README.md)
-first. A CPU-only build needs no CUDA installation. For this tutorial, install
-the HDF5 development files before configuring CMake and use ParaView 6 or later
-to play the animation.
+Choose your operating system and follow the corresponding installation guide.
 
-| Platform | DEM | Fluid flow and SPH–DEM |
+| Operating system | DEM | SPH–DEM |
 | --- | --- | --- |
-| Windows x64 | [CPU or CUDA](doc/QuickStart-Windows.md) | [CPU and NVIDIA GPU](doc/DEMSPH-Windows.md) |
-| Ubuntu or WSL 2 | [CPU or CUDA](doc/QuickStart-Ubuntu-WSL.md) | [CPU or NVIDIA GPU](doc/DEMSPH-Ubuntu-WSL.md) |
-| macOS | [CPU](doc/QuickStart-macOS.md) | [CPU](doc/DEMSPH-macOS.md) |
+| Windows | [Getting started](doc/QuickStart-Windows.md) | [Getting started](doc/DEMSPH-Windows.md) |
+| Ubuntu / WSL 2 | [Getting started](doc/QuickStart-Ubuntu-WSL.md) | [Getting started](doc/DEMSPH-Ubuntu-WSL.md) |
+| macOS | [Getting started](doc/QuickStart-macOS.md) | [Getting started](doc/DEMSPH-macOS.md) |
 
+For a first DEM simulation, run the [sphere rebound tutorial](tutorial/sphereBounce/README.md).
 After the run, open `sphereBounce-output/animation/animation.pvsm` beside
 the tutorial executable with **File → Load State** in ParaView. Press **Play**.
 The sphere falls onto a plane and rebounds. The run also saves
