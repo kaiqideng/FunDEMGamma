@@ -56,15 +56,15 @@ these settings. Each covers 0.05 s and writes two frames with HDF5 enabled.
 | `2500 8 linear` | CPU, eight threads with OpenMP | Linear |
 
 In ParaView 6 or later, select **File → Load State** and open
-`output/animation/coupling.pvsm`. The wall-load log is
-`output/diagnostics/wall_loads.csv`, where level-set row 0 is the tank and
+`output/visualization/scene.pvsm`. The wall-load log is
+`output/time_series/wall_loads.csv`, where level-set row 0 is the tank and
 row 1 is the fixed column. For the streamwise force on the column,
 filter on `level_set_row = 1` and plot `force_x` (N) against `dem_time` (s).
 Use `load_sample_time` to identify repeated samples of the same fluid
 load across DEM steps.
 
 With HDF5, the completed run also saves
-`output/restart.fstart` and `output/restart.sph.<checkpoint_id>.fstart`.
+`output/checkpoint/restart.fstart` and `output/checkpoint/restart.sph.<checkpoint_id>.fstart`.
 Keep both files together for a restart and pass the main archive to `loadFastStart()`.
 
 ## Water impact on three stacked boxes
@@ -100,8 +100,8 @@ mkdir three-box-run &&
 
 The arguments are `[steps] [cpuThreads|gpu]`. Pass `400 8` or `400 gpu` to
 run for 0.02 s and record the starting and ending configurations with HDF5.
-With HDF5 enabled, the joint ParaView scene is `output/animation/coupling.pvsm`.
-`output/diagnostics/box_motion.csv` records the box centroids, velocities,
+With HDF5 enabled, the joint ParaView scene is `output/visualization/scene.pvsm`.
+`output/time_series/box_motion.csv` records the box centroids, velocities,
 orientations and the latest fluid forces at each sampled DEM step.
 The `sph_fx_n`, `sph_fy_n` and `sph_fz_n` columns exclude gravity and
 solid contact forces. Box IDs 1, 2 and 3 identify the bottom,

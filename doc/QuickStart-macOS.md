@@ -34,7 +34,7 @@ cd FunDEMGamma
 ```
 
 Configure and build the sphere rebound tutorial. HDF5 enables the tutorial
-target, animation, and the `restart.fstart` archive. This first build uses one
+target, animation, and the `checkpoint/restart.fstart` archive. This build uses one
 CPU thread. Keep unrelated files out of the tutorial's output directory.
 The first initialization [clears the directory except for protected checkpoints](Model-Setup.md#continue-from-a-fast-start-archive).
 
@@ -59,8 +59,8 @@ cd "$dem_build"
 
 The tutorial writes its results under
 `$dem_build/tutorial/sphereBounce/sphereBounce-output/`. Its ParaView scene
-is `animation/animation.pvsm` within that directory. Expect 401 frames,
-including step zero, plus `restart.fstart` in the output directory.
+is `visualization/scene.pvsm` within that directory. Expect 401 frames,
+including step zero, plus `checkpoint/restart.fstart`.
 See [sphere rebound settings](../tutorial/sphereBounce/README.md).
 
 If Ninja reports an unknown `sphereBounce` target, check that
@@ -102,13 +102,13 @@ more threads. See the [DEM model setup guide](Model-Setup.md) for a custom case.
 ## 4. View the results
 
 Install ParaView 6 or later for your Mac's architecture. In ParaView, choose
-**File → Load State**. Open `animation.pvsm` for DEM or `coupling.pvsm` for
-SPH–DEM, then press **Play**.
+**File → Load State**. For both DEM and SPH–DEM, open
+`visualization/scene.pvsm` in the output directory and press **Play**.
 [ParaView downloads](https://www.paraview.org/download/)
 
-If you move results, move the entire `animation/` directory together.
+If you move results, move the entire `visualization/` directory together.
 In the load-state dialog, choose **Search files under specified directory**
-and select the relocated `animation/` directory so ParaView can resolve the
+and select the relocated `visualization/` directory so ParaView can resolve the
 frame series and geometry library.
 [ParaView state files](https://docs.paraview.org/en/latest/UsersGuide/savingResults.html)
 

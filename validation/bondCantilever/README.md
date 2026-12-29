@@ -41,12 +41,12 @@ printf 'Results directory: %s\n' "$run_dir"
 
 "$build_dir/validation/bondCantilever/bondCantilever" "$run_dir"
 gnuplot -c validation/bondCantilever/plotTipDisplacement.gp \
-  "$run_dir/tipDisplacement.csv" "$run_dir/tipDisplacement.png"
+  "$run_dir/time_series/tipDisplacement.csv" "$run_dir/tipDisplacement.png"
 ~~~
 
-The solver samples the free-end position in the load callback and writes
-`tipDisplacement.csv` alongside the final `restart.fstart`. The callback
-checks the fixed center at each sample. The CSV stores
+The load callback samples the free-end position and checks the fixed
+center at each sample. The solver saves `checkpoint/restart.fstart` at
+completion. The case then writes `time_series/tipDisplacement.csv` with
 both displacements in meters and the applied force in newtons. Multiply
 the displacement columns by 1,000 to compare them with the values below.
 

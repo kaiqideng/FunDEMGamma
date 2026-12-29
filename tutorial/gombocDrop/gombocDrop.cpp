@@ -116,7 +116,7 @@ int main(int argc, char** argv)
         const std::string objPath = argc == 1 ? (tutorialDirectory / "Gomboc.obj").string() : argv[1];
         const auto outputDirectory = argc == 1 ? tutorialDirectory / "gombocDrop-output"
                                                : std::filesystem::absolute(argv[2]);
-        std::cout << "Animation output: " << (outputDirectory / "animation") << std::endl;
+        std::cout << "ParaView scene: " << (outputDirectory / "visualization" / "scene.pvsm") << std::endl;
         GombocDrop solver(outputDirectory, objPath.c_str(), stepCount);
         solver.configure();
         solver.run();

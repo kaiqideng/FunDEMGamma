@@ -1,6 +1,7 @@
 /// @file AnimationOutput.h
 #pragma once
 
+#include "data/AnimationLayout.h"
 #include "geometry/storage/GeometryStorage.h"
 #include "interaction/storage/LevelSetInteractionStorage.h"
 #include "interaction/storage/SphereRelatedInteractionStorage.h"

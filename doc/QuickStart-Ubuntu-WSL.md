@@ -170,22 +170,20 @@ for both tutorials.
 cd "$build_dir"
 ~~~
 
-Each tutorial writes the numbered VTKHDF frames and shared geometry library
-under its output folder's `animation/` directory. Open `animation.pvsm` with
-**File → Load State** in ParaView 6 or later and press **Play**. The scene builds
-the particle surfaces from the saved radii, geometry, and poses. Keep
-`geometry.vtkhdf` beside the numbered `frame_step_*.vtkhdf` files.
-Both tutorials write `restart.fstart` in their output folders when the run
-finishes.
+In ParaView 6 or later, choose **File → Load State**, open
+`visualization/scene.pvsm` in the tutorial's output directory and press
+**Play**. The scene builds the particle surfaces from the saved radii,
+geometry and poses. Keep `geometry.vtkhdf` beside the numbered
+`step_*.vtkhdf` frames in `visualization/dem/`. Both tutorials write
+`checkpoint/restart.fstart` when the run finishes.
 
 Use a directory dedicated to simulation results. The first initialization
-clears old contents while preserving the existing `restart.fstart`, its
-associated extension file, and any archive selected as the input checkpoint.
+clears old contents except for [protected checkpoints](Model-Setup.md#continue-from-a-fast-start-archive).
 Each tutorial page explains how to select a different directory.
 
 For Windows ParaView with a WSL solver, you can pass a dedicated output
 folder on a mounted Windows drive as the last argument to `sphereBounce`.
-If you copy results, keep the entire `animation/` directory together.
+If you copy results, keep the entire `visualization/` directory together.
 Choose **Search files under specified directory** when loading the scene.
 
 ### Tutorial 1. Sphere rebound
@@ -199,9 +197,9 @@ elastically. The case runs for 2 s and saves a frame every 0.005 s.
 ./tutorial/sphereBounce/sphereBounce
 ~~~
 
-Open `tutorial/sphereBounce/sphereBounce-output/animation/animation.pvsm`
+Open `tutorial/sphereBounce/sphereBounce-output/visualization/scene.pvsm`
 from the build directory. The 20,000 steps produce 401 frames including
-step zero. The `restart.fstart` file is one directory above `animation/`.
+step zero.
 
 ### Tutorial 2. Gömböc drop
 
@@ -216,7 +214,7 @@ run covers 120 s at a 0.00005 s time step and saves a frame every 0.05 s.
 ~~~
 
 The executable reads the copy of `Gomboc.obj` placed beside it by CMake.
-Open `tutorial/gombocDrop/gombocDrop-output/animation/animation.pvsm`
+Open `tutorial/gombocDrop/gombocDrop-output/visualization/scene.pvsm`
 from the build directory to view the result.
 
 For a shorter trial, pass the mesh, a separate output directory, and a step
@@ -226,7 +224,7 @@ count. This command runs 10,000 steps (0.5 s) and writes 11 animation frames.
 ./tutorial/gombocDrop/gombocDrop ./tutorial/gombocDrop/Gomboc.obj ./gomboc-drop-short 10000
 ~~~
 
-Open `gomboc-drop-short/animation/animation.pvsm` from the build directory.
+Open `gomboc-drop-short/visualization/scene.pvsm` from the build directory.
 
 ### Other examples and validation cases
 

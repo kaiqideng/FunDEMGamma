@@ -11,9 +11,7 @@
 #include "data/FastStart.h"
 
 #include <exception>
-#include <iomanip>
 #include <iostream>
-#include <sstream>
 #include <system_error>
 #endif
 
@@ -638,7 +636,7 @@ namespace fundem
                 prepareOutputDirectory(outputDirectory, fastStartInputPath_, fastStartInputExtensionPath_);
             }
 
-            writeGeometryLibrary(outputDirectory / "animation" / "geometry.vtkhdf", geometries_);
+            writeGeometryLibrary(outputDirectory / "visualization" / "dem" / "geometry.vtkhdf", geometries_);
 #endif
             state_ = DEMSolverState::Stepping;
             initializeParticleLoads();
@@ -967,7 +965,7 @@ namespace fundem
         }
 
         const auto outputDirectory = std::filesystem::weakly_canonical(std::filesystem::absolute(outputDirectory_));
-        const auto archivePath = outputDirectory / k_fastStartFileName;
+        const auto archivePath = outputDirectory / "checkpoint" / k_fastStartFileName;
         const auto previousExtension = findFastStartExtensionPath(archivePath);
         const FastStartOutput output{
             geometries_, particleMaterials_, bondMaterials_, linearContactMaterials_, levelSetContactMaterials_,
@@ -988,7 +986,7 @@ namespace fundem
         }
         if (!finalFrameDue)
         {
-            writeAnimationScene(outputDirectory / "animation", minimumBoundary_, maximumBoundary_, levelSetParticles_);
+            writeAnimationScene(outputDirectory / "visualization", minimumBoundary_, maximumBoundary_, levelSetParticles_);
         }
 #endif
     }
@@ -1007,10 +1005,8 @@ namespace fundem
 
         try
         {
-            const auto animationDirectory = std::filesystem::path(outputDirectory_) / "animation";
-            std::ostringstream frameName;
-            frameName << "frame_step_" << std::setfill('0') << std::setw(12) << stepIndex_ << ".vtkhdf";
-            const auto framePath = animationDirectory / frameName.str();
+            const auto visualizationDirectory = std::filesystem::path(outputDirectory_) / "visualization";
+            const auto framePath = visualizationDirectory / "dem" / animationFrameName(stepIndex_);
             if (!std::filesystem::exists(framePath))
             {
 #if FUNDEMGAMMA_HAS_CUDA
@@ -1024,7 +1020,7 @@ namespace fundem
             }
             if (refreshScene)
             {
-                writeAnimationScene(animationDirectory, minimumBoundary_, maximumBoundary_, levelSetParticles_);
+                writeAnimationScene(visualizationDirectory, minimumBoundary_, maximumBoundary_, levelSetParticles_);
             }
         }
         catch (...)

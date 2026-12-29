@@ -19,9 +19,9 @@ For the Windows desktop applications, see [FunDEM and FunDEMSPH](https://github.
 - **SPH–DEM builds.** Use the SPHinXsys revision specified in the platform
   guide. GPU execution requires a SYCL-enabled SPHinXsys build. Enabling
   CUDA for DEM alone does not enable GPU execution for the fluid solver.
-- **Playback or restart.** Load `animation.pvsm` (DEM) or `coupling.pvsm`
-  (SPH–DEM) in ParaView 6 or later. To continue a calculation, use
-  [the solver checkpoint](Model-Setup.md#continue-from-a-fast-start-archive).
+- **Playback or restart.** For both DEM and SPH–DEM, load
+  `visualization/scene.pvsm` in ParaView 6 or later. To continue a calculation,
+  use [`checkpoint/restart.fstart`](Model-Setup.md#continue-from-a-fast-start-archive).
   For a [coupled restart](SPHDEM-Configuration.md#continue-a-coupled-run),
   keep the matching fluid file with the main checkpoint.
 

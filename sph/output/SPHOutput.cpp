@@ -89,12 +89,9 @@ namespace fundem
         }
     } // namespace
 
-    std::string sphAnimationFrameName(std::size_t stepIndex)
+    std::string sphAnimationFrameName(std::size_t stepIndex, AnimationLayout layout)
     {
-        std::ostringstream name;
-        name.imbue(std::locale::classic());
-        name << "frame_step_" << std::setfill('0') << std::setw(12) << stepIndex << ".vtkhdf";
-        return name.str();
+        return animationFrameName(stepIndex, layout);
     }
 
     void writeSPHAnimationFrame(

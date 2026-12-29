@@ -7,6 +7,7 @@
 #include "sph/wall/SPHWallNormals.h"
 
 #if defined(FUNDEMGAMMA_TEST_HAS_HDF5)
+#include "OutputChecks.h"
 #include "data/FastStart.h"
 #include <hdf5.h>
 #endif
@@ -87,6 +88,7 @@ namespace
         }
         using DEMSolver::addSteps;
         using DEMSolver::levelSetParticles;
+        using DEMSolver::setAnimationOutputIntervalSteps;
         using DEMSolver::stepIndex;
         using DEMSolver::setTimeStep;
         using DEMSolver::time;
@@ -260,7 +262,7 @@ namespace
                 "Resuming the same solver did not continue its native time state.");
         checkAppliedLoad(solver.result().wallLoads_.front());
 
-        std::ifstream wallLoadsCsv(output / "diagnostics" / "wall_loads.csv");
+        std::ifstream wallLoadsCsv(output / "time_series/wall_loads.csv");
         std::string header;
         require(std::getline(wallLoadsCsv, header) &&
                     header == "step,dem_time,level_set_row,load_sample_time,wall_motion_time,"
@@ -371,7 +373,7 @@ namespace
         require(first.result().acceptedTime_ == 0, "A partial acoustic step was accepted prematurely.");
 
         FluidColumn resumed(output / "resumed");
-        resumed.loadFastStart(output / "first" / "restart.fstart");
+        resumed.loadFastStart(output / "first" / "checkpoint/restart.fstart");
         resumed.addSteps(2);
         resumed.run();
         require(isNearlyEqual(resumed.result().acceptedTime_, resumed.time()) &&
@@ -507,7 +509,7 @@ namespace
                 "An inactive jet must not seed an empty tank before its start time.");
 
         FluidColumn resumed(output / "resumed");
-        resumed.loadFastStart(output / "first" / "restart.fstart");
+        resumed.loadFastStart(output / "first" / "checkpoint/restart.fstart");
         resumed.addSteps(43);
         resumed.run();
 
@@ -629,7 +631,7 @@ namespace
         split.run();
 #if defined(FUNDEMGAMMA_TEST_HAS_HDF5)
         CouplingProbe resumed(output / "resumed", false, 1);
-        resumed.configureResume(output / "split" / "restart.fstart", totalSteps - splitStep);
+        resumed.configureResume(output / "split" / "checkpoint/restart.fstart", totalSteps - splitStep);
         resumed.run();
         compare(resumed, split.time());
 #endif
@@ -639,6 +641,51 @@ namespace
     }
 
 #if defined(FUNDEMGAMMA_TEST_HAS_HDF5)
+    /// The shared scene must index only complete pairs, relative to each series file.
+    void checkCoupledVisualization(const fs::path& output)
+    {
+        CouplingProbe solver(output, false, 1);
+        solver.configure();
+        solver.setAnimationOutputIntervalSteps(3);
+        solver.addSteps(3);
+        solver.run();
+
+        const auto visualization = output / "visualization";
+        const auto dem = visualization / "dem";
+        const auto sph = visualization / "sph";
+        fs::copy_file(dem / "step_000000000000.vtkhdf", dem / "step_000000000001.vtkhdf");
+        fs::copy_file(sph / "step_000000000000.vtkhdf", sph / "step_000000000002.vtkhdf");
+        solver.addSteps(3);
+        solver.run();
+
+        const auto scene = test::readAnimationScene(visualization);
+        solver.run();
+        require(test::readAnimationScene(visualization) == scene,
+                "A run with no remaining steps must not duplicate the coupled scene readers.");
+        require(scene.find("dem/geometry.vtkhdf") != std::string::npos &&
+                    scene.find("dem/dem.vtkhdf.series") != std::string::npos &&
+                    scene.find("sph/sph.vtkhdf.series") != std::string::npos,
+                "The coupled scene must refer to the DEM geometry and both population series.");
+        const auto series = test::readOutputText(dem / "dem.vtkhdf.series");
+        const auto first = series.find("\"step_000000000000.vtkhdf\"");
+        const auto middle = series.find("\"step_000000000003.vtkhdf\"");
+        const auto last = series.find("\"step_000000000006.vtkhdf\"");
+        require(series == test::readOutputText(sph / "sph.vtkhdf.series") &&
+                    first < middle && middle < last && last != std::string::npos &&
+                    series.find("step_000000000001") == std::string::npos &&
+                    series.find("step_000000000002") == std::string::npos,
+                "The series must use matching sibling filenames and times, excluding unpaired frames.");
+        const auto frame = sph / "step_000000000006.vtkhdf";
+        const outputDetail::File file{H5Fopen(frame.string().c_str(), H5F_ACC_RDONLY, H5P_DEFAULT)};
+        const outputDetail::Dataset step{H5Dopen2(file.id(), "/VTKHDF/FieldData/dem_step", H5P_DEFAULT)};
+        const outputDetail::DataSpace space{H5Dget_space(step.id())};
+        std::int64_t savedStep{};
+        require(H5Sget_simple_extent_npoints(space.id()) == 1 &&
+                    H5Dread(step.id(), H5T_NATIVE_INT64, H5S_ALL, H5S_ALL, H5P_DEFAULT, &savedStep) >= 0 &&
+                    savedStep == 6,
+                "The SPH frame must store the DEM step from its filename, independent of output cadence.");
+    }
+
     /// Identifies the SPH sidecar referenced from a checked main archive.
     class CheckpointPair
     {
@@ -762,7 +809,7 @@ namespace
     }
 
     /// Fails an extension write while retaining the committed coupled archive in place.
-    void checkCheckpointPublicationFailure(const fs::path& checkpoint)
+    void checkCheckpointPublicationFailure(const fs::path& output, const fs::path& checkpoint)
     {
         class FailingWriter final : public DEMSolver
         {
@@ -785,7 +832,7 @@ namespace
 
         FailingWriter writer;
         writer.setExecutionCpu(1);
-        writer.setOutputDirectory(checkpoint.parent_path().string());
+        writer.setOutputDirectory(output.string());
         writer.loadFastStart(checkpoint);
         writer.addSteps(1);
         bool publicationFailed = false;
@@ -810,16 +857,17 @@ namespace
         continuous.configurePlate({}, true, 0, surfaceTension);
         continuous.addSteps(totalSteps);
         continuous.run();
-        require(fs::is_regular_file(output / "continuous/animation/fluid/frame_step_000000000000.vtkhdf"),
+        require(fs::is_regular_file(output / "continuous/visualization/sph/step_000000000000.vtkhdf"),
                 "The first coupled step did not record the initial fluid frame.");
 
-        CouplingProbe first(output / "first", prescribedMotion, 1, correction);
+        const auto firstOutput = output / "first";
+        CouplingProbe first(firstOutput, prescribedMotion, 1, correction);
         first.configurePlate({}, true, 0, surfaceTension);
         first.addSteps(splitStep);
         first.run();
-        const auto checkpoint = output / "first" / "restart.fstart";
+        const auto checkpoint = firstOutput / "checkpoint/restart.fstart";
         require(fs::is_regular_file(checkpoint), "The successful coupled run did not publish restart.fstart.");
-        require(!fs::exists(checkpoint.parent_path() / "SPHDEM.fstart"),
+        require(!fs::exists(firstOutput / "SPHDEM.fstart"),
                 "A new coupled run wrote the legacy checkpoint name.");
         require(first.result().acceptedTime_ < first.time(),
                 "The split endpoint did not exercise a carried acoustic phase.");
@@ -872,14 +920,22 @@ namespace
 
         if (!prescribedMotion)
         {
-            const auto differentPair = readCheckpointPair(output / "continuous" / "restart.fstart", totalSteps);
+            const auto continuousMain = output / "continuous/checkpoint/restart.fstart";
+            const auto differentPair = readCheckpointPair(continuousMain, totalSteps);
             checkInvalidCheckpointPairs(output / "invalid-pair", checkpoint, pair, differentPair, splitStep);
-            checkCheckpointPublicationFailure(checkpoint);
+
+            // A selected older layout and the current checkpoint must both survive a failed replacement.
+            const auto imported = firstOutput / "restart.fstart";
+            fs::copy_file(continuousMain, imported);
+            fs::copy_file(differentPair.sidecar_, firstOutput / differentPair.sidecar_.filename());
+            checkCheckpointPublicationFailure(firstOutput, imported);
+            require(readCheckpointPair(imported, totalSteps).id_ == differentPair.id_,
+                    "Output cleanup removed the selected main archive or its sidecar.");
             require(readCheckpointPair(checkpoint, splitStep).id_ == pair.id_,
                     "A failed publication replaced the previous committed checkpoint pair.");
         }
 
-        CouplingProbe resumed(checkpoint.parent_path(), prescribedMotion, 1);
+        CouplingProbe resumed(firstOutput, prescribedMotion, 1);
         resumed.configureResume(checkpoint, totalSteps - splitStep);
         resumed.run();
         require(resumed.externalEvaluationCount() == totalSteps - splitStep + 1,
@@ -893,8 +949,8 @@ namespace
                     isNearlyEqual(actualWall.torque_, expectedWall.torque_),
                 "The restored DEM trajectory or wall reaction differs from the uninterrupted live solver.");
         requireEqualResults(resumed.result(), continuous.result(), first.time());
-        require(fs::is_regular_file(output / "first/animation/frame_step_000000000000.vtkhdf") &&
-                    fs::is_regular_file(output / "first/animation/fluid/frame_step_000000000000.vtkhdf"),
+        require(fs::is_regular_file(firstOutput / "visualization/dem/step_000000000000.vtkhdf") &&
+                    fs::is_regular_file(firstOutput / "visualization/sph/step_000000000000.vtkhdf"),
                 "The coupled continuation did not write the DEM and fluid initial frames.");
         const auto resumedPair = readCheckpointPair(checkpoint, totalSteps - splitStep);
         require(resumedPair.id_ != pair.id_ && !fs::exists(pair.sidecar_),
@@ -904,7 +960,7 @@ namespace
         reloaded.configureResume(checkpoint, 1);
         reloaded.run();
         require(reloaded.stepIndex() == 1 && reloaded.time() == k_demTimeStep &&
-                    fs::is_regular_file(output / "reloaded/animation/fluid/frame_step_000000000000.vtkhdf"),
+                    fs::is_regular_file(output / "reloaded/visualization/sph/step_000000000000.vtkhdf"),
                 "A second continuation did not start at a new time origin.");
     }
 #endif
@@ -933,6 +989,7 @@ int main()
         checkCoupling("DEM-fixed", false);
         checkCoupling("DEM-moving", true);
 #if defined(FUNDEMGAMMA_TEST_HAS_HDF5)
+        checkCoupledVisualization("visualization-pairs");
         checkEmptyJetCheckpoint("checkpoint-empty-jet");
         checkEmptyJetCheckpoint("checkpoint-empty-jet-capillary", 0.072);
         checkFastStart("checkpoint-fixed", false, 1);

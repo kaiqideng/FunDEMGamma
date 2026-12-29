@@ -109,14 +109,16 @@ namespace
         }
 
         /// Writes the sampled tip displacement and checks the final static-beam error.
-        /// @param csvPath Destination for the displacement and force time series.
-        void writeTipDisplacementCsv(const std::filesystem::path& csvPath) const
+        void writeTipDisplacementCsv() const
         {
             if (tipSamples_.size() != k_tipSampleCount || tipSamples_.back().step_ != k_stepCount)
             {
                 throw std::runtime_error("The cantilever did not record the full tip displacement series.");
             }
 
+            const auto directory = std::filesystem::path(outputDirectory()) / "time_series";
+            std::filesystem::create_directories(directory);
+            const auto csvPath = directory / "tipDisplacement.csv";
             std::ofstream csv(csvPath);
             csv << "step,time_s,tip_displacement_z_m,applied_tip_force_z_N,beam_reference_z_m\n"
                 << std::setprecision(std::numeric_limits<Real>::max_digits10);
@@ -195,7 +197,7 @@ namespace
     };
 } // namespace
 
-/// Runs the beam and writes the sampled displacement history beside its outputs.
+/// Runs the beam and writes the sampled displacement history.
 int main(int argc, char** argv)
 {
     try
@@ -205,7 +207,7 @@ int main(int argc, char** argv)
             BondCantilever solver(argv[1]);
             solver.configure();
             solver.run();
-            solver.writeTipDisplacementCsv(std::filesystem::path(argv[1]) / "tipDisplacement.csv");
+            solver.writeTipDisplacementCsv();
             return 0;
         }
         std::cerr << "Usage: bondCantilever OUTPUT_DIRECTORY\n";

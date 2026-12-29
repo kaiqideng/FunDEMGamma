@@ -68,10 +68,10 @@ the initial state. Omitting the step count retains the default duration.
 
 ## Inspect the results
 
-Open `animation/animation.pvsm` in the output directory to inspect the
+Open `visualization/scene.pvsm` in the output directory to inspect the
 motion. Use the full recording to follow the change in orientation after
 successive contacts with the floor.
 
-The solver also saves `restart.fstart` in the output directory. To continue
+The solver also saves `checkpoint/restart.fstart`. To continue
 from this state, use [`loadFastStart()` in a C++ case](../../doc/Model-Setup.md#continue-from-a-fast-start-archive).
 The `gombocDrop` command-line interface does not accept checkpoint files.

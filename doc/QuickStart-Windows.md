@@ -79,7 +79,7 @@ Set-Location $build
 ~~~
 
 In ParaView choose **File → Load State**, open
-`tutorial/sphereBounce/sphereBounce-output/animation/animation.pvsm`
+`tutorial/sphereBounce/sphereBounce-output/visualization/scene.pvsm`
 under the build directory and press **Play**. The [sphere rebound](../tutorial/sphereBounce/README.md)
 covers two seconds of simulated motion in 401 frames, including step zero.
 
@@ -90,7 +90,7 @@ from the same build directory. The default simulation covers 120 seconds.
 ./tutorial/gombocDrop/gombocDrop.exe
 ~~~
 
-Load `tutorial/gombocDrop/gombocDrop-output/animation/animation.pvsm`
+Load `tutorial/gombocDrop/gombocDrop-output/visualization/scene.pvsm`
 to see the motion of the imported mesh. For a shorter run, use a separate
 folder and pass a step count. From the build directory, the following
 command runs 0.5 s and writes 11 frames.
@@ -99,4 +99,4 @@ command runs 0.5 s and writes 11 frames.
 ./tutorial/gombocDrop/gombocDrop.exe ./tutorial/gombocDrop/Gomboc.obj ./gomboc-drop-short 10000
 ~~~
 
-Load `gomboc-drop-short/animation/animation.pvsm` for the short run.
+Load `gomboc-drop-short/visualization/scene.pvsm` for the short run.

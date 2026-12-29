@@ -47,7 +47,8 @@ container, add a wall geometry and a level-set particle.
 With HDF5, a new run with steps writes a frame at step zero and at each
 positive multiple of the animation interval. There is no extra frame
 when the stopping step falls between intervals. A successful run
-still writes `restart.fstart`. Without HDF5 the solver advances in memory.
+still writes `checkpoint/restart.fstart`. See the [output layout](Configuration.md#output-settings-and-configuration-locks).
+Without HDF5 the solver advances in memory.
 
 ## Model classes to configure and add
 
@@ -105,7 +106,7 @@ int main()
 ~~~
 
 With HDF5, expect 41 frames at steps 0, 50, …, 2,000. Load
-`particle-case-output/animation/animation.pvsm` in ParaView 6 or later.
+`particle-case-output/visualization/scene.pvsm` in ParaView 6 or later.
 At the last frame, compare the center elevation with the free-fall solution
 `z(t) = z₀ − g t²/2`. At `t = 0.2 s`, the expected elevation is `0.3038 m`.
 
@@ -118,18 +119,19 @@ mesh import and initial orientation, and the
 
 **Choose a dedicated output directory.** With HDF5, the first initialization
 clears the contents of that directory, including unrelated files. It keeps
-the published `restart.fstart`, its companion if present, and any paths
-containing the chosen input checkpoint or its companion. Never point the
-output at a source directory or a folder of input meshes.
+the published `checkpoint/restart.fstart` and its companion if present.
+It also protects checkpoints published directly in the output root by
+older versions, and paths containing the selected input checkpoint or its
+companion. Keep source files and input meshes outside the output directory.
 
 In an HDF5 build, use a fresh instance of the case class that supplies any
 prescribed motion and external-load callbacks. Select execution and output
-settings, then call `loadFastStart(path)` with the previous `restart.fstart`.
+settings, then call `loadFastStart(path)` with the previous main archive.
 The archive restores the model and saved physical state. The continued run
 starts its step index and elapsed time at zero. Call `addSteps(n)` for the
 number of steps to advance, then call `run()`. Set a new output directory to
 keep the source archive and its animation. The continued run writes its own
-`restart.fstart` on completion.
+`checkpoint/restart.fstart` on completion.
 
 For example, replace the body of `ParticleCase::configure()` above with
 the following. Run from the same working directory as the original case.
@@ -138,7 +140,7 @@ the following. Run from the same working directory as the original case.
 setExecutionCpu(1);
 setOutputDirectory("particle-case-continuation");
 setAnimationOutputIntervalSteps(50);
-loadFastStart("particle-case-output/restart.fstart");
+loadFastStart("particle-case-output/checkpoint/restart.fstart");
 addSteps(1000);
 ~~~
 

@@ -35,8 +35,9 @@ python3 "$scripts/plotCapillaryJet.py" jet/r4/long jet/r4/short jet/r4/off jet/r
     --resolution 4 --refined-long jet/r5/long --refined-resolution 5
 ```
 
-The droplet summary is saved in `droplets.csv`. The final command checks
-the jet data against the saved frames and produces a plot under `jet/r4/`.
+The droplet summary is saved in `droplets.csv`. For each jet run, the final
+command checks `trace.csv` against the fluid frames in `output/visualization/sph/`
+and produces a plot under `jet/r4/`.
 
 ## Model
 

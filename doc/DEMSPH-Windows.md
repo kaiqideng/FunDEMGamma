@@ -131,7 +131,7 @@ try {
 ```
 
 With HDF5 enabled, the run writes two frames. In ParaView 6 or later, choose
-**File → Load State** and open `column-gpu/output/animation/coupling.pvsm`
+**File → Load State** and open `column-gpu/output/visualization/scene.pvsm`
 under the build directory. A shorter run of 320 steps records only the
 initial frame. Use a new result folder when repeating the example.
 See the [water impact examples](../sph/example/README.md) for the full case.

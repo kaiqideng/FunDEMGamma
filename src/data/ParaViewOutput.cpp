@@ -14,17 +14,18 @@
 namespace fundem
 {
     void writeAnimationScene(const std::filesystem::path& animationDirectory, const Vec3& minimumBoundary,
-                             const Vec3& maximumBoundary, const LevelSetParticleStorage& levelSetParticles)
+                             const Vec3& maximumBoundary, const LevelSetParticleStorage& levelSetParticles,
+                             AnimationLayout layout)
     {
+        const bool project = layout == AnimationLayout::Project;
+        const auto frameDirectory = project ? animationDirectory : animationDirectory / "dem";
         std::vector<std::string> frameNames;
-        if (std::filesystem::is_directory(animationDirectory))
+        if (std::filesystem::is_directory(frameDirectory))
         {
-            for (const auto& entry : std::filesystem::directory_iterator(animationDirectory))
+            for (const auto& entry : std::filesystem::directory_iterator(frameDirectory))
             {
                 const auto name = entry.path().filename().string();
-                if (name.size() >= 30 && name.compare(0, 11, "frame_step_") == 0 &&
-                    name.compare(name.size() - 7, 7, ".vtkhdf") == 0 && entry.is_regular_file() &&
-                    std::all_of(name.begin() + 11, name.end() - 7, [](char c) { return c >= '0' && c <= '9'; }))
+                if (isAnimationFrameName(name, layout) && entry.is_regular_file())
                 {
                     frameNames.push_back(name);
                 }
@@ -40,7 +41,7 @@ namespace fundem
             return first.size() == second.size() ? first < second : first.size() < second.size();
         });
 
-        auto directory = std::filesystem::absolute(animationDirectory).generic_u8string();
+        auto directory = std::filesystem::absolute(frameDirectory).generic_u8string();
 #if !defined(_WIN32)
         // Windows ParaView can open a WSL output on a mounted Windows drive without UNC file locking.
         if (std::getenv("WSL_DISTRO_NAME") && directory.size() > 6 && directory.compare(0, 5, "/mnt/") == 0 &&
@@ -124,8 +125,9 @@ if surfaces.GetNumberOfInputConnections(0):
         const Vec3 center = minimumBoundary + extent * 0.5;
         const Real length = std::max({extent.x, extent.y, extent.z, Real{1.e-6}});
         const Vec3 camera = center + Vec3{0.8, -1.3, 0.65} * length;
-        const auto path = animationDirectory / "animation.pvsm";
-        const auto pendingPath = animationDirectory / "animation.pvsm.tmp";
+        const auto path = animationDirectory / (project ? "animation.pvsm" : "scene.pvsm");
+        auto pendingPath = path;
+        pendingPath += ".tmp";
         try
         {
             std::ofstream scene(pendingPath);

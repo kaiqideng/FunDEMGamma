@@ -275,12 +275,12 @@ namespace
 #if defined(FUNDEMGAMMA_TEST_HAS_HDF5)
             if (useBatch)
             {
-                const auto frames = output / "animation";
-                assert(std::filesystem::is_regular_file(frames / "frame_step_000000000000.vtkhdf"));
-                assert(std::filesystem::is_regular_file(frames / "frame_step_000000000004.vtkhdf"));
-                assert(std::filesystem::is_regular_file(frames / "frame_step_000000000008.vtkhdf"));
-                assert(!std::filesystem::exists(frames / "frame_step_000000000007.vtkhdf"));
-                assert(!std::filesystem::exists(frames / "frame_step_000000000010.vtkhdf"));
+                const auto frames = output / "visualization/dem";
+                assert(std::filesystem::is_regular_file(frames / "step_000000000000.vtkhdf"));
+                assert(std::filesystem::is_regular_file(frames / "step_000000000004.vtkhdf"));
+                assert(std::filesystem::is_regular_file(frames / "step_000000000008.vtkhdf"));
+                assert(!std::filesystem::exists(frames / "step_000000000007.vtkhdf"));
+                assert(!std::filesystem::exists(frames / "step_000000000010.vtkhdf"));
             }
 #endif
             // Each run evaluates the initial loads once. Growth must not trigger a host step.
@@ -294,7 +294,7 @@ namespace
             setExecutionGpu(0);
             setOutputDirectory((directory / "restored").string());
             samples_.upload(cudaStreamPerThread);
-            loadFastStart(directory / "batch/restart.fstart");
+            loadFastStart(directory / "batch/checkpoint/restart.fstart");
             assert(stepIndex() == 0 && time() == 0);
             addSteps(2);
             run();
@@ -591,7 +591,7 @@ namespace
                     assert(std::string(error.what()) == "Injected GPU batch capture failure");
                 }
                 assert(stepIndex() == 0 && time() == 0);
-                assert(!std::filesystem::exists(output / "restart.fstart"));
+                assert(!std::filesystem::exists(output / "checkpoint/restart.fstart"));
             }
         }
 

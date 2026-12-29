@@ -22,7 +22,7 @@ def load(directory, wavelength, resolution):
     """Recompute gaps from raw positions for all saved frames, including stationary controls."""
     table = np.atleast_1d(np.genfromtxt(directory / "trace.csv", delimiter=",", names=True))
     saved = []
-    for path in sorted((directory / "output" / "animation" / "fluid").glob("frame_step_*.vtkhdf")):
+    for path in sorted((directory / "output" / "visualization" / "sph").glob("step_*.vtkhdf")):
         with h5py.File(path, "r") as file:
             data = file["VTKHDF"]
             x = np.sort(data["Points"][:, 0]) / R

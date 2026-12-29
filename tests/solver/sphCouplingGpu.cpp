@@ -693,7 +693,7 @@ namespace
             cpu.step();
         }
         Column resumed(output / "resumed", reader, k_scene, KernelCorrection::None);
-        resumed.loadFastStart(output / "first/restart.fstart");
+        resumed.loadFastStart(output / "first/checkpoint/restart.fstart");
         resumed.addSteps(k_plateSteps - k_splitStep);
         resumed.initialize();
         CouplingErrors coupling;
@@ -761,9 +761,9 @@ namespace
         }
 
 #if defined(FUNDEMGAMMA_TEST_HAS_HDF5)
-        const auto checkpoint = output / "gpu" / "restart.fstart";
+        const auto checkpoint = output / "gpu" / "checkpoint/restart.fstart";
         require(fs::is_regular_file(checkpoint) &&
-                    fs::is_regular_file(output / "gpu/animation/fluid" / sphAnimationFrameName(k_steps)),
+                    fs::is_regular_file(output / "gpu/visualization/sph" / sphAnimationFrameName(k_steps)),
                 "The GPU run did not publish its checkpoint and scheduled fluid frame.");
         if ((scene == Scene::FixedWall && correction == KernelCorrection::Linear) || scene == Scene::SurfaceTension)
         {
@@ -800,7 +800,7 @@ namespace
 #if defined(FUNDEMGAMMA_TEST_HAS_HDF5)
         FastStartData dem;
         SPHFastStartData saved;
-        readFastStartFile(dem, "drops-gpu/restart.fstart", [&](const auto& file, const auto&)
+        readFastStartFile(dem, "drops-gpu/checkpoint/restart.fstart", [&](const auto& file, const auto&)
         {
             readSPHFastStart(saved, file);
         }, "sph");
@@ -896,7 +896,7 @@ namespace
         first.run();
         checkJetSchedule(first.result(), scene, split);
         Column resumed(output / "resumed", DEMExecutionMode::Gpu, scene, KernelCorrection::None);
-        resumed.loadFastStart(output / "first/restart.fstart");
+        resumed.loadFastStart(output / "first/checkpoint/restart.fstart");
         resumed.addSteps(k_totalSteps - split);
         resumed.run();
         resumed.checkDownload(DEMExecutionMode::Gpu);
@@ -978,7 +978,7 @@ namespace
         first.run();
         require(first.result().fluid_.empty(), "Expected an empty flow before jet activation.");
         Column resumed("jet-plate-resumed", DEMExecutionMode::Gpu, Scene::JetPlate, KernelCorrection::None);
-        resumed.loadFastStart("jet-plate-first/restart.fstart");
+        resumed.loadFastStart("jet-plate-first/checkpoint/restart.fstart");
         resumed.addSteps(k_totalSteps - k_splitStep);
         resumed.run();
         std::cout << "Delayed jet after a dry moving-wall checkpoint" << '\n';

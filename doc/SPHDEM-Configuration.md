@@ -37,7 +37,7 @@ settings for a restart.
 | `add(const FluidJet& jet)` | Add a fixed circular inlet and return its zero-based source index. A model can have initial particles, jets, or both. |
 | `setWallSampling(const Vec3& latticeOrigin, Real spacing)` | Set the world-space lattice corner and a common positive sampling spacing [m] for the bound walls. |
 | `bindLevelSetWall(std::size_t levelSetRow, bool prescribedMotion = false)` | Bind an existing DEM level-set particle row and return its wall-owner index. Finite-mass owners and walls with nonzero initial linear or angular velocity use moving-wall interactions. Pass `true` for an infinite-mass wall that starts moving later. |
-| `setWallLoadOutputEnabled(bool enabled)` | Enable the optional `diagnostics/wall_loads.csv`. It is off by default. |
+| `setWallLoadOutputEnabled(bool enabled)` | Enable the optional `time_series/wall_loads.csv`. It is off by default. |
 | `result() const` | Read the last accepted state and wall reactions. Particle fields are collected on demand. The borrowed result is valid until the next successful publication. |
 
 On both CPU and GPU, coupled `run()` calls virtual `step()` once per DEM
@@ -255,26 +255,36 @@ works without HDF5.
 
 | Path under `output/` | Contents |
 | --- | --- |
-| `animation/coupling.pvsm` | ParaView scene for synchronized fluid and rigid playback |
-| `animation/frame_step_*.vtkhdf`, `animation/fluid/frame_step_*.vtkhdf` | Rigid geometry poses and fluid particle frames, indexed by DEM step |
-| `restart.fstart` | Main fast-start archive with the DEM model and completed step |
-| `restart.sph.<checkpoint_id>.fstart` | Companion with the SPH and wall coupling state for the same checkpoint |
-| `diagnostics/wall_loads.csv` | Optional SPH force and torque on each bound level-set particle |
+| `visualization/scene.pvsm` | ParaView scene for synchronized fluid and rigid playback |
+| `visualization/dem/geometry.vtkhdf` | Shared geometry for the rigid bodies |
+| `visualization/dem/step_<step>.vtkhdf` | Rigid body poses and interactions |
+| `visualization/sph/step_<step>.vtkhdf` | Fluid particle data at the same DEM step |
+| `visualization/dem/dem.vtkhdf.series` | Rigid frame filenames and times |
+| `visualization/sph/sph.vtkhdf.series` | Fluid frame filenames and times |
+| `checkpoint/restart.fstart` | Main fast-start archive with the DEM model and completed step |
+| `checkpoint/restart.sph.<checkpoint_id>.fstart` | Companion with the SPH and wall coupling state for the same checkpoint |
+| `time_series/wall_loads.csv` | Optional SPH force and torque on each bound level-set particle |
 
-In ParaView 6 or later, choose **File → Load State** and select `output/animation/coupling.pvsm`
-after the solver finishes.
+After the solver finishes, choose **File → Load State** in ParaView 6 or
+later and open `output/visualization/scene.pvsm`. Both frame sequences use
+the same animation interval and the same DEM step number. The solver pads
+the step number to at least 12 digits, as in `step_000000002500.vtkhdf`
+at step 2,500. Each `.series` file lists frames relative to its own
+directory. The ParaView state file stores the original data paths. If you
+move the scene, copy the entire `visualization/` directory. When loading
+the state, choose **Search files under specified directory** and select
+the copied `visualization/` directory.
 
-The animation interval controls both frame sequences. The optional CSV
-records available wall reactions at each completed DEM step, independently
-of the frame interval. Until the first exchange the file may contain only
-the column headings. Use `load_sample_time` for the time of the accepted
+The optional wall-load CSV records available wall reactions at each
+completed DEM step, independently of the frame interval. Until the first
+exchange the file may contain only the column headings. Use `load_sample_time` for the time of the accepted
 SPH reaction. The `level_set_row` column identifies the DEM particle.
 
 ## Continue a coupled run
 
 Construct a fresh case with the application callbacks you want to use.
-Call `loadFastStart(path)` with the main `restart.fstart` before adding any
-model inputs. The solver opens the matching companion in the same directory
+Call `loadFastStart(path)` with `checkpoint/restart.fstart` before adding
+any model inputs. The solver opens the matching companion in the same directory
 and restores the DEM model, SPH state and wall bindings. In `configure()`,
 select the destination backend and a separate output directory. For example,
 this resumes the checkpoint on GPU 0 for 1,000 DEM steps.
@@ -284,7 +294,7 @@ void configure() override
 {
     setExecutionGpu(0);
     setOutputDirectory("continued");
-    loadFastStart("output/restart.fstart");
+    loadFastStart("output/checkpoint/restart.fstart");
     addSteps(1000);
 }
 ```

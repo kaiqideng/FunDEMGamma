@@ -149,7 +149,7 @@ namespace
         /// Exports the sampled poses and the most recently accepted fluid force on each box.
         void writeBoxMotion() const
         {
-            const auto directory = std::filesystem::path(outputDirectory()) / "diagnostics";
+            const auto directory = std::filesystem::path(outputDirectory()) / "time_series";
             std::filesystem::create_directories(directory);
             const auto path = directory / "box_motion.csv";
             std::ofstream file(path);

@@ -8,6 +8,7 @@ target_sources(
         TYPE HEADERS
         BASE_DIRS "${FUNDEMGAMMA_SOURCE_DIR}"
         FILES
+            AnimationLayout.h
             AnimationOutput.h
             CudaStatus.h
             DeviceLayout.h

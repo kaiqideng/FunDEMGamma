@@ -1,6 +1,7 @@
 /// @file SPHOutput.h
 #pragma once
 
+#include "data/AnimationLayout.h"
 #include "math/Constants.h"
 #include "sph/SPHTypes.h"
 
@@ -15,8 +16,9 @@ namespace fundem
 
     /// Names a fluid animation frame using the same step numbering as the DEM animation.
     /// @param stepIndex Completed DEM step, or zero for the initial frame.
+    /// @param layout Native solver or desktop project naming convention.
     /// @return Frame filename, without a directory.
-    std::string sphAnimationFrameName(std::size_t stepIndex);
+    std::string sphAnimationFrameName(std::size_t stepIndex, AnimationLayout layout = AnimationLayout::Solver);
 
     /// Publishes one VTKHDF point cloud with its DEM and native SPH times. An existing frame is retained.
     /// @param path Destination path, including the filename.

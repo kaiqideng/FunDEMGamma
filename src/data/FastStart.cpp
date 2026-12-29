@@ -812,20 +812,39 @@ namespace fundem
             throw std::invalid_argument("The solver output directory must be below the filesystem root.");
         }
         std::filesystem::create_directories(directory);
-        const auto publishedExtension = findFastStartExtensionPath(directory / k_fastStartFileName);
-        for (const auto& entry : std::filesystem::directory_iterator(directory))
+        const auto checkpointDirectory = directory / "checkpoint";
+        if (std::filesystem::is_symlink(checkpointDirectory))
         {
-            const auto entryPath = std::filesystem::weakly_canonical(entry.path());
-            // An input can also be nested under a directory being considered for removal.
-            const auto containsInput = [&entryPath](const std::filesystem::path& input)
+            throw std::invalid_argument("The checkpoint directory cannot be a symbolic link.");
+        }
+
+        // Preserve the last published pair until its replacement is complete. Older runs
+        // may also have a checkpoint directly under the output directory.
+        for (const auto& folder : {directory, checkpointDirectory})
+        {
+            if (!std::filesystem::is_directory(folder))
             {
-                const auto relative = input.lexically_relative(entryPath);
-                return !relative.empty() && *relative.begin() != "..";
-            };
-            if (entry.path().filename() != k_fastStartFileName && entryPath != publishedExtension &&
-                !containsInput(inputArchive) && !containsInput(inputExtension))
+                continue;
+            }
+            const auto publishedExtension = findFastStartExtensionPath(folder / k_fastStartFileName);
+            for (const auto& entry : std::filesystem::directory_iterator(folder))
             {
-                std::filesystem::remove_all(entry.path());
+                if (entry.path() == checkpointDirectory && entry.is_directory())
+                {
+                    continue;
+                }
+                const auto entryPath = std::filesystem::weakly_canonical(entry.path());
+                // A selected input may be nested inside the directory being cleared.
+                const auto containsInput = [&entryPath](const std::filesystem::path& input)
+                {
+                    const auto relative = input.lexically_relative(entryPath);
+                    return !relative.empty() && *relative.begin() != "..";
+                };
+                if (entry.path().filename() != k_fastStartFileName && entryPath != publishedExtension &&
+                    !containsInput(inputArchive) && !containsInput(inputExtension))
+                {
+                    std::filesystem::remove_all(entry.path());
+                }
             }
         }
     }

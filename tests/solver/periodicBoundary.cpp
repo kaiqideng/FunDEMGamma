@@ -578,11 +578,11 @@ int main(int argc, char** argv)
                 retry.compareWith(ordinary);
 
                 // Only run() publishes the final checkpoint.
-                const auto archiveDirectory = temporary.path_ / label / "checkpoint";
+                const auto archiveDirectory = temporary.path_ / label / "archive_source";
                 PeriodicSolver archiveSource(mode, scene, true, archiveDirectory);
                 archiveSource.configure();
                 archiveSource.run();
-                const auto checkpoint = archiveDirectory / "restart.fstart";
+                const auto checkpoint = archiveDirectory / "checkpoint/restart.fstart";
                 if (fs::is_regular_file(checkpoint))
                 {
                     PeriodicSolver restored(mode, scene, true, temporary.path_ / label / "restored");

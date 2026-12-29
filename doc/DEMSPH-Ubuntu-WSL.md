@@ -47,7 +47,7 @@ mkdir "$build_dir/column-cpu-only" &&
 ```
 
 With HDF5, choose **File → Load State** in ParaView 6 or later and open
-`column-cpu-only/output/animation/coupling.pvsm` under the build directory.
+`column-cpu-only/output/visualization/scene.pvsm` under the build directory.
 This run writes frames at 0 and 0.05 s. To repeat it, choose a new run folder.
 
 ## Enable NVIDIA GPU execution
@@ -151,7 +151,7 @@ mkdir "$build_dir/boxes-gpu" &&
     (cd "$build_dir/boxes-gpu" && ../sph/example/sphWaterImpactStackedBoxes 32000 gpu)
 ```
 
-Under each run's `output/diagnostics/`, `box_motion.csv` records the pose,
+Under each run's `output/time_series/`, `box_motion.csv` records the pose,
 velocity and latest fluid force every 100 DEM steps. Its box IDs start at 1.
 In `wall_loads.csv`, level-set row 0 is the tank and rows 1–3 are the boxes.
 Repeated sample times denote a held reaction. The animation includes both
@@ -165,7 +165,7 @@ the fluid and rigid bodies every 400 DEM steps.
 
 ## Open WSL results in Windows ParaView
 
-Keep the entire `animation/` directory together on a Windows drive. In
-ParaView, open `coupling.pvsm` with **File → Load State**. If you copied
-the files from WSL, choose **Search files under specified directory**
-and select the copied `animation/` directory.
+Copy the entire `visualization/` directory to a Windows drive. In ParaView,
+choose **File → Load State** and open `visualization/scene.pvsm`. To locate
+the copied data, choose **Search files under specified directory** and
+select the copied `visualization/` directory.

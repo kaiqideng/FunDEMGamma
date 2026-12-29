@@ -50,7 +50,7 @@ The solver's configuration setters, table accessors and `add()` overloads are pr
 | `setSphereLevelSetVerletSkin(Real particleVerletSkin)` | | Set the sphere–level-set candidate skin [m]. Zero selects direct search by default. Rebuild when the largest sphere displacement plus the largest level-set center displacement reaches the skin. |
 | `setLevelSetParticleVerletSkin(Real particleVerletSkin, Real surfaceNodeVerletSkin)` | | Override the automatic LevelSetParticle Verlet buffers with finite nonnegative particle-pair and surface-node distances [m]. Pass `(0, 0)` to disable both caches. A positive particle buffer with a zero node buffer enables pair caching alone. A positive node buffer requires a positive particle buffer. Explicit values must satisfy the periodic search reach check. |
 | `addSteps(std::size_t stepCount)` | `stepIndex()`, `totalSteps()`, `time()` | Set the stopping step to the current step plus `stepCount`. A second call recomputes the stopping step from the current step. |
-| `setOutputDirectory(const std::string& directory)` | `outputDirectory()` | Set the fast-start and animation output root. The default is `output/`. |
+| `setOutputDirectory(const std::string& directory)` | `outputDirectory()` | Set the output root for visualization, checkpoints and time series. The default is `output/`. |
 | `loadFastStart(const std::filesystem::path& path)` | `stepIndex()`, `time()`, `timeStep()` | With HDF5, restore the saved model, state and time step into a fresh solver. The new run starts at step and time zero. Set execution and output options, then schedule steps with `addSteps(n)`. |
 | `setAnimationOutputIntervalSteps(std::size_t intervalSteps)` | `animationOutputIntervalSteps()` | Set the interval between animation frames in positive steps. |
 | `setAnimationOutputFields(const AnimationOutputFields& extraFields)` | | Replace the selection of optional animation columns. |
@@ -101,8 +101,8 @@ The GPU step argument is `const std::size_t* evaluationStepDevice`. Pass it
 to a kernel on the supplied stream. Read `*evaluationStepDevice` inside
 the kernel. A new run evaluates the initial loads at step 0 and advances to
 step 1. An in-memory continuation initializes at its current step. A case
-loaded from `restart.fstart` starts again at zero. CPU and Hybrid callbacks
-receive the step by value.
+loaded from `checkpoint/restart.fstart` starts again at zero. CPU and Hybrid
+callbacks receive the step by value.
 
 Standalone DEM captures the kernels for continuous GPU execution. The GPU
 updates the index on each step. The host callback runs during capture and
@@ -129,7 +129,7 @@ finalize();
 Each explicit `step()` invokes the callbacks on the host. In an HDF5 build,
 `initialize()` still writes the initial frame at step zero when steps are
 scheduled. The manual loop skips the later scheduled frames and the final
-`restart.fstart` archive that `run()` would write.
+`checkpoint/restart.fstart` archive that `run()` would write.
 
 [Graph execution and capacity recovery](design/Solver-Workflow.md#continuous-gpu-execution)
 
@@ -189,6 +189,26 @@ grid with enough padding to satisfy the [sphere-query boundary requirement](#lev
 
 **Use a dedicated output folder.** With HDF5, the first initialization
 [clears its contents except for protected checkpoints](Model-Setup.md#continue-from-a-fast-start-archive).
+
+For a standalone DEM run with HDF5, paths are relative to the output folder.
+
+| Path | Contents |
+| --- | --- |
+| `visualization/scene.pvsm` | ParaView state file for playback |
+| `visualization/dem/geometry.vtkhdf` | Shared geometry for the level-set particles |
+| `visualization/dem/step_<step>.vtkhdf` | Particle, contact and bond data at the recorded step |
+| `checkpoint/restart.fstart` | Final solver state for continuation |
+
+Frame names use the global DEM step padded to at least 12 digits, for example
+`step_000000000050.vtkhdf` at step 50. Cases that record additional time
+histories can write them under `time_series/`. See the
+[coupled output layout](SPHDEM-Configuration.md#view-coupled-results) for SPH data.
+
+The ParaView state file stores the original data paths. If you move the
+results, copy the entire `visualization/` folder. When loading the state,
+choose **Search files under specified directory** and select the copied
+`visualization/` folder.
+
 The animation interval defaults to 1,000,000 steps. The first successful
 initialization fixes execution settings, output settings, all domain bounds
 and the periodic axes. Loading a checkpoint immediately fixes the restored

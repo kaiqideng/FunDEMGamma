@@ -73,7 +73,7 @@ mkdir "$sph_build/column" &&
 
 This runs 0.05 s on the CPU and saves two frames, at 0 and 0.05 s.
 In ParaView 6 or later, choose **File → Load State** and open
-`column/output/animation/coupling.pvsm` under the build directory.
+`column/output/visualization/scene.pvsm` under the build directory.
 Use a separate output directory for each run to preserve previous results.
 See [both water impact examples](../sph/example/README.md) for longer runs.
 

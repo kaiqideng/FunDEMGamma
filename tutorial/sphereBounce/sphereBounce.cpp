@@ -76,7 +76,7 @@ int main(int argc, char** argv)
     const auto tutorialDirectory = std::filesystem::absolute(argv[0]).parent_path();
     const auto outputDirectory = argc == 1 ? tutorialDirectory / "sphereBounce-output"
                                            : std::filesystem::absolute(argv[1]);
-    std::cout << "Animation output: " << (outputDirectory / "animation") << std::endl;
+    std::cout << "ParaView scene: " << (outputDirectory / "visualization" / "scene.pvsm") << std::endl;
     SphereBounce solver(outputDirectory);
     solver.configure();
     solver.run();

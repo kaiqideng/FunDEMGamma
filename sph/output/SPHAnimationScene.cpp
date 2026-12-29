@@ -23,34 +23,12 @@ namespace fundem
 {
     namespace
     {
-        constexpr std::string_view k_framePrefix{"frame_step_"};
-        constexpr std::string_view k_frameSuffix{".vtkhdf"};
-        constexpr char k_DEMSeriesName[]{"dem.vtkhdf.series"};
-        constexpr char k_fluidSeriesName[]{"fluid.vtkhdf.series"};
-
-        /// One matching DEM and SPH filename and the time recorded by the DEM frame.
+        /// One matching DEM and SPH filename and the recorded simulation time.
         struct FramePair
         {
             std::string name_; ///< Filename shared by both frame files.
             double time_{}; ///< Saved DEM time [s].
         };
-
-        /// Recognizes the zero-padded filenames produced by the DEM animation writer.
-        /// @param name Candidate filename without a directory.
-        /// @return True if the filename contains a numeric global step.
-        bool isAnimationFrameName(std::string_view name)
-        {
-            const auto digitBegin = k_framePrefix.size();
-            return name.size() >= digitBegin + 12 + k_frameSuffix.size() &&
-                   name.substr(0, digitBegin) == k_framePrefix &&
-                   name.substr(name.size() - k_frameSuffix.size()) == k_frameSuffix &&
-                   std::all_of(name.begin() + digitBegin,
-                               name.end() - k_frameSuffix.size(),
-                               [](char digit)
-                               {
-                                   return digit >= '0' && digit <= '9';
-                               });
-        }
 
         /// Reads the DEM frame time used for both series.
         /// @param path Path of a paired DEM animation frame.
@@ -71,21 +49,21 @@ namespace fundem
         }
 
         /// Finds all complete frame pairs and reads their DEM times in global step order.
-        /// @param animationDirectory Directory containing the DEM frames and the fluid subdirectory.
         /// @return Frames in strictly increasing time order, or an empty vector if none are paired.
-        std::vector<FramePair> collectFramePairs(const std::filesystem::path& animationDirectory)
+        std::vector<FramePair> collectFramePairs(
+            const std::filesystem::path& demDirectory,
+            const std::filesystem::path& fluidDirectory)
         {
             std::vector<FramePair> pairs;
-            const auto fluidDirectory = animationDirectory / "fluid";
-            if (!std::filesystem::is_directory(fluidDirectory))
+            if (!std::filesystem::is_directory(demDirectory) || !std::filesystem::is_directory(fluidDirectory))
             {
                 return pairs;
             }
 
-            for (const auto& entry : std::filesystem::directory_iterator(animationDirectory))
+            for (const auto& entry : std::filesystem::directory_iterator(demDirectory))
             {
                 auto name = entry.path().filename().string();
-                if (isAnimationFrameName(name) && entry.is_regular_file() &&
+                if (isAnimationFrameName(name, AnimationLayout::Solver) && entry.is_regular_file() &&
                     std::filesystem::is_regular_file(fluidDirectory / name))
                 {
                     pairs.push_back({std::move(name), readAnimationFrameTime(entry.path())});
@@ -159,11 +137,17 @@ namespace fundem
         /// Adds paired readers to the native state while preserving its geometry filters and camera.
         /// @param path Native DEM animation state path.
         /// @return Combined ParaView state text.
-        std::string makeCouplingScene(const std::filesystem::path& path)
+        std::string makeCouplingScene(const std::filesystem::path& path, AnimationLayout layout)
         {
             std::ifstream source(path, std::ios::binary);
             source.exceptions(std::ios::badbit | std::ios::failbit);
             std::string scene(std::istreambuf_iterator<char>{source}, std::istreambuf_iterator<char>{});
+
+            // Re-indexing a completed run must not add the fluid source twice.
+            if (scene.find(R"xml(<Item id="12" name="SPH fluid"/>)xml") != std::string::npos)
+            {
+                return scene;
+            }
 
             constexpr std::string_view firstFileElement{"<Element index=\"0\" value=\""};
             const auto fileProperty = requireSceneAnchor(scene, "<Property name=\"FileName\"");
@@ -175,19 +159,23 @@ namespace fundem
                 throw std::runtime_error("The native animation scene does not specify a frame directory.");
             }
             // The native writer has already escaped the path and mapped mounted Windows drives under WSL.
-            const auto directory = scene.substr(fileBegin, fileName + 1 - fileBegin);
-            const auto seriesFileProperty = [&](const char* seriesName)
+            const auto demDirectory = scene.substr(fileBegin, fileName + 1 - fileBegin);
+            const auto fluidSeries = layout == AnimationLayout::Project
+                                         ? demDirectory + "fluid.vtkhdf.series"
+                                         : demDirectory.substr(0, demDirectory.rfind("dem/")) + "sph/sph.vtkhdf.series";
+            const auto seriesFileProperty = [](const std::string& seriesPath)
             {
                 return std::string{"<Property name=\"FileName\" number_of_elements=\"1\">\n"} +
-                       "      <Element index=\"0\" value=\"" + directory + seriesName + "\"/>\n    </Property>";
+                       "      <Element index=\"0\" value=\"" + seriesPath + "\"/>\n    </Property>";
             };
-            replaceSceneProperty(scene, "<Property name=\"FileName\"", seriesFileProperty(k_DEMSeriesName));
+            replaceSceneProperty(scene, "<Property name=\"FileName\"",
+                                 seriesFileProperty(demDirectory + "dem.vtkhdf.series"));
 
             // The native state reserves IDs 1 through 11, including the optional ground display.
             const auto view = requireSceneAnchor(scene, "  <Proxy group=\"views\" type=\"RenderView\"");
             scene.insert(view,
                          std::string{R"xml(  <Proxy group="sources" type="HDFReader" id="12" servers="1">
-    )xml"} + seriesFileProperty(k_fluidSeriesName) +
+    )xml"} + seriesFileProperty(fluidSeries) +
                              R"xml(
   </Proxy>
   <Proxy group="representations" type="GeometryRepresentation" id="13" servers="21">
@@ -243,17 +231,56 @@ namespace fundem
         }
     } // namespace
 
-    void writeSPHAnimationScene(const std::filesystem::path& animationDirectory)
+    void writeSPHAnimationScene(const std::filesystem::path& visualizationDirectory)
     {
-        const auto pairs = collectFramePairs(animationDirectory);
+        const auto demDirectory = visualizationDirectory / "dem";
+        const auto fluidDirectory = visualizationDirectory / "sph";
+        const auto pairs = collectFramePairs(demDirectory, fluidDirectory);
         if (pairs.empty())
         {
             return;
         }
 
-        const auto scene = makeCouplingScene(animationDirectory / "animation.pvsm");
-        writeSceneFile(animationDirectory / k_DEMSeriesName, formatSeries(pairs, ""));
-        writeSceneFile(animationDirectory / k_fluidSeriesName, formatSeries(pairs, "fluid/"));
+        const auto scenePath = visualizationDirectory / "scene.pvsm";
+        const auto scene = makeCouplingScene(scenePath, AnimationLayout::Solver);
+        // Both series use the same step names relative to their own directory.
+        const auto series = formatSeries(pairs, "");
+        writeSceneFile(demDirectory / "dem.vtkhdf.series", series);
+        writeSceneFile(fluidDirectory / "sph.vtkhdf.series", series);
+        writeSceneFile(scenePath, scene);
+    }
+
+    void writeSPHProjectAnimationScene(
+        const std::filesystem::path& animationDirectory,
+        const std::vector<std::pair<std::size_t, double>>& frameTimes)
+    {
+        if (frameTimes.empty())
+        {
+            return;
+        }
+
+        std::vector<FramePair> pairs;
+        pairs.reserve(frameTimes.size());
+        for (std::size_t index = 0; index < frameTimes.size(); ++index)
+        {
+            const auto [step, time] = frameTimes[index];
+            if (!std::isfinite(time) || time < 0 ||
+                (index > 0 && (step <= frameTimes[index - 1].first || time <= frameTimes[index - 1].second)))
+            {
+                throw std::runtime_error("Project animation steps and times must increase in recording order.");
+            }
+            auto name = animationFrameName(step, AnimationLayout::Project);
+            if (!std::filesystem::is_regular_file(animationDirectory / name) ||
+                !std::filesystem::is_regular_file(animationDirectory / "fluid" / name))
+            {
+                throw std::runtime_error("Missing DEM or SPH project animation frame at step " + std::to_string(step));
+            }
+            pairs.push_back({std::move(name), time});
+        }
+
+        const auto scene = makeCouplingScene(animationDirectory / "animation.pvsm", AnimationLayout::Project);
+        writeSceneFile(animationDirectory / "dem.vtkhdf.series", formatSeries(pairs, ""));
+        writeSceneFile(animationDirectory / "fluid.vtkhdf.series", formatSeries(pairs, "fluid/"));
         writeSceneFile(animationDirectory / "coupling.pvsm", scene);
     }
 } // namespace fundem

@@ -90,7 +90,7 @@ namespace fundem
 #if defined(FUNDEMGAMMA_HAS_HDF5)
         if (backend_.isInitialized())
         {
-            writeSPHAnimationScene(std::filesystem::path(outputDirectory()) / "animation");
+            writeSPHAnimationScene(std::filesystem::path(outputDirectory()) / "visualization");
         }
 #endif
     }
@@ -354,7 +354,7 @@ namespace fundem
             if (stepIndex() % animationOutputIntervalSteps() == 0)
             {
                 const auto path = std::filesystem::path(outputDirectory()) /
-                                  "animation" / "fluid" / sphAnimationFrameName(stepIndex());
+                                  "visualization" / "sph" / animationFrameName(stepIndex());
                 writeSPHAnimationFrame(path, backend_.result(), stepIndex(), time());
             }
 #endif
@@ -366,7 +366,7 @@ namespace fundem
                     return;
                 }
                 writeSPHWallLoads(
-                    std::filesystem::path(outputDirectory()) / "diagnostics" / "wall_loads.csv",
+                    std::filesystem::path(outputDirectory()) / "time_series" / "wall_loads.csv",
                     loads, wallBindings_, stepIndex(), time());
             }
         }

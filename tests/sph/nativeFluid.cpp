@@ -207,7 +207,7 @@ namespace
     {
         const std::vector<SPHFastStartBinding> bindings{{7, 1, false}, {2, 0, true}};
         const std::vector<WallLoad> loads(bindings.size());
-        constexpr const char* k_path = "diagnostics/wall_loads.csv";
+        constexpr const char* k_path = "time_series/wall_loads.csv";
         writeSPHWallLoads(k_path, {}, bindings, 0, 0);
         writeSPHWallLoads(k_path, loads, bindings, 1, 0.5);
         writeSPHWallLoads(k_path, loads, bindings, 1, 0.5);

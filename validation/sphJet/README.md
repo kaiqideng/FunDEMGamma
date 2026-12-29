@@ -34,8 +34,11 @@ particles per layer at 0.5 m/s from 0.04 to 0.16 s.
 
 ## Interpreting the results
 
-Each case writes its solver frames and checkpoint below `output/`. The
-restart case has separate `continuous/`, `first/` and `resumed/` directories.
+Each run stores its frames in `output/visualization/` and its checkpoint
+pair in `output/checkpoint/`. The restart case uses separate `continuous/`,
+`first/` and `resumed/` directories. The resumed run loads
+`first/output/checkpoint/restart.fstart`.
+
 `trace.csv` records the DEM and fluid clocks, released and constrained counts
 by source, and the plate response at each completed DEM step. Inlet rows
 are already included in the total count. `flight.csv` compares each layer

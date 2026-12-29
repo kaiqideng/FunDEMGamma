@@ -24,20 +24,20 @@ From the build directory, run the command for your platform.
 
 The default output directory is `sphereBounce-output/` beside the executable.
 To choose a different location, pass a dedicated directory as the only
-argument. The program prints the absolute animation path at startup.
+argument. The program prints the absolute path to the ParaView scene at startup.
 
 ## Inspect the rebound
 
 In ParaView 6 or later, select **File → Load State**, open
-`animation/animation.pvsm` in the output directory and select **Play**. The initial clearance is
-0.495 m, so free fall under gravity gives a first impact at approximately
-0.318 s. After rebound, the sphere center should return close to its
-initial height of 0.5 m.
+`visualization/scene.pvsm` in the output directory and select **Play**.
+The initial clearance is 0.495 m, so free fall under gravity gives a first
+impact at approximately 0.318 s. After rebound, the sphere center should
+return close to its initial height of 0.5 m.
 
 The solver writes **401 frames**, starting at step 0 and continuing every
 50 steps (0.005 s) through step 20,000. Keep `geometry.vtkhdf` and the
-`frame_step_*.vtkhdf` files beside the scene. The separate
-`restart.fstart` file in the output folder lets you
+`step_*.vtkhdf` files together in `visualization/dem/`. Use
+`checkpoint/restart.fstart` to
 [continue the simulation](../../doc/Model-Setup.md#continue-from-a-fast-start-archive).
 
 **Interpretation.** For the specified sphere mass and spring stiffness,

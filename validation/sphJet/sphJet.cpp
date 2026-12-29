@@ -338,7 +338,7 @@ namespace
                     std::any_of(split.begin(), split.end(), [](const FluidState& row) { return !row.isJetInlet_; }),
                 "The restart point must exercise both free particles and active injection.");
         JetCase resumed("restart", directory / "resumed");
-        resumed.loadFastStart(directory / "first" / "output" / "restart.fstart");
+        resumed.loadFastStart(directory / "first" / "output" / "checkpoint" / "restart.fstart");
         resumed.advance(k_flightSteps - k_splitStep);
         const auto& original = continuous.result().fluid_;
         const auto& restored = resumed.result().fluid_;

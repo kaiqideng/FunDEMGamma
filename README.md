@@ -32,8 +32,8 @@ configuring CMake, then build and run the [sphere rebound tutorial](tutorial/sph
 The tutorial creates `sphereBounce-output/` beside the executable.
 
 - **Playback.** In ParaView 6 or later, select **File → Load State**, open
-  `sphereBounce-output/animation/animation.pvsm` and select **Play**.
-- **Restart.** Use `sphereBounce-output/restart.fstart` to
+  `sphereBounce-output/visualization/scene.pvsm` and select **Play**.
+- **Restart.** Use `sphereBounce-output/checkpoint/restart.fstart` to
   [start a calculation from the saved state](doc/Model-Setup.md#continue-from-a-fast-start-archive).
 
 ## Execution modes
