@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Record the build, runs and source references of the Gamma comparison campaign."""
+"""Record the build, runs and source references of the FunDEMGamma comparison campaign."""
 import argparse
 import csv
 from datetime import datetime, timezone
@@ -14,7 +14,6 @@ from tempfile import TemporaryDirectory
 
 EXECUTABLE_TARGET = Path("validation/externalComparison/externalComparison")
 SOURCE_SUFFIXES = {".c", ".cc", ".cpp", ".cxx", ".cu", ".h", ".hh", ".hpp", ".hxx", ".cuh", ".inl"}
-SOURCE_FAMILIES = {"LAMMPS": "LAMMPSComparison", "PFC": "PFCComparison"}
 CACHE_NAMES = {
     "BUILD_TESTING",
     "CMAKE_BUILD_TYPE",
@@ -63,47 +62,18 @@ def revision(root):
     }
 
 
-def reference_rows(beta_root, beta_revision):
-    """Validate and fingerprint the archived Beta case inputs and checkpoints."""
+def reference_rows(source_root):
+    """Associate each case with its upstream reference and its local implementation."""
+    directory = source_root / EXECUTABLE_TARGET.parent
+    with (directory / "benchmarks.csv").open(encoding="utf-8", newline="") as source:
+        cases = list(csv.DictReader(source))
     rows = []
-    for family, directory_name in SOURCE_FAMILIES.items():
-        case_directory = beta_root / "validation" / directory_name / "cases"
-        for case in sorted(case_directory.iterdir()):
-            if not case.is_dir():
-                continue
-            provenance = case / "PROVENANCE.md"
-            contents = provenance.read_text(encoding="utf-8")
-            official_source = re.search(r"^Official source:.*?\((https?://[^)]+)\)", contents, re.MULTILINE)
-            if official_source is None:
-                raise ValueError(f"Missing official source URL in {provenance}")
-            checkpoint_fields = {}
-            for index, field, value in re.findall(
-                r"\| \x60compact_checkpoint_tables\[(\d+)\]\.(file|sha256)\x60 \| string \| \x60([^\x60]+)\x60 \|",
-                contents,
-            ):
-                checkpoint_fields.setdefault(index, {})[field] = value
-            checked_hashes = {entry["file"]: entry["sha256"] for entry in checkpoint_fields.values()}
-            checkpoints = sorted((case / "checkpoints").glob("*.csv"))
-            if not checkpoints or set(checked_hashes) != {p.relative_to(case).as_posix() for p in checkpoints}:
-                raise ValueError(f"Inconsistent checkpoint list in {provenance}")
-            artifacts = [
-                ("case_source", case / f"{case.name}.cpp"),
-                ("case_provenance", provenance),
-            ] + [("checkpoint", path) for path in checkpoints]
-            for role, path in artifacts:
-                artifact = file_record(path, beta_root)
-                checkpoint_recorded_sha256 = checked_hashes.get(path.relative_to(case).as_posix())
-                if role == "checkpoint" and artifact["sha256"] != checkpoint_recorded_sha256:
-                    raise ValueError(f"Checkpoint SHA256 differs from {provenance} for {path}")
-                rows.append({
-                    "family": family,
-                    "case": case.name,
-                    "beta_git_head": beta_revision,
-                    "role": role,
-                    "official_source": official_source.group(1),
-                    **artifact,
-                    "recorded_checkpoint_sha256": checkpoint_recorded_sha256,
-                })
+    for case in cases:
+        name = case["case"]
+        path = directory / "cases" / name / f"{name}.cpp"
+        rows.append({**case, **file_record(path, source_root)})
+    if len({row["case"] for row in rows}) != len(rows):
+        raise ValueError("Duplicate case in benchmarks.csv")
     return rows
 
 
@@ -160,7 +130,10 @@ def build_record(build_dir, executable):
         ))):
             options[key] = value
     compilers = {}
-    for language in ("CXX", "CUDA"):
+    languages = ["CXX"]
+    if options.get("FUNDEMGAMMA_ENABLE_CUDA", "").upper() in {"ON", "1", "YES", "TRUE"}:
+        languages.append("CUDA")
+    for language in languages:
         configured = sorted((build_dir / "CMakeFiles").glob(f"*/CMake{language}Compiler.cmake"))
         if len(configured) != 1:
             raise ValueError(f"Expected one CMake {language} compiler configuration in {build_dir}")
@@ -232,26 +205,31 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_root", type=Path)
     parser.add_argument("--build-dir", required=True, type=Path)
-    parser.add_argument("--beta-root", required=True, type=Path)
     parser.add_argument("--executable", type=Path)
     args = parser.parse_args()
     run_root = args.run_root.resolve()
     build_dir = args.build_dir.resolve()
-    beta_root = args.beta_root.resolve()
     executable = (args.executable or build_dir / EXECUTABLE_TARGET).resolve()
     source_root = Path(__file__).resolve().parents[2]
     gamma = revision(source_root)
-    beta = revision(beta_root)
-    reference = reference_rows(beta_root, beta["head"])
+    reference = reference_rows(source_root)
     manifest, records = run_records(run_root)
 
     reference_cases = {(row["family"], row["case"]) for row in reference}
     expected_runs = {(family, case, variant) for family, case in reference_cases for variant in ("nominal", "half")}
     recorded_runs = {(row["family"], row["case"], row["variant"]) for row in records}
     if len(reference_cases) != 38 or expected_runs != recorded_runs:
-        raise ValueError("The run manifest does not cover both resolutions of all 38 Beta cases")
+        raise ValueError("The run manifest does not cover both resolutions of all 38 benchmarks")
     if any(row["return_code"] != 0 for row in records):
         raise ValueError("The run manifest includes unsuccessful executions")
+
+    by_case = {case["case"]: case for case in reference}
+    for row in records:
+        case = by_case[row["case"]]
+        factor = 2 if row["variant"] == "half" else 1
+        if (row["time_step_s"] != float(case["time_step"]) / factor or
+                row["completed_steps"] != int(case["steps"]) * factor):
+            raise ValueError(f"Unexpected step size or count for {row['case']}/{row['variant']}")
 
     core_sources = [
         source_root / name for name in command("git", "ls-files", "-z", "--", "src", cwd=source_root).split("\0")
@@ -295,7 +273,6 @@ def main():
             "the original build inputs independently."
         ),
         "gamma": gamma,
-        "beta_reference_checkout": beta,
         "build": build,
         "compiled_comparison_sources": [file_record(path, source_root) for path in comparison_sources],
         "tracked_core_cpp_and_cuda": [file_record(path, source_root) for path in sorted(core_sources)],
@@ -306,8 +283,9 @@ def main():
         "reference_manifest": {
             **file_record(reference_manifest, run_root),
             "unique_cases": len(reference_cases),
-            "file_rows": len(reference),
-            "verified_checkpoint_hashes": sum(row["role"] == "checkpoint" for row in reference),
+            "case_catalog": file_record(comparison_directory / "benchmarks.csv", source_root),
+            "lammps_checkpoints": file_record(comparison_directory / "lammpsCheckpoints.csv", source_root),
+            "pfc_reference": file_record(comparison_directory / "pfcMetrics.py", source_root),
         },
         "completed_runs": {
             "root": str(run_root),
@@ -320,7 +298,7 @@ def main():
     }
     path = run_root / "provenance.json"
     path.write_text(json.dumps(provenance, indent=2) + "\n", encoding="utf-8")
-    print(f"{len(records)} completed runs, {len(reference_cases)} reference cases, {len(reference)} reference files")
+    print(f"{len(records)} completed runs, {len(reference_cases)} reference cases")
     print(f"Executable SHA256 {build['executable']['sha256']}")
     if modified_since_link or logs_older_than_binary:
         print("Timestamp differences are listed in provenance.json.")

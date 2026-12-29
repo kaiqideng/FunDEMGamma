@@ -85,7 +85,7 @@ namespace fundem
             Real sdfGridSpacing,
             int paddingNodeCountPerSide);
 
-        /// Evaluates the solid fraction used by Beta's mass integration over a band of 1.5 grid spacings.
+        /// Smooths the solid fraction over 1.5 SDF grid spacings on each side of the surface for mass integration.
         static Real computeSmoothedSolidFraction(Real distanceInSdfGridSpacings) noexcept;
 
         /// Integrates volume and inertia at unit density, then shifts the SDF grid to the centroid.
@@ -173,7 +173,7 @@ namespace fundem::levelset
             Real boxDistanceSquared,
             Real bestDistanceSquared) const noexcept;
 
-        /// Sums the oriented solid angle, using Beta's area-normal approximation for distant clusters.
+        /// Approximates the oriented solid angle of distant triangle clusters using their area-weighted normals.
         Real computeOrientedSolidAngle(const Vec3& queryPosition, std::size_t hierarchyNodeIndex) const noexcept;
 
         /// Returns the source-frame bounding box of the indexed surface.
@@ -530,7 +530,7 @@ namespace fundem::levelset
         int surfaceSubdivisionCount_{-1}; ///< Negative selects subdivisions from the grid spacing.
     };
 
-    /// Analytic superellipsoid with Beta's approximate signed distance and a projected geodesic mesh.
+    /// Superellipsoid with an approximate signed distance and a projected geodesic surface mesh.
     class Superellipsoid final : public myLevelsetGeometry
     {
       public:

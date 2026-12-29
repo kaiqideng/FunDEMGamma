@@ -65,7 +65,7 @@ namespace fundem::validation
 
         if (usesAllMaterialPairs)
         {
-            // Beta configured all 153 unordered sweep pairs, including self-pairs.
+            // Include every unordered material pair in the damping sweep, including self-pairs.
             for (std::size_t first = 0; first < materialIndices.size(); ++first)
             {
                 for (std::size_t second = first; second < materialIndices.size(); ++second)
@@ -82,8 +82,8 @@ namespace fundem::validation
         }
         solver.setDomain(lowerBound - Vec3{k_wallBoundingRadius}, upperBound + Vec3{k_wallBoundingRadius});
 
-        // Historical Beta outcome is provenance. Derive the live first-apex checks from the trajectory.
-        return {id, "PFC", "PASS", k_timeStep, k_steps, k_gravity, {}};
+        // The PFC comparison measures the first rebound apex from the recorded trajectory.
+        return {id, "PFC", k_timeStep, k_steps, k_gravity, {}};
     }
 
     CaseSettings configurePfcCase(ComparisonSolver& solver, std::string_view caseId)

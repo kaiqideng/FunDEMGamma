@@ -3,12 +3,12 @@
 
 namespace fundem::validation::lammps
 {
-    /// Reproduces the Beta dem01-hookehistory-twosphere fixture from its pinned LAMMPS reference.
+    /// Configures the LAMMPS dem01-hookehistory-twosphere benchmark.
     // https://github.com/lammps/lammps/blob/f9720ce2d176d615495d1d6c31349b1f71be1c73/unittest/granular/tests/dem01-hookehistory-twosphere-3d-si.yaml
     CaseSettings configureDem01HookehistoryTwosphere(ComparisonSolver& solver)
     {
         const CaseSettings settings{
-            "dem01-hookehistory-twosphere", "LAMMPS", "PASS", 2.9999999999999997e-08, 2795, {0.0, 0.0, 0.0}, {}};
+            "dem01-hookehistory-twosphere", "LAMMPS", 2.9999999999999997e-08, 2795, {0.0, 0.0, 0.0}, {}};
 
         const int sphereMaterial = solver.addParticleMaterial(10000.0, 0.33000000000000002, 0.5, 2700.0);
 

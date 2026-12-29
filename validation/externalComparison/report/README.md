@@ -14,15 +14,16 @@ uses `elsarticle`, `txfonts`, `amsmath`, `booktabs`,
 `array`, `longtable` and `hyperref`. The report script accepts an
 explicit `pdflatex` or Tectonic executable through `--latex`.
 
-Run the following from the directory containing the FunDEMGamma and
-FunDEMBeta repositories. Substitute the directory of a complete comparison
-campaign for `RUN_ROOT`.
+Run these commands from the FunDEMGamma source root. Replace `RUN_ROOT`
+with the output directory of a [completed comparison campaign](../README.md).
+The report uses the case catalog and LAMMPS checkpoints supplied with
+FunDEMGamma and the analytical PFC restitution curve.
 
 ~~~bash
-python3 FunDEMGamma/validation/externalComparison/pfcMetrics.py RUN_ROOT
-PYTHONDONTWRITEBYTECODE=1 python3 FunDEMGamma/validation/externalComparison/report/evaluateComparison.py \
-  --run RUN_ROOT --beta FunDEMBeta --output RUN_ROOT/publication
-python3 FunDEMGamma/validation/externalComparison/report/buildReport.py RUN_ROOT/publication
+python3 validation/externalComparison/pfcMetrics.py RUN_ROOT
+PYTHONDONTWRITEBYTECODE=1 python3 validation/externalComparison/report/evaluateComparison.py \
+  --run RUN_ROOT --output RUN_ROOT/publication
+python3 validation/externalComparison/report/buildReport.py RUN_ROOT/publication
 ~~~
 
 | File under `publication` | Content |

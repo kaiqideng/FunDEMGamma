@@ -5,7 +5,7 @@ namespace fundem::validation::lammps
 {
     namespace
     {
-        /// Reference surface coordinates and connectivity in the original Beta row order.
+        /// Surface vertices and the triangle indices that refer to them.
         const std::vector<Vec3> k_cylinderSurfaceNodes{
             {0.0, -0.01, -0.050000000000000003},
             {0.0, -0.01, 0.050000000000000003},
@@ -975,13 +975,12 @@ namespace fundem::validation::lammps
         };
     } // namespace
 
-    /// Reproduces the Beta dem11-regionwall fixture from its pinned LAMMPS reference.
+    /// Configures the LAMMPS dem11-regionwall benchmark.
     // https://github.com/lammps/lammps/blob/29dd3fd7642a6fe9e8b4dd99120df4068b221250/unittest/granular/tests/dem11-regionwall-3d-si.yaml
     CaseSettings configureDem11Regionwall(ComparisonSolver& solver)
     {
         const CaseSettings settings{"dem11-regionwall",
                                     "LAMMPS",
-                                    "PASS",
                                     1e-08,
                                     20500,
                                     {0.0, 0.0, 0.0},

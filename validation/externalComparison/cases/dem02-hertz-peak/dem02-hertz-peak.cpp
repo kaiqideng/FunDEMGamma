@@ -3,13 +3,12 @@
 
 namespace fundem::validation::lammps
 {
-    /// Reproduces the Beta dem02-hertz-peak fixture from its pinned LAMMPS reference.
+    /// Configures the LAMMPS dem02-hertz-peak benchmark.
     // https://github.com/lammps/lammps/blob/29dd3fd7642a6fe9e8b4dd99120df4068b221250/unittest/granular/tests/dem02-hertz-peak-3d-si.yaml
     CaseSettings configureDem02HertzPeak(ComparisonSolver& solver)
     {
         const CaseSettings settings{"dem02-hertz-peak",
                                     "LAMMPS",
-                                    "PASS",
                                     2e-08,
                                     2508,
                                     {0.0, 0.0, 0.0},

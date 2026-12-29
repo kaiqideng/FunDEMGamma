@@ -9,7 +9,6 @@ from dataclasses import dataclass
 import json
 import math
 from pathlib import Path
-import re
 
 RUNS = ("nominal", "half")
 FIELDS = ("time", "x", "y", "z", "vx", "vy", "vz", "wx", "wy", "wz", "fx", "fy", "fz",
@@ -23,9 +22,8 @@ UNITS.update(dict.fromkeys(("tx", "ty", "tz"), "N m"))
 UNITS.update(dict.fromkeys(("normal_force", "fz"), "N"))
 UNITS.update(dict.fromkeys(("stack_energy", "peak_energy", "translational_plus_contact_energy"), "J"))
 UNITS["momentum_x"] = "kg m/s"
-PFC_REFERENCE = ("https://docs.itascacg.com/pfc700/pfc/docproject/source/manual/examples/verification/"
-                 "linear_contact_model/cmlinear_restitution.html")
-LAMMPS_CHECKER = "https://github.com/lammps/lammps/blob/{pin}/unittest/granular/test_analytic_models.cpp"
+REFERENCE_DIRECTORY = Path(__file__).resolve().parents[1]
+CHECKPOINTS = REFERENCE_DIRECTORY / "lammpsCheckpoints.csv"
 METRIC_COLUMNS = ("family", "case", "run", "dt_s", "time_s", "quantity", "target", "unit", "expected",
                   "actual", "error_kind", "error", "tolerance", "criterion", "outcome", "basis")
 POINT_COLUMNS = ("family", "case", "run", "time_s", "step", "body", "quantity", "unit", "reference",
@@ -80,47 +78,25 @@ class ReferencePoint:
     body: str
     field: str
     value: float
-    mapping: str = "identity"
 
 
-def checkpoints(case, first_body):
-    paths = case / "checkpoints"
-    source = paths / "official_checkpoint_comparison.csv"
-    if not source.is_file():
-        source = paths / "source_checkpoint_comparison.csv"
-    points = []
-    vector_fields = {"run_pos": ("x", "y", "z"), "run_vel": ("vx", "vy", "vz"),
-                     "run_omega": ("wx", "wy", "wz"), "run_torque": ("tx", "ty", "tz")}
-    for row in read_csv(source):
-        if row["run"] != "cpu":
-            continue
-        body = row.get("instance") or first_body
-        step = int(row["native_step"])
-        time = number(row["time_s"])
-        if "quantity" in row:
-            fields = vector_fields.get(row["quantity"], ())
-            for axis, field in zip("xyz", fields):
-                mapping = "periodic" if (field in ("x", "y") and
-                                       row.get("native_coordinate_mapping", "").startswith("source periodic box")) else "identity"
-                points.append(ReferencePoint(step, time, body, field, number(row[f"expected_{axis}"]), mapping))
-            continue
-        if "reference_official_y_m" in row:
-            points.extend((ReferencePoint(step, time, body, "z", number(row["reference_official_y_m"])),
-                           ReferencePoint(step, time, body, "vz", number(row["reference_official_vy_m_s"]))))
-            continue
-        for axis in "xyz":
-            position = (f"reference_{axis}_unwrapped_m" if f"reference_{axis}_unwrapped_m" in row else
-                        f"reference_{axis}_m")
-            for key, field in ((position, axis), (f"reference_v{axis}_m_s", f"v{axis}"),
-                               (f"reference_omega_{axis}_rad_s", f"w{axis}"),
-                               (f"reference_torque_{axis}_N_m", f"t{axis}")):
-                if row.get(key) not in ("", None):
-                    points.append(ReferencePoint(step, time, body, field, number(row[key])))
-    return source, points
+def checkpoints():
+    """Load the upstream vector observations in FunDEMGamma particle order and axes."""
+    points = defaultdict(list)
+    time_steps = {r["case"]: number(r["time_step"]) for r in read_csv(REFERENCE_DIRECTORY / "benchmarks.csv")
+                  if r["family"] == "LAMMPS"}
+    for row in read_csv(CHECKPOINTS):
+        case = row["case"]
+        step = int(row["step"])
+        for field in KINEMATIC_FIELDS:
+            points[case].append(ReferencePoint(step, step * time_steps[case], row["body"], field, number(row[field])))
+    if set(points) != set(time_steps):
+        raise ValueError("Missing LAMMPS checkpoints for one or more benchmarks")
+    return points
 
 
 def outcome_rows(case, run, trace, dt, end, changes):
-    """Apply the official checks documented for Beta ports with empty literal check lists."""
+    """Evaluate analytical LAMMPS criteria derived from the recorded trajectory."""
     final = end
     def particle(step, body, field, target, tolerance):
         return (step, field, body, trace.value(body, step, field), target, tolerance, "relative")
@@ -186,37 +162,38 @@ def metric(family, case, run, dt, step_time, quantity, target, actual, expected,
         error /= abs(expected)
     passes = error < tolerance if strict else error <= tolerance
     return dict(zip(METRIC_COLUMNS, (family, case, run, dt, step_time, quantity, target,
-                                     UNITS.get(quantity, ""), expected, actual, kind, error, tolerance,
+                                     "" if case.endswith("-lj") else UNITS.get(quantity, ""), expected, actual, kind, error, tolerance,
                                      "<" if strict else "<=", "PASS" if passes else "FAIL", basis)))
 
 
-def run_limits(case_path, expected_steps):
-    if not case_path.is_dir():
-        return None
+def run_limits(case_path, expected_dt):
+    """Read the completed step and verify the time scale before comparing observations."""
     summary = case_path / "summary.txt"
     if not summary.is_file():
         return None
-    match = re.search(r"Completed steps:\s*(\d+)(?:\s*/\s*(\d+))?", summary.read_text(encoding="utf-8"))
-    if match is None:
-        raise ValueError(f"Missing completion counts in {summary}")
-    return int(match.group(1)), int(match.group(2) or expected_steps)
+    values = dict(line.split(": ", 1) for line in summary.read_text(encoding="utf-8").splitlines() if ": " in line)
+    if number(values["Time step [s]"]) != expected_dt or values["Case"] != case_path.parent.name:
+        raise ValueError(f"Unexpected case or time step in {summary}")
+    return int(values["Completed steps"])
 
 
-def align_points(family, case_id, run, dt, trace, points, path):
+def align_points(case_id, run, dt, trace, points):
+    # LAMMPS reports wrapped positions on the periodic x and y axes.
+    x_bounds = {"dem04": (-.2, .2), "dem05": (-.05, .5), "dem07": (-.05, .05), "dem13": (-.05, .05)}
+    bounds = x_bounds.get(case_id[:5])
     for point in points:
         step = point.step * (2 if run == "half" else 1)
-        if step not in trace.bodies.get(point.body, {}):
-            continue
         time = trace.value(point.body, step, "time")
         if abs(time - point.time) > max(dt*1e-4, 2e-11):
-            raise ValueError(f"Checkpoint time mismatch for {case_id}/{run}/{point.body} step {step}: {time:g} vs {point.time:g}")
+            raise ValueError(f"Checkpoint time mismatch for {case_id}/{run}/{point.body} step {step}")
         actual = trace.value(point.body, step, point.field)
-        if point.mapping == "periodic":
-            low, width = (-.05, .55 if point.field == "x" else .10)
-            actual = (actual-low) % width + low
-        yield dict(zip(POINT_COLUMNS, (family, case_id, run, point.time, step, point.body, point.field,
-                                        UNITS.get(point.field, ""), point.value, actual,
-                                        abs(actual-point.value), str(path.name))))
+        if bounds and point.field in ("x", "y"):
+            low, high = bounds if point.field == "x" else (-.05, .05)
+            if not low <= actual < high:
+                actual = (actual - low) % (high - low) + low
+        unit = "" if case_id.endswith("-lj") else UNITS[point.field]
+        yield dict(zip(POINT_COLUMNS, ("LAMMPS", case_id, run, point.time, step, point.body, point.field,
+                                       unit, point.value, actual, abs(actual-point.value), CHECKPOINTS.name)))
 
 
 def get_checks(case_path, family, case_id, run, dt, last_step, trace):
@@ -283,118 +260,71 @@ def get_pfc_checks(family, case, run, dt, rows):
     return checks, rebounds
 
 
-def case_settings(case_id, report):
-    """Retain the primary settings table from the supplied benchmark definition."""
-    section = report.partition("## 1. Benchmark definition")[2].partition("## 2.")[0]
-    settings = []
-    table_started = False
-    for line in section.splitlines():
-        if not line.startswith("|"):
-            if table_started:
-                break
-            continue
-        table_started = True
-        cells = [cell.strip() for cell in line.strip("|").split("|")]
-        if len(cells) >= 2 and cells[0] != "Quantity" and not cells[0].startswith(("-", ":")):
-            settings.append((cells[0], cells[-1]))
-
-    def first(predicates):
-        return next((row for row in settings if any(term in row[0].lower() for term in predicates)), None)
-
-    if case_id.startswith("pfc"):
-        keys = ("radius", "floor; gravity", "normal stiffness", "normal pair stiffness", "damping ratio",
-                "initial velocity")
-        return [row for row in settings if any(key in row[0].lower() for key in keys)][:6]
-
-    initial_states = [row for row in settings if ": initial state" in row[0].lower()]
-    selected = initial_states[:2] or [first(("radius", "diameter", "sphere", "particle")),
-                                     first(("initial translation", "initial velocity", "initial motion",
-                                            "initial centers", "initial state"))]
-    resistance = "rolling channel" if case_id.startswith("dem07") else "official twisting"
-    selected += [first(("normal elastic law", "normal law", "normal / tangential", "normal model",
-                        "contact law", "hooke stiffness", "stiffness / friction", "hertz coefficient",
-                        "material constants", "external viscous drag", "sphere and wall materials")),
-                 first((resistance, "damping convention", "explicit damping", "restitution;",
-                        "restitution /", "restitution", "automatic normal damping", "damping and friction")),
-                 first(("tangential", "sliding friction")) if case_id.startswith(("dem04", "dem05", "dem06")) else
-                 first(("gravity", "fixed plane", "fixed wall", "wall boundary", "external forces"))]
-    return list(dict.fromkeys(row for row in selected if row))
-
-
 def publication_data(args):
     cases = []
     metrics = []
     observations = []
     pfc_audit = args.run / "pfcMetrics.csv"
     pfc_rows = list(read_csv(pfc_audit)) if pfc_audit.is_file() else []
-    for family in ("LAMMPS", "PFC"):
-        case_root = args.beta / "validation" / f"{family}Comparison" / "cases"
-        for case in sorted(case_root.iterdir()):
-            if not case.is_dir() or (args.case and case.name not in args.case):
+    catalog = list(read_csv(REFERENCE_DIRECTORY / "benchmarks.csv"))
+    points = checkpoints()
+    unknown = set(args.case or ()) - {row["case"] for row in catalog}
+    if unknown:
+        raise ValueError(f"Unknown cases: {sorted(unknown)}")
+    for case in catalog:
+        family, case_id = case["family"], case["case"]
+        if args.case and case_id not in args.case:
+            continue
+        base_dt, expected_steps = number(case["time_step"]), int(case["steps"])
+        traces, run_status, measured_rebounds = {}, {}, {}
+        current_metrics = []
+        reference_points = points.get(case_id, [])
+        for run in RUNS:
+            run_path = args.run / case_id / run
+            factor = 2 if run == "half" else 1
+            dt = base_dt / factor
+            completed = run_limits(run_path, dt)
+            if completed is None:
+                run_status[run] = "MISSING"
                 continue
-            case_id = case.name
-            report = (case / "REPORT.md").read_text(encoding="utf-8")
-            cpp = (case / f"{case_id}.cpp").read_text(encoding="utf-8")
-            urls = re.findall(r"https://[^\s)>\x60]+", report)
-            titles = [line[2:] for line in report.splitlines() if line.startswith("# ")]
-            title = re.sub(r"[:：] LAMMPS benchmark verification$", "", titles[0]) if titles else case_id
-            reference = next((url for url in urls if "unittest/granular/tests/" in url), PFC_REFERENCE if family == "PFC" else "")
-            dt_match = re.search(r'"LAMMPS",\s*"(PASS|FAIL)",\s*([0-9.eE+-]+),\s*(\d+),', cpp)
-            base_dt = number(dt_match.group(2)) if dt_match else 1e-5
-            expected_steps = int(dt_match.group(3)) if dt_match else 100000
-            historical = dt_match.group(1) if dt_match else "PASS"
-            traces, run_status, measured_rebounds = {}, {}, {}
-            current_metrics = []
-            reference_path, reference_points = None, []
-            for run in RUNS:
-                run_path = args.run / case_id / run
-                limits = run_limits(run_path, expected_steps * (2 if run == "half" else 1))
-                if limits is None:
-                    run_status[run] = "MISSING"
-                    continue
-                measured_step, original_steps = limits
-                dt = base_dt / (2 if run == "half" else 1)
-                trace = Trajectory(run_path / "trajectory.csv")
-                traces[run] = trace
-                if family == "LAMMPS":
-                    if reference_path is None:
-                        reference_path, reference_points = checkpoints(case, next(iter(trace.bodies)))
-                    observations.extend(align_points(family, case_id, run, dt, trace, reference_points, reference_path))
-                if measured_step != original_steps:
+            if completed != expected_steps * factor:
+                run_status[run] = "INCOMPLETE"
+                continue
+            trace = Trajectory(run_path / "trajectory.csv")
+            traces[run] = trace
+            if family == "LAMMPS":
+                observations.extend(align_points(case_id, run, dt, trace, reference_points))
+            if family == "PFC":
+                result, rebounds = get_pfc_checks(family, case_id, run, dt, pfc_rows)
+                measured_rebounds[run] = rebounds
+                if len(rebounds) != (16 if case_id.endswith("sweep") else 1):
                     run_status[run] = "INCOMPLETE"
-                    continue
-                if family == "PFC":
-                    result, rebounds = get_pfc_checks(family, case_id, run, dt, pfc_rows)
-                    measured_rebounds[run] = rebounds
-                    if len(rebounds) != (16 if case_id.endswith("sweep") else 1):
-                        run_status[run] = "INCOMPLETE"
-                else:
-                    result = list(get_checks(run_path, family, case_id, run, dt, original_steps, trace))
-                current_metrics.extend(result)
-                acceptance = [row for row in result if not row["basis"].startswith("Supplemental")]
-                if run not in run_status:
-                    run_status[run] = ("FAIL" if any(row["outcome"] == "FAIL" for row in acceptance) else
-                                       "PASS" if acceptance else "NOT EVALUATED")
-            metrics.extend(current_metrics)
-            results = [row for row in current_metrics if not row["basis"].startswith("Supplemental")]
-            meta = {"id": case_id, "family": family, "historical": historical, "run_status": run_status, "base_dt": base_dt,
-                    "title": title, "reference": reference, "case_checks": len(results),
-                    "duration": expected_steps * base_dt, "settings": case_settings(case_id, report),
-                    "sphere_level_set": "addLSParticle(" in cpp}
-            meta["worst"] = {run: max((row["error"]/row["tolerance"] for row in results if row["run"] == run and
-                                        row["tolerance"] > 0), default=None) for run in RUNS}
-            if traces:
-                from plotProcesses import render_case
-                meta["figure"] = render_case(case_id, family, base_dt, traces, reference_points, measured_rebounds,
-                                             args.output / "figures")
-            cases.append(meta)
-            print(f"{case_id}: " + ", ".join(f"{run} {status}" for run, status in run_status.items()), flush=True)
+            else:
+                result = list(get_checks(run_path, family, case_id, run, dt, expected_steps * factor, trace))
+            current_metrics.extend(result)
+            acceptance = [row for row in result if not row["basis"].startswith("Supplemental")]
+            if run not in run_status:
+                run_status[run] = ("FAIL" if any(row["outcome"] == "FAIL" for row in acceptance) else
+                                   "PASS" if acceptance else "NOT EVALUATED")
+        metrics.extend(current_metrics)
+        results = [row for row in current_metrics if not row["basis"].startswith("Supplemental")]
+        meta = {"id": case_id, "family": family, "run_status": run_status, "base_dt": base_dt,
+                "title": case["title"], "reference": case["source"], "case_checks": len(results),
+                "duration": expected_steps * base_dt}
+        meta["worst"] = {run: max((row["error"]/row["tolerance"] for row in results if row["run"] == run and
+                                    row["tolerance"] > 0), default=None) for run in RUNS}
+        if traces:
+            from plotProcesses import render_case
+            meta["figure"] = render_case(case_id, family, base_dt, traces, reference_points, measured_rebounds,
+                                         args.output / "figures")
+        cases.append(meta)
+        print(f"{case_id}: " + ", ".join(f"{run} {status}" for run, status in run_status.items()), flush=True)
     return cases, metrics, observations
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("run", "beta", "output"):
+    for name in ("run", "output"):
         parser.add_argument(f"--{name}", required=True, type=Path)
     parser.add_argument("--case", action="append", help="Generate only this case (repeatable).")
     args = parser.parse_args()

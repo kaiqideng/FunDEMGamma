@@ -3,13 +3,12 @@
 
 namespace fundem::validation::lammps
 {
-    /// Reproduces the Beta dem01-hertz-tsuji fixture from its pinned LAMMPS reference.
+    /// Configures the LAMMPS dem01-hertz-tsuji benchmark.
     // https://github.com/lammps/lammps/blob/29dd3fd7642a6fe9e8b4dd99120df4068b221250/unittest/granular/tests/dem01-hertz-tsuji-3d-si.yaml
     CaseSettings configureDem01HertzTsuji(ComparisonSolver& solver)
     {
         const CaseSettings settings{"dem01-hertz-tsuji",
                                     "LAMMPS",
-                                    "PASS",
                                     1e-08,
                                     5100,
                                     {0.0, 0.0, 0.0},

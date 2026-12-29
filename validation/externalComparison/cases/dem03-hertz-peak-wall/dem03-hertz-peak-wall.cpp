@@ -3,13 +3,12 @@
 
 namespace fundem::validation::lammps
 {
-    /// Reproduces the Beta dem03-hertz-peak-wall fixture from its pinned LAMMPS reference.
+    /// Configures the LAMMPS dem03-hertz-peak-wall benchmark.
     // https://github.com/lammps/lammps/blob/29dd3fd7642a6fe9e8b4dd99120df4068b221250/unittest/granular/tests/dem03-hertz-peak-wall-3d-si.yaml
     CaseSettings configureDem03HertzPeakWall(ComparisonSolver& solver)
     {
         const CaseSettings settings{"dem03-hertz-peak-wall",
                                     "LAMMPS",
-                                    "PASS",
                                     1e-08,
                                     3038,
                                     {0.0, 0.0, 0.0},

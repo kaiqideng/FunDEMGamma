@@ -3,12 +3,12 @@
 
 namespace fundem::validation::lammps
 {
-    /// Reproduces the Beta dem10-stack fixture from its pinned LAMMPS reference.
+    /// Configures the LAMMPS dem10-stack benchmark.
     // https://github.com/lammps/lammps/blob/29dd3fd7642a6fe9e8b4dd99120df4068b221250/unittest/granular/tests/dem10-stack-3d-si.yaml
     CaseSettings configureDem10Stack(ComparisonSolver& solver)
     {
         const CaseSettings settings{
-            "dem10-stack", "LAMMPS", "PASS", 1.9999999999999999e-06, 10000, {0.0, 0.0, -9.8100000000000005}, {}};
+            "dem10-stack", "LAMMPS", 1.9999999999999999e-06, 10000, {0.0, 0.0, -9.8100000000000005}, {}};
 
         const int lowerMaterial = solver.addParticleMaterial(10000.0, 0.33000000000000002, 1.0, 20000.0);
         const int upperMaterial = solver.addParticleMaterial(10000.0, 0.33000000000000002, 1.0, 10000.0);

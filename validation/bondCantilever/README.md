@@ -13,7 +13,7 @@ Eleven spheres lie along X with 0.4 m center spacing. The center-to-center span 
 | Time step and duration | 40 µs × 250,000 steps = 10 s |
 | Tip displacement sampling | Every 125 steps, including step 0 (5 ms) |
 
-The bonds carry the load because the sphere contact stiffness is zero. The density, load direction, damping law and stiffness follow the original FunDEM fiber model. The time step comes from the FunDEMBeta cantilever example. After the tip load is applied, the damping force is \( -0.1\,|\mathbf F|\,\hat{\mathbf v} \), with the corresponding torque term based on angular velocity.
+The bonds carry the entire load because the sphere contact stiffness is zero. At each step, the solver adds the tip load before applying global damping. For a moving sphere, the damping force is \( -0.1\,|\mathbf F|\,\hat{\mathbf v} \). The damping torque uses the resultant torque magnitude and the direction of angular velocity. Each damping term vanishes when its corresponding velocity is zero.
 
 The displacement is the last sphere's Z coordinate relative to its step-zero coordinate. The plot includes the instantaneous Euler–Bernoulli static reference \(F(t)L^3/(3EI)\), with \(I=\pi D^4/64\). At the full force the reference is 8.4882636 mm.
 

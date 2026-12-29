@@ -72,8 +72,8 @@ def write_headline_results(work, data, rows):
             float(error_row(rows, case, "half", "vx")["error"]))
         for case in ("dem05-mindlin-slip", "dem05-slip-mu02")
     )
-    pin = next(re.search(r"/blob/([0-9a-f]{40})/", case["reference"]).group(1)
-               for case in cases if case["family"] == "LAMMPS")
+    pins = sorted({re.search(r"/blob/([0-9a-f]{40})/", case["reference"]).group(1)
+                   for case in cases if case["family"] == "LAMMPS"})
     values = {
         "TotalCases": len(cases),
         "LammpsCases": sum(case["family"] == "LAMMPS" for case in cases),
@@ -88,8 +88,9 @@ def write_headline_results(work, data, rows):
         "MindlinSensitivity": number(sensitivity_percent),
         "LammpsWorstRatio": number(float(worst_lammps["error"]) / float(worst_lammps["tolerance"])),
         "LammpsWorstCase": rf"\texttt{{{latex_text(worst_lammps['case'])}}}",
-        "LammpsReference": rf"\href{{https://github.com/lammps/lammps/tree/{pin}/unittest/granular}}"
-                           rf"{{\texttt{{{pin[:12]}}}}}",
+        "LammpsReference": " and ".join(
+            rf"\href{{https://github.com/lammps/lammps/tree/{pin}/unittest/granular}}{{\texttt{{{pin[:12]}}}}}"
+            for pin in pins),
     }
     (work / "run-values.tex").write_text(
         "".join(rf"\newcommand{{\{name}}}{{{value}}}" + "\n" for name, value in values.items()),

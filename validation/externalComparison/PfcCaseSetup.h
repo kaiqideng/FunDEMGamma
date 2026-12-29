@@ -26,9 +26,9 @@ namespace fundem::validation
         ComparisonSolver& solver, const Vec3& wallPosition, const std::vector<PfcDropBall>& balls,
         const char* id, Real wallRestitution, bool usesAllMaterialPairs);
 
-    /// Configures the isolated beta 0.2 case.
+    /// Configures a single drop with a normal damping ratio of 0.2.
     CaseSettings configurePfcBeta02(ComparisonSolver& solver);
-    /// Configures the isolated beta 0.6 case.
+    /// Configures a single drop with a normal damping ratio of 0.6.
     CaseSettings configurePfcBeta06(ComparisonSolver& solver);
     /// Configures the sixteen-ball damping sweep.
     CaseSettings configurePfcSweep(ComparisonSolver& solver);

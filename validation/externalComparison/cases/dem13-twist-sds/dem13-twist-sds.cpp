@@ -3,12 +3,12 @@
 
 namespace fundem::validation::lammps
 {
-    /// Reproduces the Beta dem13-twist-sds fixture from its pinned LAMMPS reference.
+    /// Configures the LAMMPS dem13-twist-sds benchmark.
     // https://github.com/lammps/lammps/blob/29dd3fd7642a6fe9e8b4dd99120df4068b221250/unittest/granular/tests/dem13-twist-sds-3d-si.yaml
     CaseSettings configureDem13TwistSds(ComparisonSolver& solver)
     {
         const CaseSettings settings{
-            "dem13-twist-sds", "LAMMPS", "PASS", 9.9999999999999995e-07, 50000, {0.0, 0.0, -1.0}, {}};
+            "dem13-twist-sds", "LAMMPS", 9.9999999999999995e-07, 50000, {0.0, 0.0, -1.0}, {}};
 
         const int sphereMaterial = solver.addParticleMaterial(10000.0, 0.33000000000000002, 1.0, 2700.0);
         const int wallMaterial = solver.addParticleMaterial(10000.0, 0.33000000000000002, 1.0, 2700.0);

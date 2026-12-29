@@ -1050,7 +1050,7 @@ namespace fundem::levelset
         buildWallTangentFrame(first, second, outwardNormal_);
         for (int axis = 0; axis < 3; ++axis)
         {
-            // Retain Beta's full side-length sampling span even normal to an axis-aligned patch.
+            // Sample at least one side length along each axis, including the normal to an axis-aligned wall.
             maximum[axis] = 0.5 * sideLength_ * std::max(Real{1}, std::abs(first[axis]) + std::abs(second[axis]));
         }
         minimum = -maximum;
@@ -2051,7 +2051,7 @@ namespace fundem::levelset
             return std::max(minimumSegments, static_cast<int>(requestedSegmentCount));
         }
 
-        /// Reserves nodes and faces within the Beta curved-shape mesh budget.
+        /// Checks the curved surface mesh limits before reserving node and triangle storage.
         void reserveCurvedSurface(
             std::vector<Vec3>& positions,
             std::vector<SurfaceTriangle>& triangles,

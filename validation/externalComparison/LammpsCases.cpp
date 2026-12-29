@@ -15,7 +15,7 @@ namespace fundem::validation::lammps
 {
     namespace
     {
-        /// Samples the original prepared grid and uses the Beta mean surface area per node.
+        /// Samples the wall distance field and divides the mesh area equally among its surface nodes.
         /// @tparam t_distance Evaluates the signed distance at a local grid node.
         template <class t_distance>
         GeometryInput prepareWall(const Vec3& sdfGridOrigin,
@@ -69,7 +69,7 @@ namespace fundem::validation::lammps
         }
     } // namespace
 
-    /// Restores an axis-aligned plane's sampled grid and mesh from a Beta fixture.
+    /// Builds a plane through the local origin using the supplied normal and surface mesh.
     GeometryInput preparePlaneWall(const Vec3& normal,
                                    const Vec3& sdfGridOrigin,
                                    const FixedArray<int, 3>& sdfGridNodeCountsPerAxis,
@@ -89,7 +89,7 @@ namespace fundem::validation::lammps
             sdfGridSpacing);
     }
 
-    /// Samples the reversed signed distance of a cylindrical cavity with the original Beta arithmetic.
+    /// Samples the signed distance to a cylindrical wall with positive distances inside the cavity.
     GeometryInput prepareCylinderWall(const Vec3& bottom,
                                       const Vec3& top,
                                       const Vec3& sdfGridOrigin,

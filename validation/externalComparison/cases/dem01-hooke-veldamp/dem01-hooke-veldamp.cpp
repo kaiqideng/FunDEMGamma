@@ -3,14 +3,13 @@
 
 namespace fundem::validation::lammps
 {
-    /// Reproduces the Beta dem01-hooke-veldamp fixture from its pinned LAMMPS reference.
+    /// Configures the LAMMPS dem01-hooke-veldamp benchmark.
     // https://github.com/lammps/lammps/blob/29dd3fd7642a6fe9e8b4dd99120df4068b221250/unittest/granular/tests/dem01-hooke-veldamp-3d-si.yaml
     CaseSettings configureDem01HookeVeldamp(ComparisonSolver& solver)
     {
         const CaseSettings settings{
             "dem01-hooke-veldamp",
             "LAMMPS",
-            "PASS",
             2.9999999999999997e-08,
             2795,
             {0.0, 0.0, 0.0},

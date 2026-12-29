@@ -32,7 +32,7 @@ namespace fundem::validation::lammps
                                       Real radius,
                                       Real sdfGridSpacing);
 
-    /// Each setup defines the named Beta fixture and returns its original acceptance inputs.
+    /// Each setup configures a LAMMPS comparison and returns its time step, loading and checks.
     CaseSettings configureDem01HertzTsuji(ComparisonSolver& solver);
     CaseSettings configureDem01HertzTwosphere(ComparisonSolver& solver);
     CaseSettings configureDem01Hooke2dLj(ComparisonSolver& solver);

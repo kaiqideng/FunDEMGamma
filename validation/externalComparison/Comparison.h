@@ -24,13 +24,12 @@ namespace fundem::validation
         Real tolerance_{0};
     };
 
-    /// Stores the original case duration, loading and numerical criteria.
+    /// Defines the case duration, gravity and numerical acceptance criteria.
     class CaseSettings
     {
     public:
         const char* id_{nullptr};
         const char* family_{nullptr};
-        const char* historicalOutcome_{nullptr};
         Real timeStep_{0};
         int steps_{0};
         Vec3 gravity_{};

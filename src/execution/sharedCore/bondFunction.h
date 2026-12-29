@@ -164,7 +164,7 @@ namespace fundem
         return tensileRatio * tensileRatio + shearRatio * shearRatio >= 1;
     }
 
-    /// Advances Beta's strength-only fracture or step-end irreversible softening.
+    /// Updates irreversible bond damage from the trial loads for brittle fracture or stiffness softening.
     /// @param[in,out] damage Irreversible damage factor from zero to one.
     /// @param[in,out] damageStarted Whether the section has previously reached its strength criterion.
     /// @param[in,out] onsetEffectiveStress Effective stress recorded at damage onset [Pa].

@@ -3,12 +3,12 @@
 
 namespace fundem::validation::lammps
 {
-    /// Reproduces the Beta dem06-hookehistory-spin fixture from its pinned LAMMPS reference.
+    /// Configures the LAMMPS dem06-hookehistory-spin benchmark.
     // https://github.com/lammps/lammps/blob/f9720ce2d176d615495d1d6c31349b1f71be1c73/unittest/granular/tests/dem06-hookehistory-spin-3d-si.yaml
     CaseSettings configureDem06HookehistorySpin(ComparisonSolver& solver)
     {
         const CaseSettings settings{
-            "dem06-hookehistory-spin", "LAMMPS", "PASS", 9.9999999999999995e-07, 1800, {0.0, 0.0, 0.0}, {}};
+            "dem06-hookehistory-spin", "LAMMPS", 9.9999999999999995e-07, 1800, {0.0, 0.0, 0.0}, {}};
 
         const int smallMaterial = solver.addParticleMaterial(10000.0, 0.33000000000000002, 0.5, 2700.0);
         const int largeMaterial = solver.addParticleMaterial(10000.0, 0.33000000000000002, 0.5, 2700000.0);

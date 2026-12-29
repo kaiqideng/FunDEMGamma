@@ -3,13 +3,12 @@
 
 namespace fundem::validation::lammps
 {
-    /// Reproduces the Beta dem05-sliptime fixture from its pinned LAMMPS reference.
+    /// Configures the LAMMPS dem05-sliptime benchmark.
     // https://github.com/lammps/lammps/blob/29dd3fd7642a6fe9e8b4dd99120df4068b221250/unittest/granular/tests/dem05-sliptime-3d-si.yaml
     CaseSettings configureDem05Sliptime(ComparisonSolver& solver)
     {
         const CaseSettings settings{"dem05-sliptime",
                                     "LAMMPS",
-                                    "PASS",
                                     1.0000000000000001e-05,
                                     100000,
                                     {0.0, 0.0, -1.0},

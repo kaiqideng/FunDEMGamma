@@ -3,11 +3,11 @@
 
 namespace fundem::validation::lammps
 {
-    /// Reproduces the Beta dem03-hertzmaterial-wall fixture from its pinned LAMMPS reference.
+    /// Configures the LAMMPS dem03-hertzmaterial-wall benchmark.
     // https://github.com/lammps/lammps/blob/f9720ce2d176d615495d1d6c31349b1f71be1c73/unittest/granular/tests/dem03-hertzmaterial-wall-3d-si.yaml
     CaseSettings configureDem03HertzmaterialWall(ComparisonSolver& solver)
     {
-        const CaseSettings settings{"dem03-hertzmaterial-wall", "LAMMPS", "PASS", 1e-08, 3038, {0.0, 0.0, 0.0}, {}};
+        const CaseSettings settings{"dem03-hertzmaterial-wall", "LAMMPS", 1e-08, 3038, {0.0, 0.0, 0.0}, {}};
 
         const int sphereMaterial = solver.addParticleMaterial(100000000000.0, 0.25, 1.0, 7000.0);
         const int wallMaterial = solver.addParticleMaterial(100000000000.0, 0.25, 1.0, 7000.0);

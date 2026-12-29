@@ -3,11 +3,11 @@
 
 namespace fundem::validation::lammps
 {
-    /// Reproduces the Beta dem04-hookehistory-oblique fixture from its pinned LAMMPS reference.
+    /// Configures the LAMMPS dem04-hookehistory-oblique benchmark.
     // https://github.com/lammps/lammps/blob/f9720ce2d176d615495d1d6c31349b1f71be1c73/unittest/granular/tests/dem04-hookehistory-oblique-3d-si.yaml
     CaseSettings configureDem04HookehistoryOblique(ComparisonSolver& solver)
     {
-        const CaseSettings settings{"dem04-hookehistory-oblique", "LAMMPS", "PASS", 1e-08, 3757, {0.0, 0.0, 0.0}, {}};
+        const CaseSettings settings{"dem04-hookehistory-oblique", "LAMMPS", 1e-08, 3757, {0.0, 0.0, 0.0}, {}};
 
         const int sphereMaterial =
             solver.addParticleMaterial(10000.0, 0.33000000000000002, 0.97999999999999998, 2700.0);

@@ -78,7 +78,6 @@ namespace fundem::validation
         summary << std::setprecision(std::numeric_limits<Real>::max_digits10)
                 << "Case: " << caseId_ << '\n'
                 << "Family: " << settings_.family_ << '\n'
-                << "Historical Beta outcome: " << settings_.historicalOutcome_ << '\n'
                 << "Native backend: cpu\n"
                 << "Refinement factor: " << refinementFactor_ << '\n'
                 << "Time step [s]: " << settings_.timeStep_ / refinementFactor_ << '\n'

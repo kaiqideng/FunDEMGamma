@@ -3,14 +3,13 @@
 
 namespace fundem::validation::lammps
 {
-    /// Reproduces the Beta dem10-freefall fixture from its pinned LAMMPS reference.
+    /// Configures the LAMMPS dem10-freefall benchmark.
     // https://github.com/lammps/lammps/blob/29dd3fd7642a6fe9e8b4dd99120df4068b221250/unittest/granular/tests/dem10-freefall-3d-si.yaml
     CaseSettings configureDem10Freefall(ComparisonSolver& solver)
     {
         const CaseSettings settings{
             "dem10-freefall",
             "LAMMPS",
-            "PASS",
             1.0000000000000001e-05,
             8000,
             {0.0, 0.0, -9.8100000000000005},

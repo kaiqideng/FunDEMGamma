@@ -3,12 +3,12 @@
 
 namespace fundem::validation::lammps
 {
-    /// Reproduces the Beta dem07-hooke-rolling fixture from its pinned LAMMPS reference.
+    /// Configures the LAMMPS dem07-hooke-rolling benchmark.
     // https://github.com/lammps/lammps/blob/f9720ce2d176d615495d1d6c31349b1f71be1c73/unittest/granular/tests/dem07-hooke-rolling-3d-si.yaml
     CaseSettings configureDem07HookeRolling(ComparisonSolver& solver)
     {
         const CaseSettings settings{
-            "dem07-hooke-rolling", "LAMMPS", "PASS", 9.9999999999999995e-07, 10000, {0.0, 0.0, -1.0}, {}};
+            "dem07-hooke-rolling", "LAMMPS", 9.9999999999999995e-07, 10000, {0.0, 0.0, -1.0}, {}};
 
         const int sphereMaterial = solver.addParticleMaterial(10000.0, 0.33000000000000002, 1.0, 2700.0);
         const int wallMaterial = solver.addParticleMaterial(10000.0, 0.33000000000000002, 1.0, 2700.0);

@@ -3,13 +3,12 @@
 
 namespace fundem::validation::lammps
 {
-    /// Reproduces the Beta dem06-spin-identical fixture from its pinned LAMMPS reference.
+    /// Configures the LAMMPS dem06-spin-identical benchmark.
     // https://github.com/lammps/lammps/blob/29dd3fd7642a6fe9e8b4dd99120df4068b221250/unittest/granular/tests/dem06-spin-identical-3d-si.yaml
     CaseSettings configureDem06SpinIdentical(ComparisonSolver& solver)
     {
         const CaseSettings settings{"dem06-spin-identical",
                                     "LAMMPS",
-                                    "PASS",
                                     9.9999999999999995e-08,
                                     2400,
                                     {0.0, 0.0, 0.0},

@@ -150,8 +150,9 @@ def lammps_table(cases, paired):
         analytic = rows_for_case[0][0]["basis"] == "Pinned LAMMPS analytic assertion"
         marker = r"\textsuperscript{$\dagger$}" if analytic else ""
         time_step = number(case["base_dt"])
+        step_unit = " (reduced)" if case_id.endswith("-lj") else r"\,s"
         title = (rf"\textbf{{{tex(case['title'])}}}{marker}\quad "
-                 rf"\texttt{{{tex(case_id)}}}\quad $\Delta t={time_step}$\,s")
+                 rf"\texttt{{{tex(case_id)}}}\quad $\Delta t={time_step}${step_unit}")
         rows.extend(group_title(title, 6, bool(rows)))
         for nominal, half in rows_for_case:
             if not isclose(float(nominal["time_s"]), float(half["time_s"]), rel_tol=1e-8, abs_tol=1e-13):
@@ -164,11 +165,11 @@ def lammps_table(cases, paired):
                 error_cell(nominal), error_cell(half), criterion_cell(nominal),
             ))
     header = [
-        table_row("Observable", "Body", "Time [s]", r"Error at $\Delta t$",
+        table_row("Observable", "Body", "Time", r"Error at $\Delta t$",
                   r"Error at $\Delta t/2$", "Limit"),
     ]
     return longtable(
-        "Paired checks for the LAMMPS granular benchmark cases.",
+        "Paired checks for the LAMMPS granular benchmarks. Times are in seconds except for the planar case in reduced units.",
         "tab:appendix-lammps",
         r"@{}>{\raggedright\arraybackslash}p{.22\linewidth} l r r r r@{}",
         header, rows,

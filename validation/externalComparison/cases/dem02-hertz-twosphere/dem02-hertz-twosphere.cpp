@@ -3,11 +3,11 @@
 
 namespace fundem::validation::lammps
 {
-    /// Reproduces the Beta dem02-hertz-twosphere fixture from its pinned LAMMPS reference.
+    /// Configures the LAMMPS dem02-hertz-twosphere benchmark.
     // https://github.com/lammps/lammps/blob/f9720ce2d176d615495d1d6c31349b1f71be1c73/unittest/granular/tests/dem02-hertz-twosphere-3d-si.yaml
     CaseSettings configureDem02HertzTwosphere(ComparisonSolver& solver)
     {
-        const CaseSettings settings{"dem02-hertz-twosphere", "LAMMPS", "PASS", 2e-08, 2508, {0.0, 0.0, 0.0}, {}};
+        const CaseSettings settings{"dem02-hertz-twosphere", "LAMMPS", 2e-08, 2508, {0.0, 0.0, 0.0}, {}};
 
         const int sphereMaterial = solver.addParticleMaterial(49999950000.0, 0.0, 1.0, 2800.0);
 

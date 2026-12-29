@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Evaluate Gamma's PFC Md=0 first-rebound and equilibrium checks."""
+"""Evaluate FunDEMGamma's PFC Md=0 first-rebound and equilibrium checks."""
 import argparse
 import csv
 import math
@@ -37,7 +37,7 @@ PFC_SOURCE = (
 
 
 def read_trajectories(path, ball_ids, time_step):
-    """Validate the saved Gamma steps and return each expected sphere trajectory."""
+    """Validate the saved FunDEMGamma steps and return each expected sphere trajectory."""
     trajectories = {ball_id: [] for ball_id in ball_ids}
     final_step = round(DURATION / time_step)
     sample_stride = round(SAMPLE_INTERVAL / time_step)
@@ -84,7 +84,7 @@ def first_apex(samples, impact_index):
 
 
 def evaluate(case_id, resolution, ball_id, beta, samples):
-    """Compare one Gamma trajectory with the PFC target and supplemental equilibrium criteria."""
+    """Compare one FunDEMGamma trajectory with the PFC target and supplemental equilibrium criteria."""
     time_step = TIME_STEPS[resolution]
     first_impact = next((index for index, sample in enumerate(samples) if sample[2] < SPHERE_RADIUS), None)
     if first_impact is None:

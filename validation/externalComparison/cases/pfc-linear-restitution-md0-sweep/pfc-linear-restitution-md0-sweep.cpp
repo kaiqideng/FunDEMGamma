@@ -11,7 +11,7 @@ namespace fundem::validation
     CaseSettings configurePfcSweep(ComparisonSolver& solver)
     {
         // Published normal damping ratios in row order: 0, .01 to .05, .1 to 1.
-        // These are Beta's sphere material restitutions with a unit-restitution wall.
+        // Each sphere material is paired with a wall whose restitution coefficient is one.
         constexpr std::array<Real, 16> sphereRestitutions{
             1,
             0.9399976271057352,

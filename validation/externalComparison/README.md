@@ -1,21 +1,45 @@
-# LAMMPS and PFC benchmark comparison
+# LAMMPS and PFC comparisons
 
-This comparison reproduces 35 LAMMPS cases and three PFC cases from FunDEMBeta. It runs each FunDEMGamma scene on one CPU thread at the source time step and at half that time step, with the same physical duration. The PFC sweep covers all 16 damping ratios for the Md = 0 row. Two of those damping ratios also have individual comparison cases.
+Run 35 LAMMPS benchmarks and three PFC restitution benchmarks with the
+FunDEMGamma CPU solver. Each case runs on one CPU thread at the nominal
+time step and again at half that step for the same duration. All reference
+data needed for the comparison are included here. The scripts do not run
+either external solver.
 
-FunDEMBeta's initial particle states, material-pair coefficients, gravitational loading and wall grid sampling are carried over. The compatibility mapping evaluates the source harmonic restitution at the material pair, where FunDEMGamma stores damping. Wall sampling uses FunDEMGamma's level-set storage, and all trajectories are evaluated using the regular FunDEMGamma `DEMSolver` loop. The drag case uses the `DEMSolver` external-load callback.
+## Reference data
 
-Each LAMMPS trajectory is sampled at every integration step. The PFC traces have a fixed 0.1 ms sampling interval at both integration step sizes. The callback finishes the velocity-Verlet kick on its sample copies because integration finishes the second kick after the callback returns. Saved pointwise discrepancies, original physical acceptance criteria and the half-step comparison are tracked separately.
+[benchmarks.csv](benchmarks.csv) lists the cases, nominal steps, durations
+in steps and upstream sources. Each entry corresponds to
+`cases/<case-id>/<case-id>.cpp`. The LAMMPS rows include the SHA-256 of
+the upstream YAML file at the linked revision.
 
-The LAMMPS comparisons use the saved reference observations and original acceptance rules retained with the FunDEMBeta cases. The [LAMMPS granular model documentation](https://docs.lammps.org/pair_granular.html) describes the relevant model conventions. PFC restitution uses the [Itasca PFC 7.0 Md = 0 reference](https://docs.itascacg.com/pfc700/pfc/docproject/source/manual/examples/verification/linear_contact_model/cmlinear_restitution.html). The scripts run FunDEMGamma and compare it with the saved LAMMPS data and analytical PFC reference. Neither external solver is required.
+- **LAMMPS.** [lammpsCheckpoints.csv](lammpsCheckpoints.csv) contains 139
+  particle observations taken from the four vector tables `run_pos`,
+  `run_vel`, `run_omega` and `run_torque` in the upstream inputs. Steps are
+  cumulative sums of `run_segments`. Atom IDs identify the spheres in
+  creation order. In the stack case, the rotation
+  `(x, y, z) → (x, −z, y)` maps the vertical axis to Z. The evaluator
+  wraps periodic coordinates into each reference box before comparison.
+  The planar Hooke case uses reduced units. Other cases use SI units.
+  Checkpoint differences are diagnostic. Pass or fail depends on the
+  benchmark's physical acceptance criteria.
+- **PFC.** [pfcMetrics.py](pfcMetrics.py) evaluates the analytical restitution
+  curve from the [PFC 7.0 linear contact model example](https://docs.itascacg.com/pfc700/pfc/docproject/source/manual/examples/verification/linear_contact_model/cmlinear_restitution.html)
+  for damping mode 0. The sweep covers 16 damping ratios. The two isolated
+  drops repeat the ratios 0.2 and 0.6. The scripts compare the first rebound
+  height and check late-time equilibrium separately.
+
+The solver records LAMMPS trajectories at every integration step and PFC
+trajectories every 0.1 ms. The sampling callback completes the second
+velocity-Verlet half step on copies of the particle velocities. The solver
+updates the actual particles after the callback returns.
 
 ## Reproduction
 
-Run from the FunDEMGamma source root. The comparison scripts read published
-reference observations from [FunDEMBeta](https://github.com/kaiqideng/FunDEMBeta).
-Place its checkout beside FunDEMGamma, or replace `../FunDEMBeta` in both
-commands with the path to your reference checkout. Choose a new output
-directory. Install Gnuplot with Cairo support and Python 3. To compile
-the manuscript, use a LaTeX engine with the Elsevier article class.
+From a Git checkout of FunDEMGamma, use CMake, Ninja, a C++17 compiler,
+Python 3 and Gnuplot with Cairo support. The final PDF also requires the
+[LaTeX tools and packages listed in the report guide](report/README.md).
+Choose a new directory for each campaign.
 
 ~~~sh
 build_dir=../.build/FunDEMGamma/external-comparison-release
@@ -28,13 +52,19 @@ python3 validation/externalComparison/runCampaign.py \
   "$build_dir/validation/externalComparison/externalComparison" "$run_dir"
 python3 validation/externalComparison/pfcMetrics.py "$run_dir"
 python3 validation/externalComparison/writeProvenance.py \
-  "$run_dir" --build-dir "$build_dir" --beta-root ../FunDEMBeta
+  "$run_dir" --build-dir "$build_dir"
 python3 validation/externalComparison/report/evaluateComparison.py \
-  --run "$run_dir" --beta ../FunDEMBeta --output "$run_dir/publication"
+  --run "$run_dir" --output "$run_dir/publication"
 python3 validation/externalComparison/report/buildReport.py "$run_dir/publication"
 ~~~
 
-The run manifest lists the individual durations and execution status. Each case directory retains its trajectory, contact samples, original numerical checks and completion summary. Each case is defined in `cases/<case-id>/<case-id>.cpp`. The publication folder contains one consolidated manuscript, `FunDEMGamma-external-validation.pdf`, with a concise main text and complete numerical and figure appendices. It also retains the comparison and checkpoint tables, vector PDF graphics and 600 dpi previews. Process figures show the physical response, and the error measures are reported in tables. The source and reference manifests identify the exact build inputs and the retained comparisons.
+The run directory contains `runs.csv`, the two trajectories for each case,
+contact samples and acceptance checks. `provenance.json` records the
+compiler configuration and fingerprints of the inputs and outputs.
+`referenceManifest.csv` connects each upstream reference to its local
+case definition. The `publication/` directory contains the error tables,
+figures and combined PDF. See the [report guide](report/README.md) for the
+complete file list.
 
 ## Results
 

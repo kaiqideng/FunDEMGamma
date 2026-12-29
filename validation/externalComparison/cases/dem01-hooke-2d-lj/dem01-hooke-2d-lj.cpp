@@ -3,11 +3,11 @@
 
 namespace fundem::validation::lammps
 {
-    /// Reproduces the Beta dem01-hooke-2d-lj fixture from its pinned LAMMPS reference.
+    /// Configures the LAMMPS dem01-hooke-2d-lj benchmark.
     // https://github.com/lammps/lammps/blob/f9720ce2d176d615495d1d6c31349b1f71be1c73/unittest/granular/tests/dem01-hooke-2d-lj.yaml
     CaseSettings configureDem01Hooke2dLj(ComparisonSolver& solver)
     {
-        const CaseSettings settings{"dem01-hooke-2d-lj", "LAMMPS", "PASS", 0.0001, 1447, {0.0, 0.0, 0.0}, {}};
+        const CaseSettings settings{"dem01-hooke-2d-lj", "LAMMPS", 0.0001, 1447, {0.0, 0.0, 0.0}, {}};
 
         const int sphereMaterial = solver.addParticleMaterial(10000.0, 0.33000000000000002, 0.5, 1.0);
 

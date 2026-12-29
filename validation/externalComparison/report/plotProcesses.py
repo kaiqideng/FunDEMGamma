@@ -128,19 +128,22 @@ def lammps_panels(case, traces, refs, dt):
             finish = .002
         time_scale, x_label = time_units(min(end, finish))
         y_label, y_scale, _ = MEASUREMENTS[field]
+        if case.endswith("-lj"):
+            time_scale, x_label = 1, "Reduced time"
+            y_label, y_scale = "Reduced " + MEASUREMENTS[field][2], 1
         series = []
         for run, trace in traces.items():
             series.append((RUN_LABELS[run], "line",
                            BLUE if run == "nominal" else ORANGE, 1 if run == "nominal" else 2,
                            [(t*time_scale, value*y_scale) for t, value in trace.series(body, field) if t <= finish]))
-        available = [point for point in by_field.get(field, []) if point.mapping == "identity" and point.time <= finish]
+        available = [point for point in by_field.get(field, []) if point.time <= finish]
         if available:
             series.append(("LAMMPS checkpoints", "points", BLACK, 12,
                            sorted({(point.time*time_scale, point.value*y_scale) for point in available})))
         panels.append((x_label, y_label, series))
     caption = (f"FunDEMGamma CPU histories for the {body} particle. "
                f"(a) {MEASUREMENTS[fields[0]][2].capitalize()}. (b) {MEASUREMENTS[fields[1]][2].capitalize()}. "
-               f"The nominal step is Δt = {dt:.6g} s.")
+               f"The nominal step is Δt = {dt:.6g}" + (" in reduced units." if case.endswith("-lj") else " s."))
     if "nominal" in traces and "half" in traces:
         caption += " Solid and dashed curves use Δt and Δt/2, respectively."
     if any(len(series) > len(traces) for _, _, series in panels):

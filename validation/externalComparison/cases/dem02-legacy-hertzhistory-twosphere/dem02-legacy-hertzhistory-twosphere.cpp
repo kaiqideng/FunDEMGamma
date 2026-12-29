@@ -3,14 +3,13 @@
 
 namespace fundem::validation::lammps
 {
-    /// Reproduces the Beta dem02-legacy-hertzhistory-twosphere fixture from its pinned LAMMPS reference.
+    /// Configures the LAMMPS dem02-legacy-hertzhistory-twosphere benchmark.
     // https://github.com/lammps/lammps/blob/29dd3fd7642a6fe9e8b4dd99120df4068b221250/unittest/granular/tests/dem02-legacy-hertzhistory-twosphere-3d-si.yaml
     CaseSettings configureDem02LegacyHertzhistoryTwosphere(ComparisonSolver& solver)
     {
         const CaseSettings settings{
             "dem02-legacy-hertzhistory-twosphere",
             "LAMMPS",
-            "PASS",
             2e-08,
             2508,
             {0.0, 0.0, 0.0},
