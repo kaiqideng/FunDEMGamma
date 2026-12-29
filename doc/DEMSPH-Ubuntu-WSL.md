@@ -24,10 +24,21 @@ build_dir="$PWD/../.build/FunDEMGamma/sph-cpu-release"
 cmake -S . -B "$build_dir" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DFUNDEMGAMMA_ENABLE_CUDA=OFF \
-    -DFUNDEMGAMMA_BUILD_EXAMPLES=OFF \
+    -DFUNDEMGAMMA_BUILD_EXAMPLES=ON \
     -DFUNDEMGAMMA_SPHINXSYS_SOURCE="$sphinxsys_dir"
 cmake --build "$build_dir" --target FunDEMGamma_sphCoupling
 ```
+
+To run a CPU example in this build, use a fresh result directory.
+
+```bash
+cmake --build "$build_dir" --target sphWaterImpactSquareColumn -j2
+mkdir "$build_dir/column-cpu-only" &&
+    (cd "$build_dir/column-cpu-only" && ../sph/example/sphWaterImpactSquareColumn 2500 4 none)
+```
+
+With HDF5, open `column-cpu-only/output/animation/coupling.pvsm` under
+the build directory in ParaView. This run writes frames at 0 and 0.05 s.
 
 If you already have the pinned SPHinXsys source, set `sphinxsys_dir` to its
 absolute path and skip the two Git commands. The FunDEMGamma build checks the

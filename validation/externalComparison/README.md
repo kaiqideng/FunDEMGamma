@@ -6,7 +6,7 @@ FunDEMBeta's initial particle states, material-pair coefficients, gravitational 
 
 Each LAMMPS trajectory is sampled at every integration step. The PFC traces have a fixed 0.1 ms sampling interval at both integration step sizes. The callback finishes the velocity-Verlet kick on its sample copies because integration finishes the second kick after the callback returns. Saved pointwise discrepancies, original physical acceptance criteria and the half-step comparison are tracked separately.
 
-The LAMMPS comparisons use the saved reference observations and original acceptance rules retained with the FunDEMBeta cases. The [LAMMPS granular model documentation](https://docs.lammps.org/pair_granular.html) describes the relevant model conventions. PFC restitution uses the [Itasca PFC 7.0 Md = 0 reference](https://docs.itascacg.com/pfc700/pfc/docproject/source/manual/examples/verification/linear_contact_model/cmlinear_restitution.html). These are FunDEMGamma calculations against reference evidence from the two comparison engines.
+The LAMMPS comparisons use the saved reference observations and original acceptance rules retained with the FunDEMBeta cases. The [LAMMPS granular model documentation](https://docs.lammps.org/pair_granular.html) describes the relevant model conventions. PFC restitution uses the [Itasca PFC 7.0 Md = 0 reference](https://docs.itascacg.com/pfc700/pfc/docproject/source/manual/examples/verification/linear_contact_model/cmlinear_restitution.html). The scripts run FunDEMGamma and compare it with the saved LAMMPS data and analytical PFC reference. Neither external solver is required.
 
 ## Reproduction
 
@@ -40,4 +40,4 @@ The run manifest lists the individual durations and execution status. Each case 
 
 In the recorded comparison, all 76 FunDEMGamma simulations completed with the sphere–level-set contact point at the midpoint of the penetration segment. All 35 LAMMPS cases pass the original declared physical criteria at both integration steps. The nominal-step endpoint velocity errors for the Mindlin sliding-to-rolling cases with friction coefficients of 0.4 and 0.2 are 0.6532% and 0.6547%, respectively. Both are within the 1% criterion and change by less than 0.000002 percentage points when the step is halved.
 
-The PFC Md = 0 cases pass all 36 first-apex restitution comparisons and all 12 supplementary late-time equilibrium checks. The greatest absolute first-apex restitution differences at the nominal and refined steps are 0.008267 and 0.007996, respectively. Both occur at a critical damping ratio of 0.8.
+The PFC Md = 0 cases pass all 36 first-apex restitution comparisons and all 12 supplementary late-time equilibrium checks. The greatest absolute first-apex restitution differences at the nominal and refined steps are 0.008267 and 0.007996, respectively. Both occur at a damping ratio of 0.8 (80% of critical damping).

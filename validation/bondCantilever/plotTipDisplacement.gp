@@ -29,7 +29,7 @@ set yrange [-0.25:9.6]
 set ytics 2
 set ylabel "Tip Z displacement (mm)"
 set key at graph 0.96,0.12 right bottom font "DejaVu Sans,14"
-plot ARG1 using 2:($3*1e3) with lines linestyle 1 title "Gamma tip displacement", \
+plot ARG1 using 2:($3*1e3) with lines linestyle 1 title "FunDEMGamma tip displacement", \
      ARG1 using 2:($5*1e3) with lines linestyle 2 title "Static beam reference"
 
 unset key

@@ -1,6 +1,7 @@
 # FunDEMGamma quick start for Ubuntu and Windows with WSL 2
 
 This guide covers setting up FunDEMGamma and running the DEM tutorials.
+For native Windows, use the [Windows quick start](QuickStart-Windows.md).
 For Apple Silicon or Intel on macOS, follow the
 [macOS quick start](QuickStart-macOS.md). For fluid coupling, see the
 [SPH–DEM guide for Ubuntu and WSL](DEMSPH-Ubuntu-WSL.md).
@@ -196,10 +197,10 @@ For a shorter trial, pass the mesh, a separate output directory, and a step
 count. This command runs 10,000 steps (0.5 s) and writes 11 animation frames.
 
 ~~~bash
-./tutorial/gombocDrop/gombocDrop ./tutorial/gombocDrop/Gomboc.obj ./gomboc-drop-smoke 10000
+./tutorial/gombocDrop/gombocDrop ./tutorial/gombocDrop/Gomboc.obj ./gomboc-drop-short 10000
 ~~~
 
-Open `gomboc-drop-smoke/animation/animation.pvsm` from the build directory.
+Open `gomboc-drop-short/animation/animation.pvsm` from the build directory.
 
 ### Other examples and validation cases
 
@@ -216,7 +217,7 @@ target name from the table. The field-layout example requires a CUDA build.
 ## 5. Use FunDEMGamma in your own case
 
 The [DEM model setup guide](Model-Setup.md) shows how to configure, build,
-and continue a custom C++ case on either supported platform.
+and continue a custom C++ case on your platform.
 
 ## 6. IntelliSense and common setup problems
 

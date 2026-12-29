@@ -22,7 +22,11 @@ are in world coordinates unless a row specifies another frame.
 ## Solver
 
 Setters and model registration methods are available inside the derived case.
-`loadFastStart()`, `run()` and `state()` are public.
+`configure()`, `loadFastStart()`, `initialize()`, `finalize()`, `run()` and
+`state()` are public. The single-step hook `step()` is protected. Choose
+either `run()` for automatic scheduling or `initialize()`, calls to
+`step()` inside a derived solver, and `finalize()` for manual control.
+Only `run()` publishes the final checkpoint automatically.
 See [DEMSolver.h](../src/solver/DEMSolver.h) for the full declarations.
 
 | Setter or action | Getter | Use |
@@ -43,7 +47,9 @@ See [DEMSolver.h](../src/solver/DEMSolver.h) for the full declarations.
 | `setAnimationOutputIntervalSteps(std::size_t intervalSteps)` | `animationOutputIntervalSteps()` | Set the interval between animation frames in positive steps. |
 | `setAnimationOutputFields(const AnimationOutputFields& extraFields)` | | Replace the selection of optional animation columns. |
 
-### GPU step batches
+<a id="gpu-step-batches"></a>
+
+### Continuous GPU execution
 
 GPU and Hybrid builds require CUDA Toolkit 12.0 or newer. Every GPU contact
 search uses CUDA Device Graph Launch. Call `setExecutionGpu(0)` in
@@ -115,7 +121,7 @@ Each explicit `step()` invokes the callbacks on the host. In an HDF5 build,
 scheduled. The manual loop skips the later scheduled frames and the final
 `restart.fstart` archive that `run()` would write.
 
-[Graph execution and capacity recovery](design/Solver-Workflow.md#gpu-step-batches)
+[Graph execution and capacity recovery](design/Solver-Workflow.md#continuous-gpu-execution)
 
 ### Contact search caches
 
@@ -167,6 +173,8 @@ For models containing spheres and level-set geometry, build the signed-distance
 grid with enough padding to satisfy the [sphere-query boundary requirement](#level-set-geometry).
 [Contact search](design/Solver-Workflow.md#contact-detection)
 
+Use a dedicated output folder. With HDF5, the first initialization
+[clears its contents except for protected checkpoints](Model-Setup.md#continue-from-a-fast-start-archive).
 The animation interval defaults to 1,000,000 steps. The first successful
 initialization fixes execution settings, output settings, all domain bounds
 and the periodic axes. Loading a checkpoint immediately fixes the restored
@@ -203,7 +211,7 @@ Use `sphereStates[i].force_.x` to access its x component.
 ## Materials
 
 Configure these `fundem` classes with SI values and register each record with
-the matching `DEMSolver::add(const MaterialType&)` overload while the model is
+the matching `DEMSolver::add(...)` overload while the model is
 being configured. `add(...)` returns a `std::size_t` row index. Add each
 `ParticleMaterial` before a particle or contact pair references it. Add each
 `BondMaterial` before assigning it to a bond. The solver exposes the read-only

@@ -35,7 +35,8 @@ cd FunDEMGamma
 
 Configure and build the sphere rebound tutorial. HDF5 enables the tutorial
 target, animation, and the `restart.fstart` archive. This first build uses one
-CPU thread.
+CPU thread. Keep unrelated files out of the tutorial's output directory.
+The first initialization [clears the directory except for protected checkpoints](Model-Setup.md#continue-from-a-fast-start-archive).
 
 ```bash
 gamma_dir="$PWD"

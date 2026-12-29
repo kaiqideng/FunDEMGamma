@@ -1,6 +1,7 @@
 # Set up a DEM model
 
 [Documentation index](README.md) ·
+[Windows quick start](QuickStart-Windows.md) ·
 [Ubuntu and WSL 2 quick start](QuickStart-Ubuntu-WSL.md) ·
 [macOS quick start](QuickStart-macOS.md)
 
@@ -13,7 +14,8 @@
 Include [`solver/DEMSolver.h`](../src/solver/DEMSolver.h), derive a case class
 from `fundem::DEMSolver`, and override `configure()`. In `main()`, create the
 case, call `configure()`, and then call `run()`. The solver initializes,
-advances, and finalizes the run.
+advances, and finalizes the run. Keep these calls on the same host thread.
+The execution setters select the OpenMP thread count or CUDA device on that thread.
 
 See the [Configuration API](Configuration.md) for the full list of model
 classes, setters, getters, and registration order.
@@ -23,7 +25,7 @@ classes, setters, getters, and registration order.
 | What you configure | Calls on the derived solver |
 | --- | --- |
 | CPU execution | `setExecutionCpu(cpuThreadCount)` |
-| Single-GPU execution | `setExecutionGpu(gpuDeviceId)`. Standalone DEM `run()` uses [continuous device execution](Configuration.md#gpu-step-batches). |
+| Single-GPU execution | `setExecutionGpu(gpuDeviceId)`. Standalone DEM `run()` uses [continuous device execution](Configuration.md#continuous-gpu-execution). |
 | Hybrid execution | `setExecutionHybrid(cpuThreadCount, gpuDeviceId)`. Spheres and contacts involving spheres run on the GPU. Level-set integration and level-set–level-set contacts run on the CPU. |
 | Domain and gravity | `setDomain(minimum, maximum)`, `setPeriodicAxes(periodicX, periodicY, periodicZ)`, `setGravity(gravity)` |
 | Integration | `setTimeStep(timeStep)` in seconds and `addSteps(stepCount)` to set the stopping step relative to the current step |
@@ -93,6 +95,12 @@ mesh import and initial orientation, and the
 
 ## Continue from a fast-start archive
 
+**Choose a dedicated output directory.** With HDF5, the first initialization
+clears the contents of that directory, including unrelated files. It keeps
+the published `restart.fstart`, its companion if present, and any paths
+containing the chosen input checkpoint or its companion. Never point the
+output at a source directory or a folder of input meshes.
+
 In an HDF5 build, use a fresh instance of the case class that supplies any
 prescribed motion and external-load callbacks. Select execution and output
 settings, then call `loadFastStart(path)` with the previous `restart.fstart`.
@@ -101,6 +109,23 @@ starts its step index and elapsed time at zero. Call `addSteps(n)` for the
 number of steps to advance, then call `run()`. Set a new output directory to
 keep the source archive and its animation. The continued run writes its own
 `restart.fstart` on completion.
+
+For example, replace the body of `ParticleCase::configure()` above with
+the following. Run from the same working directory as the original case.
+
+~~~cpp
+setExecutionCpu(1);
+setOutputDirectory("particle-case-continuation");
+setAnimationOutputIntervalSteps(50);
+loadFastStart("particle-case-output/restart.fstart");
+addSteps(1000);
+~~~
+
+The saved archive supplies the particle and its material. Adding them
+before loading the archive would violate the fresh-solver requirement.
+To extend an in-memory case, call `addSteps(n)` from a method in the
+derived class after `run()` returns, then call `run()` again. This keeps
+the existing step count, clock and output cadence.
 
 ## Optional callbacks
 

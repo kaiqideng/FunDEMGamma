@@ -6,12 +6,14 @@
 
 | Platform | DEM | SPH–DEM |
 | --- | --- | --- |
-| Native Windows x64 | [MSVC and CUDA](DEMSPH-Windows.md#build-sphinxsys-and-fundemgamma) | [CPU and NVIDIA GPU builds](DEMSPH-Windows.md) |
+| Native Windows x64 | [CPU and CUDA builds](QuickStart-Windows.md) | [CPU and NVIDIA GPU builds](DEMSPH-Windows.md) |
 | Ubuntu or Windows with WSL 2 | [CPU and CUDA builds](QuickStart-Ubuntu-WSL.md) | [Build with SPHinXsys](DEMSPH-Ubuntu-WSL.md) |
 | macOS | [CPU builds](QuickStart-macOS.md) | [Build with SPHinXsys](DEMSPH-macOS.md) |
 
-The native Windows and Ubuntu builds support SPH–DEM on an NVIDIA GPU.
-The macOS build uses the CPU. The DEM guides cover tutorials and viewing results.
+Start with the DEM guide for your platform to simulate a sphere bouncing
+on a plane. Both DEM tutorials use one CPU thread, even in a CUDA build.
+For fluid simulations, follow the SPH–DEM guide. It includes the required
+SPHinXsys revision and additional build steps.
 
 ## Configure a model
 

@@ -4,11 +4,7 @@ This document describes the numerical models, data layouts, solver workflow, fil
 
 ## 1. Physical models and numerical methods
 
-FunDEMGamma uses the FunDEM physical models and numerical methods as its baseline.
-
-The solver uses SI units throughout. Length is in metres (m), mass in kilograms (kg), time in seconds (s) and angles in radians (rad). Derived quantities follow the same convention, including force in newtons (N) and stress in pascals (Pa).
-
-Convert inputs to SI before passing them to the solver. For example, a particle radius entered as 3 mm reaches the solver as 0.003 m. Convert results from SI when an output requests another unit. This gives each physical quantity one consistent unit across solver calculations.
+The solver uses SI units. Supply length in metres (m), mass in kilograms (kg), time in seconds (s) and angles in radians (rad). For example, pass `0.003` for a sphere radius of 3 mm. The solver reports forces in newtons (N) and stresses in pascals (Pa).
 
 The DEM solver supports sphere and level-set particles. See [contact materials](doc/design/Data-Model.md#contact-materials) for the contact laws, [contact detection](doc/design/Solver-Workflow.md#contact-detection) for how the solver defines the world-space contact normal, and [the solver framework](doc/design/Solver-Workflow.md#solver-framework) for periodic boundaries and time integration.
 

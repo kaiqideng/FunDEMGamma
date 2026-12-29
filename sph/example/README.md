@@ -1,6 +1,13 @@
-# Water impact on a square column
+# FunDEMGamma water impact examples
 
-This CPU example reproduces the geometry and initial water blocks from the
+Both examples run on the CPU. A build with `FUNDEMGAMMA_ENABLE_SPH_GPU=ON`
+also accepts `gpu` for GPU 0. Use a fresh working directory for each run.
+With HDF5, initialization clears earlier results in `output/` except for
+[protected checkpoints](../../doc/Model-Setup.md#continue-from-a-fast-start-archive).
+
+## Water impact on a square column
+
+This example reproduces the geometry and initial water blocks from the
 FunDEMSoftware `damBreakSquareColumn.fundem.json` case, titled *Dam break around a square
 column*. The source project has SHA-256
 `eb0bb613574dd5d51cd66904ddb8fe2ae839e4183ed7f4dac177360016f7f0d8`.
@@ -18,34 +25,37 @@ column*. The source project has SHA-256
 | Animation output | Every 2,500 steps, or `0.05 s` |
 
 The source case sampled walls within two smoothing lengths of each
-physical surface. This example represents that region as bounded LevelSet bands
+physical surface. This example represents that region as bounded level-set bands
 so FunDEMGamma's interior sampling can use the original world lattice. Each wall
 retains the original box surface and DEM pose. The fluid and fluid-wall
 interactions use the SPHinXsys backend.
 
-## Build and run
+### Build and run
 
 Configure FunDEMGamma with the pinned SPHinXsys source and
 `FUNDEMGAMMA_BUILD_EXAMPLES=ON`. Install the HDF5 development files before
-configuring to generate fluid and rigid body animations. [Ubuntu and WSL build guide](../../doc/DEMSPH-Ubuntu-WSL.md) · [macOS build guide](../../doc/DEMSPH-macOS.md)
+configuring to generate fluid and rigid body animations. [Windows build guide](../../doc/DEMSPH-Windows.md) · [Ubuntu and WSL build guide](../../doc/DEMSPH-Ubuntu-WSL.md) · [macOS build guide](../../doc/DEMSPH-macOS.md)
 
 ```bash
 cmake --build /path/to/build --target sphWaterImpactSquareColumn
-mkdir -p square-column-run
-cd square-column-run
-/path/to/build/sph/example/sphWaterImpactSquareColumn
+mkdir square-column-run &&
+    (cd square-column-run && /path/to/build/sph/example/sphWaterImpactSquareColumn)
 ```
 
-The executable accepts optional positional arguments `[steps] [cpuThreads]
-[none|linear]`. Without arguments it runs the complete 3 s case on eight CPU
-threads with kernel correction off (`none`). Pass `2500 8` for a 0.05 s run
-that writes the initial and final frames. Pass `2500 8 linear` to enable
-SPHinXsys linear kernel correction for the same short case. Use separate run
-directories to retain both results when comparing `none` and `linear`.
+The optional arguments are `[steps] [cpuThreads|gpu] [none|linear]`.
+With no arguments the example requests eight CPU threads and runs for
+3 s with kernel correction disabled. For a shorter run, choose one of
+these settings. Each covers 0.05 s and writes two frames with HDF5 enabled.
+
+| Arguments | Execution | Kernel correction |
+| --- | --- | --- |
+| `2500 8` | CPU, eight threads with OpenMP | Off |
+| `2500 gpu none` | GPU 0 | Off |
+| `2500 8 linear` | CPU, eight threads with OpenMP | Linear |
 
 In ParaView 6 or later, select **File → Load State** and open
 `output/animation/coupling.pvsm`. The wall-load log is
-`output/diagnostics/wall_loads.csv`, where LevelSet row 0 is the tank and
+`output/diagnostics/wall_loads.csv`, where level-set row 0 is the tank and
 row 1 is the fixed column. With HDF5, the completed run also saves
 `output/restart.fstart` and `output/restart.sph.<checkpoint_id>.fstart`.
 Keep both files together for a restart and pass the main archive to `loadFastStart()`.
@@ -54,7 +64,7 @@ Keep both files together for a restart and pass the main archive to `loadFastSta
 
 This example uses the vertically stacked cube arrangement in Configuration II of
 [Canelas et al.](https://doi.org/10.1016/j.cpc.2016.01.006). It uses FunDEMGamma's
-LevelSet contact law and an instantaneous gate release. The run is a coarse
+level-set contact law and an instantaneous gate release. The run is a coarse
 demonstration of the coupled dynamics. The experimental gate opened over
 0.21 s, and the contact law and discretization differ from the published model.
 
@@ -69,23 +79,22 @@ demonstration of the coupled dynamics. The experimental gate opened over
 | DEM contact | Normal and tangential stiffness per unit area of 2 × 10⁸ and 8 × 10⁷ N/m³. Friction coefficients of 0.35 at the flume and 0.45 between cubes. Restitution input 0.40. |
 | Output | Animation every 0.02 s, box motion every 0.005 s, and the main archive and SPH companion at completion |
 
-The numerical flume is a 0.70 m high LevelSet cavity. The cubes are released
+The numerical flume is a 0.70 m high level-set cavity. The cubes are released
 with zero velocity and interact with one another, the flume, and the water
 through their separate DEM bodies. Each cube is bound as a moving SPH wall.
-The three cubes share geometry and use its integrated LevelSet mass properties.
+The three cubes share geometry and use its integrated level-set mass properties.
 Each cube has its own pose, contact history and fluid reaction.
 
 ~~~bash
 cmake --build /path/to/build --target sphWaterImpactStackedBoxes
-mkdir -p three-box-run
-cd three-box-run
-/path/to/build/sph/example/sphWaterImpactStackedBoxes
+mkdir three-box-run &&
+    (cd three-box-run && /path/to/build/sph/example/sphWaterImpactStackedBoxes)
 ~~~
 
-The executable accepts optional step and CPU thread counts. Pass `400 8` to
-run for 0.02 s and record the starting and ending configurations.
+The arguments are `[steps] [cpuThreads|gpu]`. Pass `400 8` or `400 gpu` to
+run for 0.02 s and record the starting and ending configurations with HDF5.
 The joint ParaView scene is `output/animation/coupling.pvsm`.
 `output/diagnostics/box_motion.csv` records the box centroids, velocities,
 orientations and held fluid forces. Box IDs 1, 2 and 3 identify the bottom,
-middle and top cubes in the initial stack. In `wall_loads.csv`, LevelSet row 0
+middle and top cubes in the initial stack. In `wall_loads.csv`, level-set row 0
 is the flume and rows 1 through 3 are the cubes in the same order.

@@ -2,8 +2,7 @@
 
 A sphere falls from rest onto a fixed horizontal plane and rebounds elastically.
 
-Follow [Tutorial 1 in the Ubuntu and WSL quick start](../../doc/QuickStart-Ubuntu-WSL.md#tutorial-1-sphere-rebound)
-to build and run it.
+Use the [build guide for your platform](../../doc/README.md#build-and-run).
 
 | Parameter | Value |
 | --- | --- |
@@ -19,8 +18,8 @@ to build and run it.
 After building with HDF5, run `./tutorial/sphereBounce/sphereBounce` from the
 build directory. The default output folder is `sphereBounce-output/` beside the
 executable. To select a different folder, pass it as the only argument. Use a
-dedicated output folder. The first initialization clears earlier animation
-output and preserves the last published `restart.fstart` until the solver
+dedicated output folder. The first initialization clears the folder, including
+unrelated files, and preserves the last published `restart.fstart` until the solver
 publishes a new checkpoint. The executable prints the absolute animation
 path at startup.
 

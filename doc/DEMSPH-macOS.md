@@ -55,12 +55,24 @@ cmake -S "$gamma_dir" -B "$sph_build" -G Ninja \
     -DCMAKE_PREFIX_PATH="$sph_prefixes" \
     -DFUNDEMGAMMA_ENABLE_CUDA=OFF \
     -DFUNDEMGAMMA_ENABLE_OPENMP=OFF \
-    -DFUNDEMGAMMA_BUILD_EXAMPLES=OFF \
+    -DFUNDEMGAMMA_BUILD_EXAMPLES=ON \
     -DFUNDEMGAMMA_SPHINXSYS_SOURCE="$sphinxsys_dir" \
     -DFUNDEMGAMMA_HDF5_INCLUDE_DIR="$hdf5_dir/include" \
     -DFUNDEMGAMMA_HDF5_LIBRARY="$hdf5_dir/lib/libhdf5.dylib"
 cmake --build "$sph_build" --target FunDEMGamma_sphCoupling --parallel 4
 ```
+
+## Run a water impact example
+
+```bash
+cmake --build "$sph_build" --target sphWaterImpactSquareColumn --parallel 4
+mkdir "$sph_build/column" &&
+    (cd "$sph_build/column" && ../sph/example/sphWaterImpactSquareColumn 2500 1 none)
+```
+
+This runs 0.05 s on the CPU. In ParaView 6 or later, load
+`column/output/animation/coupling.pvsm` under the build directory.
+See [both water impact examples](../sph/example/README.md) for longer runs.
 
 ## Configure and run a coupled model
 

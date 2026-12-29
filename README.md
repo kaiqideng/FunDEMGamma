@@ -1,19 +1,40 @@
 # FunDEMGamma
 
-FunDEMGamma is a C++17 computational core for the discrete element method
-(DEM). It models spherical and level-set particles, frictional contacts, and
-bonded interactions. A CPU-only build (`FUNDEMGAMMA_ENABLE_CUDA=OFF`) needs
-no CUDA installation. Single-GPU and Hybrid execution require CUDA Toolkit
-12.0 or newer. FunDEMGamma supports periodic contact search. HDF5 enables
-fast-start archives and VTKHDF animation frames.
+FunDEMGamma is an open-source C++17 library for the discrete element
+method (DEM). You can model spheres and irregular particles together,
+simulate frictional contact and bond fracture, and apply periodic
+boundaries. The solver represents irregular shapes with level sets.
 
-The optional SPH–DEM solver uses double-precision 3D SPHinXsys operators
-on the CPU or an NVIDIA GPU. GPU builds are available for
-[native Windows](doc/DEMSPH-Windows.md) and
+## Getting started
+
+Start with the [sphere rebound tutorial](tutorial/sphereBounce/README.md).
+Choose a build guide for [Windows](doc/QuickStart-Windows.md),
+[Ubuntu or WSL 2](doc/QuickStart-Ubuntu-WSL.md) or
+[macOS](doc/QuickStart-macOS.md). The tutorial runs on the CPU and uses
+HDF5 to save a ParaView animation and a restart archive.
+
+**Use a dedicated output directory.** With HDF5 enabled, the first
+initialization clears the directory, including unrelated files. See
+[which checkpoints it preserves](doc/Model-Setup.md#continue-from-a-fast-start-archive).
+
+## Execution modes
+
+- **CPU** — Set `FUNDEMGAMMA_ENABLE_CUDA=OFF` to build without CUDA. OpenMP
+  enables multithreading when available.
+- **GPU and Hybrid** — Both modes require CUDA Toolkit 12.0 or newer.
+  GPU mode runs DEM on one NVIDIA GPU. In Hybrid mode, the GPU handles
+  spheres and contacts involving spheres. The CPU handles level-set
+  particle motion and contacts between level-set particles.
+
+## Fluid coupling
+
+The optional solver couples smoothed particle hydrodynamics (SPH) with
+DEM using double-precision 3D operators from SPHinXsys. It supports fluid
+flow with fixed or moving walls, two-way coupling with multiple rigid
+bodies, circular jets, free-surface tension in a single liquid and coupled
+restarts. Run on the CPU or use an NVIDIA GPU on
+[native Windows](doc/DEMSPH-Windows.md) or
 [Ubuntu or WSL 2](doc/DEMSPH-Ubuntu-WSL.md#enable-nvidia-gpu-execution).
-It supports pure fluid, fixed walls, prescribed motion and two-way coupling
-with multiple free level-set bodies. Both modes support finite circular
-jets, single-liquid free-surface tension and coupled restart files.
 
 ## Documentation
 

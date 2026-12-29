@@ -233,10 +233,9 @@ the accepted SPH reaction. The `level_set_row` column identifies the DEM body.
 
 The default output root is `output/` in the run directory. Set
 `setOutputDirectory(path)` before initialization to use another location. With
-HDF5 enabled, the first initialization clears earlier animation and diagnostics
-from the selected output directory and preserves the latest published checkpoint
-and any selected input checkpoint there. Use a separate directory to keep earlier
-results.
+HDF5 enabled, the first initialization clears the output directory, including
+unrelated files. It preserves the last published checkpoint, any selected input
+checkpoint and their companion files. Use a dedicated directory for each run.
 
 ## Continue a coupled run
 

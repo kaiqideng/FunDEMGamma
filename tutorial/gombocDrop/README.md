@@ -1,14 +1,12 @@
 # FunDEMGamma Tutorial 2 · Gömböc drop and self-righting
 
-This case uses the mesh and release pose from FunDEMSoftware Example 1
-(`examples/builtin/gombocSelfRighting.fundem.json`). Follow
-[Tutorial 2 in the Ubuntu and WSL quick start](../../doc/QuickStart-Ubuntu-WSL.md#tutorial-2-gömböc-drop) to build
-and run it.
+An irregular body falls onto a fixed plane and rocks toward its stable
+orientation. Use the [build guide for your platform](../../doc/README.md#build-and-run).
 
 | Setting | Value |
 | --- | --- |
 | Initial center of mass | (0, 0, 0.1) m |
-| Initial template rotation | (−87.1886819°, −52.5462996°, −161.4623206°), composed as Z × Y × X |
+| Initial mesh rotation | (−87.1886819°, −52.5462996°, −161.4623206°), composed as Z × Y × X |
 | Initial linear and angular velocities | Zero |
 | Moving-body density | 2,400 kg/m³ |
 | Ground | Fixed 1 m square plane at z = 0, normal +z |
@@ -24,20 +22,20 @@ The ceramic and floor materials use a Young's modulus of 1 GPa and a
 Poisson ratio of 0.25. The floor has infinite mass. Its positive-z SDF
 is sampled at 0.1 m with two padding nodes per side.
 
-The solver reads [Gomboc.obj](Gomboc.obj), the original surface mesh
-from Example 1 with 7,890 vertices and 15,776 triangles. The existing
-mesh importer samples the signed distance at 0.0023125 m spacing,
+The [surface mesh](Gomboc.obj) and initial orientation come from
+FunDEMSoftware Example 1 (`examples/builtin/gombocSelfRighting.fundem.json`).
+The mesh has 7,890 vertices and 15,776 triangles. The importer samples
+the signed distance at 0.0023125 m spacing,
 computes volume and inertia, and centers the geometry at its computed
 center of mass.
 
 Run `./tutorial/gombocDrop/gombocDrop` from the build directory. CMake copies
 `Gomboc.obj` beside the executable, which writes to `gombocDrop-output/` in the
-same directory and prints the absolute animation path at startup.
+same directory and prints the absolute animation path at startup. Use a
+dedicated folder. The first initialization clears its contents except for
+[protected checkpoints](../../doc/Model-Setup.md#continue-from-a-fast-start-archive).
 
 To choose an OBJ or output directory, use `gombocDrop OBJ_PATH OUTPUT_DIRECTORY [STEPS]`.
-Use a dedicated output folder. The first initialization clears earlier animation
-output and preserves the last published `restart.fstart` until the solver
-publishes a new checkpoint.
 The optional step count changes only the duration. With 10,000 steps the solver
 writes 11 animation frames from 0 to 0.5 s, covering the initial drop and impact.
 The full 120 s configuration is the default.

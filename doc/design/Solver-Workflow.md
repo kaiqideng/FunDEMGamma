@@ -58,7 +58,9 @@ The GPU checks the Verlet displacement bounds once per evaluation. It queues the
 
 The solver keeps sphere–sphere and sphere–level-set slave indices at opposite ends of one GPU pool. Each scan reserves the exact length at its end, leaving the other list in place. Contact and history columns use stable allocations from the CUDA stream-ordered memory pool because recorded callbacks can hold raw field addresses. Owner end offsets partition their active prefixes. Level-set selection and scan sizes remain fixed during replay, with inactive counts padded by zeros. Independent searches returning an `int` retain the caller's candidate storage across calls. Their final capacity check puts the contact count into the progress report, so the caller waits once for the search result.
 
-### GPU step batches
+<a id="gpu-step-batches"></a>
+
+### Continuous GPU execution
 
 With `setExecutionGpu(gpuDeviceId)`, standalone GPU DEM `run()` advances to the next scheduled animation frame or the stopping step. Without HDF5 the target is the stopping step. No host progress check occurs between successful iterations within a submission.
 
@@ -349,7 +351,7 @@ Use `AnimationOutputFields` to register additional stored columns by member fiel
 
 ## Fast-start archives
 
-In an HDF5 build, a successful `run()` with steps publishes `restart.fstart` at the root of the configured output directory, which defaults to `output/`. A DEM checkpoint consists of this file alone. A version 3 coupled checkpoint also has a sibling named `restart.<extension_kind>.<checkpoint_id>.fstart`, with extension kind `sph`. The solver publishes the companion before replacing the stable main archive. Initialization preserves the last published checkpoint and any selected input checkpoint in the output directory. After a new checkpoint is published, the solver removes the previous output companion if neither the current output nor a distinct selected input archive still references it. The animation files follow their own cadence. Use a separate destination to retain earlier animation and diagnostic files.
+In an HDF5 build, a successful `run()` with steps publishes `restart.fstart` at the root of the configured output directory, which defaults to `output/`. A DEM checkpoint consists of this file alone. The writer uses format version 2 for standalone DEM and version 3 for coupled SPH–DEM. A version 3 coupled checkpoint also has a sibling named `restart.<extension_kind>.<checkpoint_id>.fstart`, with extension kind `sph`. The solver publishes the companion before replacing the stable main archive. Initialization preserves the last published checkpoint and any selected input checkpoint in the output directory. After a new checkpoint is published, the solver removes the previous output companion if neither the current output nor a distinct selected input archive still references it. The animation files follow their own cadence. Use a separate destination to retain earlier animation and diagnostic files.
 
 `data/FastStart.h` declares the native HDF5 archive. The root attribute `format_version` identifies the archive format. Loading checks `solver_kind` against the selected solver. Its value is 0 for DEM and 1 for SPH–DEM. In the main archive, `/simulation` stores the completed DEM step index, time, time step, gravity, domain bounds and enabled periodic axes. `/model` contains materials, geometry and model properties. `/state` contains particle states, persistent bond state and the complete active contact tables with their owner ranges. The runtime history is captured from the active tables before search.
 

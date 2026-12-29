@@ -4,6 +4,9 @@ Build a 64-bit Release executable that can select CPU or NVIDIA GPU execution
 at runtime. The executable runs directly on Windows. Both modes use one
 double-precision 3D SPHinXsys library.
 
+For a standalone DEM case, use the [Windows quick start](QuickStart-Windows.md).
+The fluid examples below require the additional SYCL toolchain for GPU execution.
+
 ## Prepare the toolchains
 
 Start a **Developer PowerShell for VS 2022** with the x64 host and target.
@@ -116,11 +119,19 @@ in the current shell. Use `gpu` for GPU 0 or replace it with a thread count
 such as `8` for a CPU run in a separate directory.
 
 ```powershell
-$run = New-Item -ItemType Directory -Path 'E:/FunDEM-Results/column-gpu'
-Push-Location $run
-& "$build/sph/example/sphWaterImpactSquareColumn.exe" 320 gpu none
-Pop-Location
+$run = New-Item -ItemType Directory -Path (Join-Path $build 'column-gpu') -ErrorAction Stop
+Push-Location $run.FullName
+try {
+    & "$build/sph/example/sphWaterImpactSquareColumn.exe" 320 gpu none
+} finally {
+    Pop-Location
+}
 ```
+
+This 320-step run writes only the initial animation frame. To see the
+fluid move in ParaView, run at least 2,500 steps in a fresh directory and
+open `output/animation/coupling.pvsm` with **File → Load State**.
+See the [water impact examples](../sph/example/README.md) for the full case.
 
 The example retains 80,376 fluid particles. Use `setExecutionGpu(0)` or
 `setExecutionCpu(8)` in your own [SPH–DEM model](SPHDEM-Configuration.md).
