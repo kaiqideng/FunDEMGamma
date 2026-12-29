@@ -83,10 +83,12 @@ different waveform from the linear inviscid solution.
 | 8 | 2,176 | 149.12 | 3.56% | 8.213 | 0.79% | 0.0239 |
 | 10 | 4,224 | 146.60 | 1.81% | 8.628 | 4.21% | 0.0260 |
 
-The finer static case still shows pressure fluctuations (9.66 Pa standard
-deviation) and parasitic motion. The two resolutions give a useful check
-of pressure and period. They do not establish convergence of the velocity
-field or viscous damping.
+Increasing the nominal resolution from 8 to 10 reduces the mean pressure
+error from 3.56% to 1.81%, while the period error rises from 0.79% to
+4.21%. The finer static case still shows pressure fluctuations (9.66 Pa
+standard deviation) and parasitic motion. These two runs establish
+neither convergence of the velocity field nor the accuracy of viscous
+damping.
 
 ## Rayleigh–Plateau instability
 
@@ -96,9 +98,15 @@ ends. R = 1 mm, μ = 0.005 Pa·s, initial relative radius perturbation
 0.20 and capillary time τ = √(ρR³/σ) = 3.727 ms. The off case retains
 the same reference time units. The
 [linear inviscid dispersion relation](https://ocw.mit.edu/courses/18-357-interfacial-phenomena-fall-2010/d77da8d5f1bb8b69a62682bc0dbc5845_MIT18_357F10_Lecture11.pdf#page=4)
-predicts instability for kR < 1. The center gap must exceed 2h within
-λ/4 of the origin for at least 0.25τ with at least 40% of the mass on
-each side. End retraction alone cannot trigger this criterion.
+predicts instability for kR < 1, where k = 2π/λ. The 9R disturbance
+has kR ≈ 0.70 and should grow. The 5R disturbance has kR ≈ 1.26 and
+should oscillate.
+
+The driver looks for an empty axial gap wider than 2h with its midpoint
+within λ/4 of the origin and at least 40% of the mass on each side.
+These conditions must persist for at least 0.25τ. The reported split
+time marks the start of that interval. This criterion excludes gaps
+near the retracting ends.
 
 | Wavelength | R/Δx | Particles | Center split through 10τ | Max. sampled local density error |
 | --- | ---: | ---: | ---: | ---: |

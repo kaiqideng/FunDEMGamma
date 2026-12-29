@@ -9,10 +9,17 @@ another directory.
 
 | Solver | Case | What it checks |
 | --- | --- | --- |
-| DEM | [Bonded cantilever](bondCantilever/README.md) | Beam deflection against a reference solution |
-| DEM | [LAMMPS and PFC comparisons](externalComparison/README.md) | Contact and restitution behavior against reference cases |
+| DEM | [Bonded cantilever](bondCantilever/README.md) | Final tip displacement against the static Euler–Bernoulli solution |
+| DEM | [LAMMPS and PFC comparisons](externalComparison/README.md) | Contact benchmarks from LAMMPS and the analytical PFC restitution curve |
 | SPH–DEM | [Circular jets](sphJet/README.md) | Emission, free flight, wall reaction, and restart |
-| SPH–DEM | [Free-surface tension](sphSurfaceTension/README.md) | Droplet pressure and oscillation, and jet breakup |
+| SPH–DEM | [Free-surface tension](sphSurfaceTension/README.md) | Droplet pressure, oscillation period and breakup of a liquid column |
+
+Read each acceptance criterion alongside its reference. A restart
+comparison checks whether a saved calculation reproduces a continuous
+run. A comparison with an analytical solution tests a particular
+observable under the assumptions of that solution. Applying the model
+to an experiment also requires matching the initial conditions, boundary
+conditions and measurement procedure.
 
 ## Build requirements
 

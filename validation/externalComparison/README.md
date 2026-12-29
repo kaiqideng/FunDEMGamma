@@ -26,8 +26,18 @@ the upstream YAML file at the linked revision.
 - **PFC.** [pfcMetrics.py](pfcMetrics.py) evaluates the analytical restitution
   curve from the [PFC 7.0 linear contact model example](https://docs.itascacg.com/pfc700/pfc/docproject/source/manual/examples/verification/linear_contact_model/cmlinear_restitution.html)
   for damping mode 0. The sweep covers 16 damping ratios. The two isolated
-  drops repeat the ratios 0.2 and 0.6. The scripts compare the first rebound
-  height and check late-time equilibrium separately.
+  drops repeat the ratios 0.2 and 0.6. The evaluator estimates restitution
+  from the square root of the ratio of rebound height to drop height.
+  Both heights use the sphere center at first touch as the datum. The
+  absolute difference from the analytical coefficient must be below 0.01.
+
+  For damping ratios of 0.6 or greater, the evaluator also checks every
+  sample from 0.8 to 1.0 s. The center height must be within 10⁻⁹ m of
+  the static equilibrium height, the relative error in the vertical
+  contact force must be below 10⁻⁶ and the vertical speed must be below
+  10⁻⁸ m/s. At critical damping, a trajectory without a rebound peak
+  receives zero restitution only if it passes these checks and ends
+  with the spring compressed.
 
 The solver records LAMMPS trajectories at every integration step and PFC
 trajectories every 0.1 ms. The sampling callback completes the second

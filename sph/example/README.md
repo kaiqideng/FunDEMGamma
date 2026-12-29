@@ -7,9 +7,11 @@ With HDF5, initialization clears earlier results in `output/` except for
 
 ## Water impact on a square column
 
-A column of water collapses and flows around a fixed square obstacle.
-Use this case to inspect the fluid motion and the reaction forces on
-the tank and column. The [C++ example](waterImpactSquareColumn.cpp)
+A 0.40 m long, 0.30 m deep reservoir spans the tank width. At release,
+water flows along +X over a 10 mm layer of water and around a fixed
+square column. The initial layer outside the reservoir is only one
+particle deep. Interpret the early flow over this layer with that
+resolution in mind. The [C++ example](waterImpactSquareColumn.cpp)
 defines the complete model, including the five initial water blocks.
 
 | Setting | Value |
@@ -19,13 +21,15 @@ defines the complete model, including the five initial water blocks.
 | Initial fluid | 80,376 particles at rest in five lattice blocks |
 | Fluid and wall particle spacing | `0.01 m` on a lattice with a world origin of `(0, 0, 0)` |
 | Smoothing length | `0.013 m` |
-| Fluid density, sound speed and viscosity | `1000 kg/m³`, `24.26107994298687 m/s`, `0.001 Pa·s` |
+| Reference density, numerical sound speed and dynamic viscosity | `1000 kg/m³`, `24.26107994298687 m/s`, `0.001 Pa·s` |
 | Gravity | `(0, 0, −9.81) m/s²` |
 | DEM step and duration | `20 µs`, 150,000 steps, `3.0 s` |
 | Animation output | Every 2,500 steps, or `0.05 s` |
 
-Each wall has a level-set band two smoothing lengths thick. Wall samples
-use the same world-space lattice as the fluid. SPHinXsys calculates the
+A level-set field represents each fixed body. Its zero level set on the
+fluid side defines the wetted surface. The 26 mm solid band extends
+outward from the tank cavity and inward from the column faces. Wall
+samples use the same world-space lattice as the fluid. SPHinXsys calculates the
 fluid motion and the interaction between fluid and walls.
 
 ### Build and run
@@ -54,7 +58,12 @@ these settings. Each covers 0.05 s and writes two frames with HDF5 enabled.
 In ParaView 6 or later, select **File → Load State** and open
 `output/animation/coupling.pvsm`. The wall-load log is
 `output/diagnostics/wall_loads.csv`, where level-set row 0 is the tank and
-row 1 is the fixed column. With HDF5, the completed run also saves
+row 1 is the fixed column. For the streamwise force on the column,
+filter on `level_set_row = 1` and plot `force_x` (N) against `dem_time` (s).
+Use `load_sample_time` to identify repeated samples of the same fluid
+load across DEM steps.
+
+With HDF5, the completed run also saves
 `output/restart.fstart` and `output/restart.sph.<checkpoint_id>.fstart`.
 Keep both files together for a restart and pass the main archive to `loadFastStart()`.
 
@@ -93,6 +102,8 @@ The arguments are `[steps] [cpuThreads|gpu]`. Pass `400 8` or `400 gpu` to
 run for 0.02 s and record the starting and ending configurations with HDF5.
 With HDF5 enabled, the joint ParaView scene is `output/animation/coupling.pvsm`.
 `output/diagnostics/box_motion.csv` records the box centroids, velocities,
-orientations and held fluid forces. Box IDs 1, 2 and 3 identify the bottom,
+orientations and the latest fluid forces at each sampled DEM step.
+The `sph_fx_n`, `sph_fy_n` and `sph_fz_n` columns exclude gravity and
+solid contact forces. Box IDs 1, 2 and 3 identify the bottom,
 middle and top cubes in the initial stack. In `wall_loads.csv`, level-set row 0
 is the flume and rows 1 through 3 are the cubes in the same order.

@@ -1,7 +1,8 @@
 # FunDEMGamma quick start for Ubuntu and Windows with WSL 2
 
-Build a CPU-only tutorial first or choose the CUDA build for GPU and
-Hybrid support. Both tutorials select one CPU thread in `configure()`.
+The CPU-only build requires no CUDA installation. The CUDA build also
+supports GPU and Hybrid execution. Both tutorials explicitly select one
+CPU thread in `configure()`, regardless of the build configuration.
 For native Windows, use the [Windows quick start](QuickStart-Windows.md).
 For Apple Silicon or Intel on macOS, follow the
 [macOS quick start](QuickStart-macOS.md). For fluid coupling, see the

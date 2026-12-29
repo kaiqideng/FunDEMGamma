@@ -1,14 +1,14 @@
 # FunDEMGamma quick start for native Windows
 
-Open Developer PowerShell for Visual Studio 2022 with the x64 C++ build
-tools and Windows SDK installed. Run `cl` and check that the compiler
-banner says `x64`.
+Install the Visual Studio 2022 x64 C++ build tools and Windows SDK. Open
+Developer PowerShell for Visual Studio 2022, run `cl` and verify that the
+compiler identifies the target architecture as `x64`.
 
 Install Git, Ninja, [CMake](https://cmake.org/download/) 3.24 or newer,
 an x64 HDF5 C development package with the shared library and CMake target
 `hdf5-shared`, and [ParaView](https://www.paraview.org/download/) 6 or later.
-Standalone DEM needs neither SPHinXsys nor a SYCL compiler. For coupled
-models use the [Windows SPH–DEM guide](DEMSPH-Windows.md).
+Standalone DEM builds do not require SPHinXsys or a SYCL compiler. For
+coupled models, follow the [Windows SPH–DEM guide](DEMSPH-Windows.md).
 
 ## Prepare the checkout
 

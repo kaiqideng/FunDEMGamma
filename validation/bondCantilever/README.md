@@ -22,8 +22,10 @@ Each term vanishes when the corresponding velocity is zero.
 The displacement is the change in the last sphere's Z coordinate from
 step zero. The plot compares it with the static Euler–Bernoulli deflection
 $F(t)L^3/(3EI)$, where $I=\pi D^4/64$. At full load the reference is
-8.4882636 mm. During the ramp, inertia can cause the simulated motion
-to deviate from this static curve.
+8.4882636 mm. The reference assumes small deflections and neglects
+shear deformation and inertia. The simulated beam can overshoot the
+static displacement as the load reaches its plateau. The 2% tolerance
+applies only to the displacement at 10 s.
 
 ## Run and plot
 
@@ -43,9 +45,10 @@ gnuplot -c validation/bondCantilever/plotTipDisplacement.gp \
 ~~~
 
 The solver samples the free-end position in the load callback and writes
-`tipDisplacement.csv` alongside the final `restart.fstart`. The callback checks
-the fixed center. The case fails if the final displacement differs from
-the static reference by more than 2%.
+`tipDisplacement.csv` alongside the final `restart.fstart`. The callback
+checks the fixed center at each sample. The CSV stores
+both displacements in meters and the applied force in newtons. Multiply
+the displacement columns by 1,000 to compare them with the values below.
 
 ## Recorded result
 

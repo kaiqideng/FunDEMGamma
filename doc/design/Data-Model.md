@@ -100,7 +100,7 @@ Each contact material defines the response for an unordered pair of `ParticleMat
 | `LinearContactMaterial` for sphere–sphere and sphere–level-set pairs | Normal, sliding, rolling and torsional [N/m] | Same four directions [N·s/m] | Sliding, rolling and torsional [1] | Stiffness and dashpot damping independently |
 | `LevelSetContactMaterial` for level-set–level-set pairs | Normal and tangential per unit area [N/m³] | Normal and tangential for the particle pair [N·s/m] | Tangential [1] | Dashpot damping |
 
-The rolling and torsional coefficients use the length-scaled spring displacements of `SphereRelatedContact`. With prescribed linear stiffness disabled, the sphere-related law uses the Hertz–Mindlin defaults. The level-set law always multiplies each prescribed stiffness per unit area by the active node's tributary area. Its normal and tangential stiffnesses per unit area both default to zero. Explicit level-set damping is distributed by the node's share of the pair's active area.
+The rolling and torsional coefficients use the length-scaled spring displacements of `SphereRelatedContact`. With prescribed linear stiffness disabled, the sphere-related law uses the Hertz–Mindlin defaults. The level-set law always multiplies each prescribed stiffness per unit area by the active node's tributary area. Its normal and tangential stiffnesses per unit area both default to zero. The solver distributes each prescribed pair damping coefficient in proportion to the tributary area of each node with positive overlap. Nodes at zero overlap are excluded from the area sum.
 
 Both contact material types store a dimensionless `dissipationCoefficient_` for the pair, with an explicit default of `0`. Use `setDissipationCoefficient(dissipationCoefficient)` to assign a finite, nonnegative damping ratio β directly. Alternatively, `setRestitutionCoefficient(e)` converts a normal restitution coefficient in [0, 1] to the same field. The conversion gives `β = -ln(e) / sqrt(π² + ln(e)²)` for 0 < e < 1, `β = 1` at e = 0 and `β = 0` at e = 1. An out-of-range or nonfinite restitution input gives a NaN coefficient, which `isValid()` rejects.
 
@@ -120,6 +120,12 @@ The first nonempty upload or device allocation binds storage to the current GPU.
 
 ## Level-set geometry
 
+A signed-distance field in the local geometry frame represents the shape
+of an irregular particle or wall. Its zero level set is the surface.
+Distances are negative inside the solid and positive outside. Surface
+nodes provide contact sampling points and tributary areas. Triangles
+connect these nodes for visualization.
+
 The geometry descriptor, surface nodes and surface triangles have their own `isValid()` checks. `GeometryStorage::add()` checks each signed-distance sample for finiteness before appending any rows.
 
 | Type | Stored values | Validity |
@@ -129,7 +135,7 @@ The geometry descriptor, surface nodes and surface triangles have their own `isV
 | `SurfaceTriangle` | Three ordered local surface-node indices `nodeIndices_`, initially `{-1, -1, -1}`. | Set all three together. They must be nonnegative and distinct. Their order defines winding. |
 | `LevelSetGeometry` | Local origin, grid node counts, physical grid spacing and its reciprocal, three element offsets, surface-node bounding radius, search bounding radius, volume and centroidal inertia per unit density. | A configured grid, nonnegative offsets, finite nonnegative radii and valid optional mass properties. |
 
-`GeometryInput` owns the host data for one shape, including its grid origin, node counts along each axis in a `cuda::std::array<int, 3>`, physical grid spacing [m], volume [m³], centroidal inertia per unit density [m⁵], and vectors of signed distances, surface nodes and surface triangles. Its setters allow the caller to assemble the data in any order. `GeometryStorage::add(const GeometryInput& input)` validates the completed input and returns a stable zero-based geometry index for `LevelSetParticle`.
+`GeometryInput` owns the host data for one shape, including its grid origin, node counts along each axis in a `FixedArray<int, 3>`, physical grid spacing [m], volume [m³], centroidal inertia per unit density [m⁵], and vectors of signed distances, surface nodes and surface triangles. Its setters allow the caller to assemble the data in any order. `GeometryStorage::add(const GeometryInput& input)` validates the completed input and returns a stable zero-based geometry index for `LevelSetParticle`.
 
 `GeometryStorage` stores the accepted shape in four `HostDeviceStorage` tables. It stores the input spacing and its reciprocal in the descriptor and sets `signedDistanceOffset_`, `surfaceNodeOffset_` and `surfaceTriangleOffset_` from the existing row counts. The surface-node radius `boundingRadius()` [m] is the greatest distance from a surface node to the shape's local origin, or zero for an empty node list. It determines the size band and which mobile level-set particle supplies the contact nodes.
 
@@ -161,7 +167,7 @@ Particles that share a geometry can reference the same geometry surface-node row
 
 Each contact point has an ordered master and slave. The 9 fields of `Contact::Layout` are, in order, `MasterParticleIndexField`, `SlaveParticleIndexField`, `ForceField`, `PointField`, `NormalField`, `OverlapField`, `EffectiveMassField`, `NormalForceMagnitudeField` and `NormalElasticEnergyField`. The indices address the endpoint tables for the pair. The model checks bounds and excludes self-contact. Each setter returns `void`.
 
-The point, normal and force are in world coordinates. The normal points from slave to master and positive overlap means penetration. For a nodal level-set contact, the torque on the master about its center is `cross(point - masterPosition, force)`. A sphere-related contact adds its world-frame direct torque (`TorqueField`) to this value to account for rolling and torsional resistance.
+The contact point, normal and force are in world coordinates. The normal points from slave to master and positive overlap means penetration. `normalForceMagnitude()` returns the absolute normal force [N]. The animation field `normal_force` stores `-dot(force, normal)` [N], with compression negative and tension positive. For a nodal level-set contact, the torque on the master about its center is `cross(point - masterPosition, force)`. A sphere-related contact adds its world-frame direct torque (`TorqueField`) to this value to account for rolling and torsional resistance.
 
 | Concrete type | Particle pairs | Fields appended to the base layout |
 | --- | --- | --- |
@@ -184,7 +190,7 @@ A `Bond` records a persistent connection between two particles. A new row starts
 | Sphere–level-set | `setParticlePair(spheres, levelSetParticles, referenceMidpoint, referenceNormal, masterParticleIndex, slaveParticleIndex)` |
 | Level-set–level-set | `setParticlePair(levelSetParticles, referenceMidpoint, referenceNormal, masterParticleIndex, slaveParticleIndex)` |
 
-`spheres` is a `SphereStorage` and `levelSetParticles` is a `LevelSetParticleStorage`. The sphere is master in a mixed pair. At binding, the bond records which endpoint comes first by particle type (sphere first) and then by row within the same table. This order supplies a direction if the two anchors, their normals and the particle centres all coincide. The setter reads both particles' current host poses and normalizes the supplied world normal from slave to master. Given the world reference midpoint `p`, unit normal `n` and reference length `L`, the master and slave anchors are `p + L*n/2` and `p - L*n/2`. The endpoint normals are `-n` and `n`, and both endpoints share the same two world tangents. Each local anchor is relative to its particle centre.
+`spheres` is a `SphereStorage` and `levelSetParticles` is a `LevelSetParticleStorage`. The sphere is master in a mixed pair. At binding, the bond records which endpoint comes first by particle type (sphere first) and then by row within the same table. This order supplies a direction if the two anchors, their normals and the particle centers all coincide. The setter reads both particles' current host poses and normalizes the supplied world normal from slave to master. Given the world reference midpoint `p`, unit normal `n` and reference length `L`, the master and slave anchors are `p + L*n/2` and `p - L*n/2`. The endpoint normals are `-n` and `n`, and both endpoints share the same two world tangents. Each local anchor is relative to its particle center.
 
 The master stores its local directions in `masterEndpointLocalNormal_`, `masterEndpointLocalTangent1_` and `masterEndpointLocalTangent2_`. The slave stores `slaveEndpointLocalNormal_`, `slaveEndpointLocalTangent1_` and `slaveEndpointLocalTangent2_` in its own body frame. Each direction is a `Vec3` with its own getter and device column.
 

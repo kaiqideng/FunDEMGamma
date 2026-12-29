@@ -5,8 +5,9 @@
 [Ubuntu and WSL 2 quick start](QuickStart-Ubuntu-WSL.md) ·
 [macOS quick start](QuickStart-macOS.md)
 
-A case is a C++ class that describes one simulation. This guide shows how
-to drop a sphere under gravity, inspect the output and continue the run.
+A case is a C++ class that defines a simulation. The example below models a
+sphere in free fall, compares the final elevation with the analytical
+solution and shows how to continue from a checkpoint.
 
 **Use a dedicated output directory.** In a build with HDF5, the first
 initialization clears that directory, including unrelated files. See
@@ -33,7 +34,7 @@ and constraints.
 | --- | --- |
 | CPU execution | `setExecutionCpu(cpuThreadCount)` |
 | Single-GPU execution | `setExecutionGpu(gpuDeviceId)`. Standalone DEM `run()` uses [continuous device execution](Configuration.md#continuous-gpu-execution). |
-| Hybrid execution | `setExecutionHybrid(cpuThreadCount, gpuDeviceId)`. Spheres and contacts involving spheres run on the GPU. Level-set integration and level-set–level-set contacts run on the CPU. |
+| Hybrid execution | `setExecutionHybrid(cpuThreadCount, gpuDeviceId)`. The GPU integrates spheres and evaluates contacts involving spheres. The CPU integrates level-set particles and evaluates contacts between them. |
 | Domain and gravity | `setDomain(minimum, maximum)`, `setPeriodicAxes(periodicX, periodicY, periodicZ)`, `setGravity(gravity)` |
 | Integration | `setTimeStep(timeStep)` in seconds and `addSteps(stepCount)` to set the stopping step relative to the current step |
 | Output | `setOutputDirectory(directory)`, `setAnimationOutputIntervalSteps(intervalSteps)`, and `setAnimationOutputFields(fields)` with an `AnimationOutputFields` object |
@@ -56,13 +57,15 @@ the indices returned by the same solver when binding dependent objects.
 | Add in this order | What to customize |
 | --- | --- |
 | `ParticleMaterial` and `BondMaterial` | Set particle density and elastic properties, or bond elastic and fracture properties. Save the indices from `add(material)`. |
-| `LinearContactMaterial` and `LevelSetContactMaterial` | Bind the material pair with `setParticleMaterialIndices(particleMaterials(), firstIndex, secondIndex)`. Set the stiffness, damping and friction for that pair. The linear law covers contacts involving spheres. The level-set law covers contacts between level-set particles. |
-| Level-set geometry | Prepare a `GeometryInput` or use a class such as `levelset::PlaneWall` or `levelset::TriangleMesh`. Build the level-set grid with `buildLevelsetGrid(...)` on those shapes before calling `add(geometry)`. |
+| `LinearContactMaterial` and `LevelSetContactMaterial` | Bind the material pair with `setParticleMaterialIndices(particleMaterials(), firstIndex, secondIndex)`. Set the stiffness, damping and friction for that pair. For contacts involving a sphere, `LinearContactMaterial` uses Hertz–Mindlin stiffness by default. Call `setStiffnessEnabled(true)` to use prescribed linear stiffnesses. For contacts between two level-set particles, set a positive normal stiffness per unit area on `LevelSetContactMaterial` to resist penetration. |
+| Level-set geometry | Supply a `GeometryInput` with a signed-distance grid, or call `buildLevelsetGrid(...)` on a shape such as `levelset::PlaneWall` or `levelset::TriangleMesh` before `add(geometry)`. |
 | `Sphere` and `LevelSetParticle` | Set position, orientation and initial velocities. Bind a sphere with `setRadiusAndParticleMaterialIndex(particleMaterials(), radius, materialIndex)`. Bind a level-set particle with `setGeometryAndParticleMaterialIndices(geometries(), particleMaterials(), geometryIndex, materialIndex)`. |
 | `Bond` | Bind the two registered particles with `setParticlePair(...)` using `spheres()` or `levelSetParticles()`. Set the bond material, cross section and stiffness before `add(bond)`. |
 
-Save this CPU example as `main.cpp`. It simulates 0.2 s of free fall.
-The sphere starts at rest and has no wall beneath it.
+Save this CPU example as `main.cpp`. A sphere of radius 5 mm starts at rest
+with its center at a height of 0.5 m. With no floor or other particles,
+gravity is the only acceleration. The solver advances 2,000 steps of
+0.1 ms each for a total of 0.2 s.
 
 ~~~cpp
 #include "solver/DEMSolver.h"
@@ -103,8 +106,8 @@ int main()
 
 With HDF5, expect 41 frames at steps 0, 50, …, 2,000. Load
 `particle-case-output/animation/animation.pvsm` in ParaView 6 or later.
-At the last frame, the sphere center should be at approximately
-`z = 0.5 − 0.5 × 9.81 × 0.2² = 0.3038 m`.
+At the last frame, compare the center elevation with the free-fall solution
+`z(t) = z₀ − g t²/2`. At `t = 0.2 s`, the expected elevation is `0.3038 m`.
 
 See the [sphere rebound](../tutorial/sphereBounce/sphereBounce.cpp) for a fixed
 plane and linear contact, the [Gömböc](../tutorial/gombocDrop/gombocDrop.cpp) for
@@ -139,8 +142,8 @@ loadFastStart("particle-case-output/restart.fstart");
 addSteps(1000);
 ~~~
 
-The saved archive supplies the particle and its material. Adding them
-before loading the archive would violate the fresh-solver requirement.
+The archive restores the particle and its material. Leave the new solver’s
+model tables empty until `loadFastStart()` populates them.
 To extend an in-memory case, call `addSteps(n)` from a method in the
 derived class after `run()` returns, then call `run()` again. This keeps
 the existing step count, clock and output cadence.

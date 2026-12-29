@@ -1,9 +1,9 @@
 # FunDEMGamma quick start for macOS
 
-Use the CPU backend on Apple Silicon or Intel. CUDA GPU and Hybrid execution
-are unavailable on supported macOS systems. The first build uses Apple's
-Command Line Tools and HDF5. Enable OpenMP for multithreaded CPU simulations
-as described below.
+FunDEMGamma supports CPU execution on Apple silicon and Intel-based Macs.
+The tutorial build requires the Xcode Command Line Tools and HDF5. Enable
+OpenMP for multithreaded CPU execution. GPU and Hybrid modes require CUDA
+and are unavailable on macOS.
 
 ## 1. Install the build tools
 

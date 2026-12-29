@@ -51,7 +51,7 @@ The solver's configuration setters, table accessors and `add()` overloads are pr
 | `setLevelSetParticleVerletSkin(Real particleVerletSkin, Real surfaceNodeVerletSkin)` | | Override the automatic LevelSetParticle Verlet buffers with finite nonnegative particle-pair and surface-node distances [m]. Pass `(0, 0)` to disable both caches. A positive particle buffer with a zero node buffer enables pair caching alone. A positive node buffer requires a positive particle buffer. Explicit values must satisfy the periodic search reach check. |
 | `addSteps(std::size_t stepCount)` | `stepIndex()`, `totalSteps()`, `time()` | Set the stopping step to the current step plus `stepCount`. A second call recomputes the stopping step from the current step. |
 | `setOutputDirectory(const std::string& directory)` | `outputDirectory()` | Set the fast-start and animation output root. The default is `output/`. |
-| `loadFastStart(const std::filesystem::path& path)` | `stepIndex()`, `time()`, `timeStep()` | With HDF5, restore the saved model, state and time step into a fresh solver. The new run starts at step and time zero. Set execution and output options, then schedule steps with `addSteps()`. |
+| `loadFastStart(const std::filesystem::path& path)` | `stepIndex()`, `time()`, `timeStep()` | With HDF5, restore the saved model, state and time step into a fresh solver. The new run starts at step and time zero. Set execution and output options, then schedule steps with `addSteps(n)`. |
 | `setAnimationOutputIntervalSteps(std::size_t intervalSteps)` | `animationOutputIntervalSteps()` | Set the interval between animation frames in positive steps. |
 | `setAnimationOutputFields(const AnimationOutputFields& extraFields)` | | Replace the selection of optional animation columns. |
 
@@ -178,9 +178,9 @@ The solver considers distinct particles with at least one mobile body. It
 adds the active buffer to the reach of each eligible pair type. For two
 spheres of radii 0.10 m and 0.20 m in a 0.70 m period, a 0.01 m skin gives
 0.31 m and passes. A 0.06 m skin gives 0.36 m and fails.
-A level-set target contributes its conservative search radius. When both
-particles are level sets, the master contributes its surface-node radius
-and the larger of the two active buffers applies.
+A level-set target contributes its conservative search radius. For two level-set
+particles, the master contributes its surface-node bounding radius and
+the larger of the two active buffers applies.
 For models containing spheres and level-set geometry, build the signed-distance
 grid with enough padding to satisfy the [sphere-query boundary requirement](#level-set-geometry).
 [Contact search](design/Solver-Workflow.md#contact-detection)
@@ -309,7 +309,7 @@ the contact table. Adding another record of the same contact class for the
 same unordered pair replaces the entire previous record. The two contact
 tables are independent.
 [Linear contact table](../src/material/storage/LinearContactMaterialStorage.cpp) ·
-[LevelSet contact table](../src/material/storage/LevelSetContactMaterialStorage.cpp)
+[Level-set contact table](../src/material/storage/LevelSetContactMaterialStorage.cpp)
 
 For either law, `setRestitutionCoefficient(Real)` converts normal restitution
 in `[0, 1]` to the stored dimensionless damping ratio read by
@@ -346,16 +346,27 @@ dissipation coefficient, effective mass, and active stiffnesses.
 | `setDashpotDampingEnabled(bool)` | `bool isDashpotDampingEnabled()` | Selects prescribed dashpots when true. Default `false`. |
 | | `bool isValid()` | Requires a bound pair and finite, nonnegative stored coefficients. |
 
-The getters report stored coefficients, including those disabled by the switches.
+The getters report stored coefficients even when the corresponding switch
+is off. Rolling and torsional spring deformations are measured in metres.
+The solver converts relative angular velocity to linear speed using the
+effective radius for rolling and twice that radius for torsion. It uses the
+same lengths to convert the resulting forces to torques. The effective
+radius is `r₁r₂/(r₁ + r₂)` for two spheres and the sphere radius for a
+sphere in contact with a level-set particle.
 
 ### `LevelSetContactMaterial`
 
-Configures nodal contacts between two level-set particles. The solver
-multiplies the prescribed stiffness per unit area by each node's
-tributary area. `setDashpotDampingEnabled(true)` selects prescribed
-particle-pair dashpots distributed over the contact nodes. The default
-computes nodal dashpots from the dissipation coefficient, nodal effective
-mass and nodal stiffness.
+Configures nodal contacts between two level-set particles. Multiplying a
+stiffness per unit area [N/m³] by the master node's tributary area [m²]
+gives the nodal stiffness [N/m]. For a penetrating node with area `Aᵢ`,
+the nodal effective mass is `m_eff Aᵢ / A₊`, where `m_eff` is the pair's
+effective mass and `A₊` sums the areas of nodes with positive overlap. Nodes at zero overlap carry
+no load.
+
+By default, the solver computes each nodal damping coefficient from the
+damping ratio, nodal effective mass and nodal stiffness. With
+`setDashpotDampingEnabled(true)`, the solver distributes the prescribed
+pair coefficients using the same area fractions as for the effective mass.
 [LevelSetContactMaterial.h](../src/material/types/LevelSetContactMaterial.h)
 
 | Setter | Getter | Meaning |
@@ -371,7 +382,19 @@ mass and nodal stiffness.
 
 ## Level-set geometry
 
-Build or populate a `fundem::GeometryInput` before calling `add(const GeometryInput& geometry)` in `configure()`. The returned `int` identifies a shared shape. After registering the particle material, bind each `LevelSetParticle` with `setGeometryAndParticleMaterialIndices(geometries(), particleMaterials(), geometryIndex, particleMaterialIndex)`, set its pose, then call `add(particle)`. Several particles can use the same geometry with independent poses. Geometry registration copies the shape data into solver storage. [Solver configuration API](../src/solver/DEMSolver.h) · [LevelSetParticle](../src/particle/types/LevelSetParticle.h)
+A level-set representation describes the geometry of an irregular particle
+or wall using a signed-distance field (SDF) in local coordinates. The zero
+level set is the surface. The field is negative inside the solid and
+positive outside. For contact between two level-set particles, the solver
+samples one particle's field at surface nodes of the other.
+
+In `configure()`, build or populate a `fundem::GeometryInput`. Calling
+`add(geometry)` copies the shape into solver storage and returns its
+`int` index. Register the particle material, then bind each
+`LevelSetParticle` with
+`setGeometryAndParticleMaterialIndices(geometries(), particleMaterials(), geometryIndex, particleMaterialIndex)`.
+Set the pose and call `add(particle)`. Particles that share a geometry
+retain independent poses. [Solver configuration API](../src/solver/DEMSolver.h) · [LevelSetParticle](../src/particle/types/LevelSetParticle.h)
 
 ### Building a shape
 
@@ -383,7 +406,7 @@ Build or populate a `fundem::GeometryInput` before calling `add(const GeometryIn
 | `buildLevelsetGrid(int intervalCountOnLongestAxis, bool isFixed)` | Same resolution and padding, with explicit fixed or movable mode. |
 | `buildLevelsetGrid(Real sdfGridSpacing, int paddingNodeCountPerSide = 2)` | Uses a finite positive spacing and nonnegative padding, in the shape's default mode. |
 | `buildLevelsetGrid(Real sdfGridSpacing, int paddingNodeCountPerSide, bool isFixed)` | Uses explicit spacing, padding and mode. |
-| `centroidOffset() const` | Returns the built origin in source coordinates. A fixed build returns zero. |
+| `centroidOffset() const` | Returns the centroid of a movable shape in source coordinates [m]. A fixed build returns zero. |
 
 The builder samples the signed-distance field and surface. Fixed mode preserves the source frame and sets volume and unit-density inertia to zero. Movable mode integrates those properties and shifts the grid origin and surface nodes into the centroidal frame. The particle's `setPosition` then locates that centroid in world coordinates. To retain the original placement of an imported movable shape, include the rotated `centroidOffset()` in the particle position. A successful shape or surface-resolution change clears the generated samples, so call `buildLevelsetGrid` again before a new registration. [Grid and mass integration](../src/geometry/types/myLevelsetGeometry.cpp)
 
@@ -398,7 +421,7 @@ The following tables give the parameterized constructors and shape-specific sett
 | `TriangleMesh(std::vector<Vec3> positions, std::vector<SurfaceTriangle> triangles)` | `loadOBJ(const std::string& fileName)` loads a closed mesh. OBJ polygon faces must be convex and planar. `refineSurfaceMesh()` splits each source triangle once with shared edge midpoints. The constructor validates closed connectivity and orients each connected shell outward. |
 | `PlaneWall(const Vec3& outwardNormal, Real sideLength)` | `setParameter(const Vec3& outwardNormal, Real sideLength)` sets the normal direction and full side length of the square surface patch. The field is the distance to its supporting plane and is negative behind the normalized outward normal. |
 | `BoxWall(const Vec3& dimensions)` | `setParameter(const Vec3& dimensions)` and `dimensions() const` set and return the three full side lengths of a closed rectangular solid. |
-| `BoxParticle(const Vec3& dimensions)` | Inherits `BoxWall` dimensions and methods. `setTargetSurfaceSpacing(Real targetSurfaceSpacing)` sets the positive face sampling spacing, which follows the SDF grid by default. `meanSurfaceNodeArea() const` returns the analytic surface area divided by the number of built nodes [m^2], or zero when there are none. |
+| `BoxParticle(const Vec3& dimensions)` | Inherits `BoxWall` dimensions and methods. `setTargetSurfaceSpacing(Real targetSurfaceSpacing)` sets the positive face sampling spacing, which follows the SDF grid by default. `meanSurfaceNodeArea() const` returns the analytic surface area divided by the number of built nodes [m²], or zero when there are none. |
 | `CylinderWall(const Vec3& bottomCapCenter, const Vec3& topCapCenter, Real radius)` | `setParameter(const Vec3& bottomCapCenter, const Vec3& topCapCenter, Real radius)` sets distinct cap centers and a positive radius. `setCircumferentialSegments(int circumferentialSegmentCount)` sets the number of edges along each rim. The default is 360 and the minimum is 3. |
 | `ConeWall(const Vec3& bottomCapCenter, const Vec3& topCapCenter, Real bottomRadius, Real topRadius)` | `setParameter(const Vec3& bottomCapCenter, const Vec3& topCapCenter, Real bottomRadius, Real topRadius)` sets a capped frustum. Centers must be distinct and radii nonnegative, with at least one positive. One zero radius gives an apex. `setCircumferentialSegments(int circumferentialSegmentCount)` sets the rim count. The default is 360 and the minimum is 3. |
 
@@ -450,8 +473,8 @@ Use `GeometryInput` directly when a grid and surface samples are already availab
 | `setSignedDistances(std::vector<Real> signedDistances)` | `signedDistances()` | One finite value [m] per grid node, negative in the solid, zero on the surface and positive outside. |
 | `setSurfaceNodes(std::vector<SurfaceNode> surfaceNodes)` | `surfaceNodes()` | Local positions on the surface with positive area weights. A level-set particle acting as master needs surface nodes to sample the other shape. |
 | `setSurfaceTriangles(std::vector<SurfaceTriangle> surfaceTriangles)` | `surfaceTriangles()` | Zero-based indices into this geometry's surface-node vector. Use outward winding for a closed surface mesh. |
-| `setVolume(Real volume)` | `volume()` | Solid volume [m^3]. Use zero with zero inertia for an infinite-mass geometry. |
-| `setUnitDensityInertiaTensor(const Mat3& unitDensityInertiaTensor)` | `unitDensityInertiaTensor()` | Centroidal inertia per unit density [m^5] in the geometry frame. For positive volume it must be symmetric positive definite. |
+| `setVolume(Real volume)` | `volume()` | Solid volume [m³]. Use zero with zero inertia for an infinite-mass geometry. |
+| `setUnitDensityInertiaTensor(const Mat3& unitDensityInertiaTensor)` | `unitDensityInertiaTensor()` | Centroidal inertia per unit density [m⁵] in the geometry frame. For positive volume it must be symmetric positive definite. |
 
 For counts `(nx, ny, nz)`, write exactly `nx * ny * nz` values. At local grid index `(ix, iy, iz)` the position is the grid origin plus `(ix, iy, iz)` scaled by the spacing, and the flat index is `ix + nx * (iy + ny * iz)`. All grid metadata and samples must be finite, and the spacing must have a finite reciprocal. Use one local frame for the grid and the surface. For movable geometry supply the grid and surface positions relative to the centroid. Binding the particle computes `mass = density * volume` and `inertiaTensor = density * unitDensityInertiaTensor` from the registered particle material. [Grid validation and ordering](../src/geometry/storage/GeometryStorage.cpp) · [Mass assignment](../src/particle/types/LevelSetParticle.cpp)
 
@@ -459,7 +482,7 @@ Store distances directly in metres, for example `samples[i] = distance;`. `Geome
 
 | Record | Setters and getters | Requirements |
 | --- | --- | --- |
-| `SurfaceNode` | `setLocalPosition(const Vec3& localPosition)`, `localPosition() const`, `setArea(Real area)`, `area() const` | `isValid()` requires a finite position [m] and finite positive represented area [m^2]. For a triangular mesh, the built-in generators assign one third of each triangle's area to each incident node. The record has no normal field. Contact normals are derived from the local signed-distance field. [SurfaceNode](../src/geometry/types/SurfaceNode.h) · [Contact geometry](../src/execution/sharedCore/contactDetection.h) |
+| `SurfaceNode` | `setLocalPosition(const Vec3& localPosition)`, `localPosition() const`, `setArea(Real area)`, `area() const` | `isValid()` requires a finite position [m] and finite positive represented area [m²]. For a triangular mesh, the built-in generators assign one third of each triangle's area to each incident node. The record has no normal field. Contact normals are derived from the local signed-distance field. [SurfaceNode](../src/geometry/types/SurfaceNode.h) · [Contact geometry](../src/execution/sharedCore/contactDetection.h) |
 | `SurfaceTriangle` | `setNodeIndices(const NodeIndices& nodeIndices)`, `nodeIndices() const`, with `NodeIndices = int[3]` | `isValid()` requires three distinct nonnegative indices. Geometry registration also checks that each index is within this shape's node vector. [SurfaceTriangle](../src/geometry/types/SurfaceTriangle.h) |
 
 When the solver contains spheres, every strictly positive SDF sample on
@@ -484,14 +507,14 @@ table. [Solver registration and storage access](../src/solver/DEMSolver.h)
 
 | Class | Setter | Getter | Quantity |
 | --- | --- | --- | --- |
-| `PointMass` | `setPosition(const Vec3& position)` | `position()` | Center of mass in world coordinates [m] |
+| `PointMass` | `setPosition(const Vec3& position)` | `position()` | Body origin in world coordinates [m]. For a finite-mass particle, this is its center of mass. |
 | `PointMass` | `setVelocity(const Vec3& velocity)` | `velocity()` | Linear velocity in world coordinates [m/s] |
 | `PointMass` | `setForce(const Vec3& force)`, `addForce(const Vec3& force)` | `force()` | Accumulated world force [N] |
 | `PointMass` | `setMass(Real mass)` | `inverseMass()` | Supply mass [kg]. The stored reciprocal has units of [1/kg]. |
 | `PointMass` | `setInfiniteMass()` | `inverseMass()` | Zero inverse mass represents infinite mass. |
 | `RigidBody` | `setOrientation(const Quaternion& orientation)` | `orientation()` | Body-to-world unit rotation. Components are `(w, x, y, z)`. |
 | `RigidBody` | `setAngularVelocity(const Vec3& angularVelocity)` | `angularVelocity()` | Angular velocity in world coordinates [rad/s] |
-| `RigidBody` | `setTorque(const Vec3& torque)`, `addTorque(const Vec3& torque)` | `torque()` | Accumulated world torque about the center of mass [N·m] |
+| `RigidBody` | `setTorque(const Vec3& torque)`, `addTorque(const Vec3& torque)` | `torque()` | Accumulated torque about the body origin in world coordinates [N·m] |
 | `RigidBody` | `setMassAndInertia(const Mat3& inertiaTensor, Real mass)` | `inverseMass()`, `inertiaTensor()`, `inverseInertiaTensor()` | Mass [kg] and centroidal body-frame inertia [kg·m²]. The inverse tensor is computed. |
 | `RigidBody` | `setInfiniteMass()` | `inverseMass()`, `inertiaTensor()`, `inverseInertiaTensor()` | Clears inverse mass and both inertia tensors. |
 

@@ -5,8 +5,8 @@ Use this guide to regenerate the PDF and tables from an existing
 results, LAMMPS reference data and the analytical PFC restitution curve. It uses the
 [Elsevier `elsarticle` class](https://ctan.org/pkg/elsarticle) with the
 `final,5p,times,twocolumn` layout. The main text includes the method,
-principal results and representative processes. The appendices in the
-same PDF give the complete error tables and remaining process curves.
+principal results and selected time histories. The appendices in the
+same PDF give the complete error tables and remaining time histories.
 
 ## Build the manuscript
 
@@ -35,6 +35,12 @@ python3 validation/externalComparison/report/buildReport.py RUN_ROOT/publication
 | `error-tables.csv` | Measurements, references, tolerance operators and decisions at both step sizes |
 | `checkpoint-differences.csv` | Time-matched LAMMPS states and diagnostic differences |
 | `comparison-index.json` | Figure locations, case reference links and run status |
+
+Use `error-tables.csv` to determine which comparisons passed. The state
+differences in `checkpoint-differences.csv` help locate discrepancies
+in a trajectory. They have no independent pass threshold. Compare the
+nominal and half-step results at the same physical time, since the
+half-step calculation takes twice as many steps to reach that time.
 
 The standalone figure width is 180 mm. Axes distinguish the quantity
 from its unit following [NIST SP 811 §7.1](https://www.nist.gov/pml/special-publication-811/nist-guide-si-chapter-7-rules-and-style-conventions-expressing-values).

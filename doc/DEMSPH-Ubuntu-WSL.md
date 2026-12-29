@@ -1,10 +1,13 @@
 # FunDEMGamma SPH–DEM on Ubuntu and Windows with WSL 2
 
-`fundem::SPHDEMSolver` couples one 3D SPHinXsys fluid body in double
-precision to DEM level-set bodies. It uses the existing DEM time step and
-integrates the fluid with SPHinXsys acoustic substeps. Supplying the pinned SPHinXsys source enables the fluid solver.
-The CPU configuration below needs no CUDA installation. The optional NVIDIA build supports both CPU
-and GPU execution with a single SPHinXsys library.
+`fundem::SPHDEMSolver` couples a single three-dimensional fluid phase to
+rigid bodies with level-set geometry. The solver uses double precision.
+The solver [coordinates fluid and solid time steps](SPHDEM-Configuration.md#coupling-time-and-wall-loads)
+using the estimated acoustic time limit.
+
+Both configurations require the specified SPHinXsys revision. The CPU-only
+build requires no CUDA installation. The NVIDIA GPU build supports CPU and
+GPU execution with the same SPHinXsys library.
 
 ## Build the coupling library
 
@@ -102,14 +105,15 @@ double-precision SPHinXsys archive.
 
 Select `setExecutionGpu(0)` in `configure()` to run on the device selected
 above. Use `setExecutionCpu(threads)` in the same build for CPU execution.
-The native queue and DEM must use the same CUDA device and context. On a
-multi-GPU system, use `CUDA_VISIBLE_DEVICES` to expose one board to both
-runtimes before starting the process.
+The SPHinXsys SYCL queue and the DEM solver must use the same CUDA device
+and context. On systems with multiple GPUs, set `CUDA_VISIBLE_DEVICES`
+before launch to make a single GPU visible to both runtimes.
 
 Use the same [jet settings](SPHDEM-Configuration.md#add-a-circular-jet) and
 [free-surface tension](SPHDEM-Configuration.md#fluid-properties-and-results)
-on CPU and GPU. With HDF5 enabled you can [continue a coupled run](SPHDEM-Configuration.md#continue-a-coupled-run)
-on a different backend. Keep the main archive and its companion together.
+on CPU and GPU. With HDF5 enabled, a [coupled restart](SPHDEM-Configuration.md#continue-a-coupled-run)
+can switch between CPU and GPU execution. Keep the primary `.fstart` file
+and its SPH companion file in the same directory.
 
 ### Run the fixed square-column example
 

@@ -1,13 +1,12 @@
 # FunDEMGamma SPH–DEM on native Windows
 
-Build a 64-bit Release executable that can select CPU or NVIDIA GPU execution
-at runtime. The executable runs directly on Windows. Both modes use one
-double-precision 3D SPHinXsys library.
+This configuration builds a native Windows x64 executable for coupled
+SPH–DEM simulations. Both CPU and NVIDIA GPU execution use the same
+3D double-precision SPHinXsys library. Select the execution mode at runtime.
 
 For a standalone DEM case, use the [Windows quick start](QuickStart-Windows.md).
-This guide builds both execution modes together. The GPU backend needs
-the additional SYCL toolchain. If you want to run the Windows application
-without building the library, [download FunDEMSPH](https://github.com/kaiqideng/FunDEMSoftware#download-for-windows-x64).
+GPU execution requires a SYCL toolchain in addition to CUDA. For the
+precompiled Windows application, [download FunDEMSPH](https://github.com/kaiqideng/FunDEMSoftware#download-for-windows-x64).
 
 ## Prepare the toolchains
 
@@ -139,7 +138,8 @@ See the [water impact examples](../sph/example/README.md) for the full case.
 
 The example retains 80,376 fluid particles. Use `setExecutionGpu(0)` or
 `setExecutionCpu(8)` in your own [SPH–DEM model](SPHDEM-Configuration.md).
-On a multi-GPU machine, set `CUDA_VISIBLE_DEVICES` before launch to expose
-one board to both runtimes. The solver verifies that SYCL and DEM use the
-same CUDA device and context. Keep both files of a coupled
-[restart](SPHDEM-Configuration.md#continue-a-coupled-run) together.
+On systems with multiple GPUs, set `CUDA_VISIBLE_DEVICES` before launch
+to make a single GPU visible to both runtimes. The solver verifies that
+the SPHinXsys SYCL queue and the DEM solver use the same CUDA device and
+context. For a [coupled restart](SPHDEM-Configuration.md#continue-a-coupled-run),
+keep the primary `.fstart` file and its SPH companion file in the same directory.

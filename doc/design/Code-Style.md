@@ -17,7 +17,7 @@
 - Only the mathematical types defined in `src/math/` retain their mathematical notation. For example, `sphereStates[i].position_.x` combines a member of a host view with a component of `Vec3`. The type of a field does not exempt its owner from the rule.
 - Keep functions and static constants under their own naming rules. For example, `view.size_` is a data member, `storage.size()` is a function call and `k_pi` is a constant.
 - Use nouns in `lowerCamelCase` for local variables and parameters, such as `particleId`, `timeStep` and `normalForce`. When an operand or direction matters, make it explicit. For example, `forceOnA` identifies the receiving particle and `normalFromAToB` identifies the normal direction.
-- Use `torque` for any torque, including the torque from a force about a particle center and the section torque in a bond.
+- Use `torque` for the moment of a force about a particle center and for the section torque transmitted by a bond. Identify the reference point in the declaration.
 - In every function, name each local variable, including short-lived intermediates, for the precise quantity or role it represents. For example, sphere initialization uses `momentOfInertia` for the scalar and `inertiaTensor` for the matrix. Mathematical functions may use conventional notation when its meaning is clear, such as `i` and `j` for matrix indices.
 - Prefix fixed named constants with `k_` followed by a `lowerCamelCase` name, such as `k_pi`, `k_defaultTimeStep` or `k_threadsPerBlock`. Use plain `lowerCamelCase` for a local `const` variable that holds a computed result, such as `const Real normalForce = computeNormalForce();`.
 
@@ -101,7 +101,7 @@ Each header includes its own dependencies directly. Including the matching heade
 - Put SI units in square brackets at the end of parameter and member descriptions, as in `Mass density [kg/m³].`.
 - Place a short member comment after the declaration with `///<`. Record units, reference frame, sign convention or accumulation interval as appropriate. In `.cpp` files, use `//` to explain the reason for an algorithm choice or special case.
 
-The following example splits `ContactPair` between its header and implementation.
+The illustrative `ContactPair` class below integrates a normal force over time. Its input convention is positive in compression. Convert the signed animation field `normal_force` to this convention by reversing its sign.
 
 **ContactPair.h**
 

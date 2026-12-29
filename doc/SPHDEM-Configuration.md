@@ -1,9 +1,10 @@
 # SPH–DEM configuration reference
 
-Use `fundem::SPHDEMSolver` for a single 3D fluid with optional fixed or moving
-level-set walls. Start with fluid particles, one or more jets, or both.
-All particles and jets share one set of fluid properties. Choose CPU or
-single-GPU execution. Hybrid execution is unavailable for SPH–DEM.
+Use `fundem::SPHDEMSolver` to model a three-dimensional, single-phase fluid
+with optional stationary or moving level-set boundaries. Initialize the fluid
+with particles, circular jets or both. All fluid particles and jets share one
+set of fluid properties. SPH–DEM supports CPU and single-GPU execution.
+Hybrid execution is unavailable.
 
 [Native Windows build](DEMSPH-Windows.md) · [Ubuntu and WSL build](DEMSPH-Ubuntu-WSL.md) · [macOS build](DEMSPH-macOS.md) ·
 [SPHDEMSolver.h](../sph/solver/SPHDEMSolver.h)
@@ -40,7 +41,8 @@ settings for a restart.
 | `result() const` | Read the last accepted state and wall reactions. Particle fields are collected on demand. The borrowed result is valid until the next successful publication. |
 
 On both CPU and GPU, coupled `run()` calls virtual `step()` once per DEM
-step so the solver can exchange wall motion and fluid loads at each step.
+step. The solver checks whether a fluid exchange is due and applies the
+last accepted reaction between exchanges.
 
 ### GPU model limits
 
@@ -59,13 +61,12 @@ bound directly as an SPH wall.
 
 | Wall behavior | Configuration |
 | --- | --- |
-| Stationary | Set infinite mass and zero velocity and angular velocity. Call `bindLevelSetWall(row)`. |
+| Stationary | Set infinite mass and zero linear and angular velocities. Call `bindLevelSetWall(row)`. |
 | Free rigid body | Use a geometry with positive volume and inertia and set a material with positive density. Call `bindLevelSetWall(row)`. Fluid, contact, bond and external loads all contribute to its motion. |
-| Prescribed motion | Set infinite mass, call `bindLevelSetWall(row, true)` and update the pose and velocities in `applyPrescribedMotionGpu` on the supplied CUDA stream, including at step zero. |
+| Prescribed motion | Set infinite mass and call `bindLevelSetWall(row, true)`. Update the pose and velocities from step zero in `applyPrescribedMotionCpu()` or in `applyPrescribedMotionGpu()` on the supplied CUDA stream. |
 
 For a prescribed wall that starts at rest, the explicit flag keeps its
-samples in the moving wall group. The CPU equivalent uses
-`applyPrescribedMotionCpu`. To apply an additional force or torque to a
+samples in the moving-wall group. To apply an additional force or torque to a
 free body, use the external load callback for the chosen backend. The
 coupling adds its contribution after that callback. Both [GPU callbacks](Configuration.md#gpu-callbacks)
 receive a device pointer to the current DEM step. Read its value in a kernel
@@ -75,11 +76,11 @@ Both backends support circular jets and free-surface tension, separately or
 together. A coupled checkpoint written on either backend can resume on
 either backend. Select the destination device in a fresh solver. For an
 in-memory continuation, keep the original execution mode and call
-`addSteps()` and `run()`. Fluid inputs, wall bindings, sampling and shared gravity stay fixed.
+`addSteps(n)` and `run()`. Fluid inputs, wall bindings, sampling and shared gravity stay fixed.
 
 ## Fluid properties and results
 
-The SPH inputs are aggregates with public fields. Assign or read them directly. [SPHTypes.h](../sph/SPHTypes.h)
+Assign the public fields of the SPH input records directly. Use finite values for all physical quantities. [SPHTypes.h](../sph/SPHTypes.h)
 
 | Type | Fields | Constraints and units |
 | --- | --- | --- |
@@ -91,16 +92,18 @@ The SPH inputs are aggregates with public fields. Assign or read them directly. 
 
 Set `properties.surfaceTension_ = 0.072;` for a liquid with a free-surface
 tension of 0.072 N/m on either backend.
-A positive coefficient enables a continuum surface force and limits the
-advection and acoustic steps to `0.6 * sqrt(rho0 * h^3 / (2 * pi * sigma))`.
+A positive coefficient enables a continuum surface force. The capillary
+limit for both the advection and acoustic time steps is
+`0.6 √(ρ₀ h³ / (2πσ))` [s], where `ρ₀` is the reference density, `h` is
+the smoothing length and `σ` is the surface tension.
 Solid samples supply missing kernel support at walls. No contact angle,
 wetting law or surrounding gas is modeled. The inlet keeps its prescribed
 velocity until each jet layer is released.
 
-Zero skips the capillary operators, their particle arrays and their time-step
-limit. Checkpoints written without the coefficient load with zero tension.
-An active checkpoint includes the previous capillary force so a restart
-inside an advection window preserves the force balance. See the
+At zero surface tension the solver omits the capillary operators, their
+particle arrays and the capillary time-step limit. Checkpoints written without the coefficient load with zero tension.
+With surface tension enabled, a checkpoint retains the previous capillary
+force for continuation within an advection window. See the
 [droplet and jet cases](../validation/sphSurfaceTension/README.md).
 
 Read `result().fluid_` by original particle ID. Each `FluidState` contains
@@ -138,9 +141,11 @@ the first jet starts. All jets use the same fluid properties as the tank.
 For spacing `dx` and smoothing length `h`, the solver clips a square lattice
 to the circular section and injects `floor(jet.speed_ * jet.duration_ / dx)` complete
 layers. The supply must cover at least one layer. Each particle has mass
-`properties.referenceDensity_ * dx³`. The discrete mass flow is the number of section
-points times `properties.referenceDensity_ * dx² * jet.speed_`. A small nozzle may require
-finer spacing to approximate the circular area.
+`ρ₀ dx³` [kg]. For `N` lattice points per layer, the mean mass flow rate
+over a layer period is `N ρ₀ dx² U` [kg/s], where `ρ₀` is the reference
+density and `U` is the axial speed. The effective
+outlet area is `N dx²`. Compare it with `πr²` when selecting the spacing
+for a nozzle of radius `r`.
 
 Leave room upstream for up to `ceil(2*h/dx) + 1` layers and keep the
 inlet clear of walls and other inlets. The first layer starts half a
@@ -170,19 +175,27 @@ step needs several acoustic steps, the final substep ends at the DEM endpoint.
 The solver weights each force and torque by its substep duration and expresses
 all torques about the same point before applying the average to the body.
 
-Wall velocities come from the translation and rotation over the exchange
-interval. The solver updates wall geometry and both neighbor lists together
-at the start of an advection window. Wall speed includes the outermost rotating
-sample. With zero reference speed, gravity also limits the initial window.
+The solver derives mean wall velocities from the change in pose over the
+exchange interval. At the start of an advection window, it updates the moving
+wall sample positions and normals and rebuilds the fluid–fluid and fluid–wall
+neighbor lists. Acoustic substeps reuse those lists. The wall speed bound
+includes the rotational speed at the outermost sample. When the reference speed is zero, the solver also includes `√(h ‖g‖)` in the speed bound, where `g` is the gravity vector.
 
-Read position at `positionCommitTime_` and velocity and density at
-`acceptedTime_`. The reported pressure uses that same density and the native
-equation of state. Frame time follows the DEM clock and can be ahead of
-either fluid time. Repeated load timestamps in the CSV indicate a held reaction.
+Use the three times in `SPHCouplingResult` to interpret a frame.
+
+| Time [s] | State represented |
+| --- | --- |
+| `DEMEndpointTime_` | DEM evaluation time for the published result. |
+| `acceptedTime_` | Last accepted acoustic endpoint for velocity and density. The equation of state gives pressure from this density. |
+| `positionCommitTime_` | Last update of the fluid particle positions. |
+
+The DEM frame time can be ahead of either fluid time. Repeated
+`load_sample_time` values in the CSV indicate that the solver reused the
+same reaction across DEM steps.
 
 ## Configure a coupled model
 
-If your case lives in a separate CMake project, add the FunDEMGamma source
+If you build the case in a separate CMake project, add the FunDEMGamma source
 tree and link your executable to the coupling target. Select the CPU or GPU
 build options in the build guide for your platform.
 
@@ -211,13 +224,13 @@ Include `"sph/solver/SPHDEMSolver.h"`, derive your case class from
    `std::nullopt` uses the fluid defaults. For a uniform cubic lattice, the
    particle mass is the initial density times the cube of the spacing.
 4. Create each `LevelSetParticle` using the existing DEM geometry and material
-   interfaces. Add it to the solver and pass its **particle row** to
-   `bindLevelSetWall(add(particle))`. Set infinite mass for a stationary wall.
-   Call `setWallSampling(latticeOrigin, wallSpacing)` with the common wall spacing
-   and world-space lattice corner. The solver samples the bound level-set
-   geometry to create the SPH wall particles. For an infinite-mass wall
-   with prescribed motion, call
-   `bindLevelSetWall(row, true)`.
+   interfaces. For a stationary wall, set infinite mass and zero linear and
+   angular velocities before registration. Save the **particle row** returned
+   by `const auto row = add(particle)`. Bind each row once. Use
+   `bindLevelSetWall(row)` for a stationary wall or a free body and
+   `bindLevelSetWall(row, true)` for prescribed motion. Set the common
+   sampling lattice with `setWallSampling(latticeOrigin, wallSpacing)`.
+   All initial wall samples must lie within the SPH domain.
 5. Call `setAnimationOutputIntervalSteps(interval)` for both fluid and rigid frames. Enable
    `setWallLoadOutputEnabled(true)` if you need force and torque histories.
 
@@ -283,7 +296,7 @@ including previous capillary forces and any held reaction. Jet release
 times stay on the original physical clock, including for a checkpoint
 written before the first layer enters an empty domain.
 
-To change wall-load logging on restart, call `setWallLoadOutputEnabled()`
+To change wall-load logging on restart, call `setWallLoadOutputEnabled(enabled)`
 **after** `loadFastStart()` and before initialization. Otherwise the saved
 logging setting applies.
 

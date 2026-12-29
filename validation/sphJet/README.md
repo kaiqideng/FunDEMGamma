@@ -40,15 +40,28 @@ restart case has separate `continuous/`, `first/` and `resumed/` directories.
 by source, and the plate response at each completed DEM step. Inlet rows
 are already included in the total count. `flight.csv` compares each layer
 centroid at the latest position update with the ideal trajectory.
-Layer $j$ crosses the outlet at $(j+1/2)\Delta x/U$, starting at $j=0$.
+For `horizontal` and `gravity`, the nominal release time of layer $j$ is
+$(j+1/2)\Delta x/U$, starting at $j=0$. Subtract this time from
+`position_time_s` to obtain the flight time $t$ used in `flight.csv`.
+The reference path has $x=Ut$ and either $z=0$ or $z=-gt^2/2$.
 
 The plate is 30 mm thick and 200 mm square. Its upstream face starts 60 mm
 from the nozzle. Without gravity, a steady jet fully redirected tangentially
-by the plate gives the axial force $F=\rho A U^2$. The driver reports both
-the circular area $\pi R^2$ and the sampled area $N_{\mathrm{section}}\Delta x^2$ predictions.
-A finite plate, the transient impact and discretization affect this comparison.
-The free plate check integrates the applied DEM force by the trapezoidal rule
-and compares it with the plate momentum.
+by the plate gives the axial force $F=\rho A U^2$. The driver computes
+this force twice, first with the circular area $\pi R^2$ and then with
+the sampled area $N_{\mathrm{section}}\Delta x^2$. At 4 mm spacing
+the corresponding forces are 2.124 N and 2.192 N. These are momentum
+flux estimates for steady inflow. The measured mean covers 0.14–0.24 s
+and can vary with the transient flow and spatial resolution.
+
+For the free plate, the driver integrates the axial DEM force over the
+full run by the trapezoidal rule. The absolute difference between this
+impulse and the change in plate momentum must be below 10⁻¹⁰ N·s.
+
+The restart check compares the final state of each particle with its
+counterpart in the uninterrupted run. The maximum differences must be
+below 10⁻⁹ m in position, 10⁻⁸ m/s in velocity, 10⁻⁶ kg/m³ in density and
+10⁻³ Pa in pressure. Position and velocity differences use vector norms.
 
 The driver reports numerical deviations on standard output. Its exit status
 covers the identity, population, activation, plate response, impulse and
