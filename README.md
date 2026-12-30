@@ -80,5 +80,4 @@ Third-party components retain their own licenses and attribution notices.
 
 ## Copyright
 
-Copyright 2026 Kaiqi Deng. See [COPYRIGHT](COPYRIGHT) for the project notice
-and the origin of the Gömböc mesh.
+Copyright 2026 Kaiqi Deng. See the [project copyright notice](COPYRIGHT).

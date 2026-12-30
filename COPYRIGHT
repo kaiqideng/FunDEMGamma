@@ -2,6 +2,4 @@ FunDEMGamma
 Copyright 2026 Kaiqi Deng
 
 This notice covers the original FunDEMGamma source code and documentation.
-The Gömböc mesh (tutorial/gombocDrop/Gomboc.obj) and initial orientation
-originate from FunDEMSoftware Example 1 (gombocSelfRighting.fundem.json).
 Third-party components retain their own licenses and attribution notices.
